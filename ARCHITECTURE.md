@@ -51,7 +51,8 @@ f-strings, is never a comment), consuming `Report.ignore_candidate_files`
 directly with no process-global state),
 git `--changed` / baseline filters (`changed.rs`, `baseline.rs`), text /
 Markdown / JSON / SARIF reporters (`text/`, `markdown.rs`, `sarif.rs`),
-`explain` / `why` (`help_cmd.rs`), and `install-skill` (`skill_cmd.rs`). Depends
+`explain` / `why` (`help_cmd.rs`), `install-skill` (`skill_cmd.rs`), and
+`cache clean` / `cache dir` (`cache_cmd.rs`). Depends
 on `async_doctor_ty` for scanning and `async_doctor_core` for report types.
 Human reporters omit empty repair sections; SARIF messages use diagnostic
 chain evidence rather than repair hints. Non-MSVC builds use jemalloc

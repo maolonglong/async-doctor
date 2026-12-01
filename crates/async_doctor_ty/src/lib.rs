@@ -16,6 +16,7 @@ pub mod source_lines;
 mod timing;
 mod twin_resolve;
 
+pub use cache::{CacheCleanStats, clean_cache_dir, default_cache_root};
 pub use db::AsyncDoctorDb;
 pub use env_info::{discover_scan_environment, discover_scan_environment_with_python};
 pub use extract::{discover_python_files, extract_path, extract_path_with_cache};

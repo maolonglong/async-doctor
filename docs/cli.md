@@ -11,6 +11,8 @@ async-doctor [OPTIONS] [PATH]                        # scan project dir or singl
 async-doctor explain <rule-id>                       # long-form rule help + docs/rules.md anchor
 async-doctor why file:line --path DIR [--python PATH] [--format json] [--expand]
 async-doctor install-skill [--force] --path DIR      # install .agents/skills/async-doctor + .claude/skills symlink
+async-doctor cache dir                               # print resolved on-disk cache directory
+async-doctor cache clean                             # remove all cached scan reports and package summaries
 ```
 
 ## Reporting and filters
@@ -118,3 +120,16 @@ deleted; move it aside and re-run to create the symlink.
 
 Product skill path: `skills/async-doctor/SKILL.md`. No editor stop hook
 ([decisions/2026-10-31-no-stop-hook.md](decisions/2026-10-31-no-stop-hook.md)).
+
+## Cache
+
+On-disk caches (whole-scan reports and third-party package summaries) live under
+`$XDG_CACHE_HOME/async-doctor` (defaulting to `~/.cache/async-doctor`):
+
+```bash
+async-doctor cache dir     # print resolved cache directory path
+async-doctor cache clean   # remove the cache directory and report freed space
+```
+
+`cache clean` exits `0` when the cache directory does not exist yet (printing a
+no-op message) and refuses to delete a symlink or non-directory path (exit `2`).

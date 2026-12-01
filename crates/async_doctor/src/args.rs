@@ -162,4 +162,17 @@ pub enum Command {
         #[arg(long)]
         force: bool,
     },
+    /// Manage the on-disk analysis cache (`clean`, `dir`).
+    Cache {
+        #[command(subcommand)]
+        action: CacheCommand,
+    },
+}
+
+#[derive(Subcommand, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CacheCommand {
+    /// Remove all cached whole-scan reports and third-party package summaries.
+    Clean,
+    /// Print the resolved cache directory path.
+    Dir,
 }

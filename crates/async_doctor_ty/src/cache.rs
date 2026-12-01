@@ -273,6 +273,94 @@ pub fn default_cache_root() -> PathBuf {
     std::env::temp_dir().join("async-doctor-cache")
 }
 
+/// Summary returned by [`clean_cache_dir`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CacheCleanStats {
+    pub path: PathBuf,
+    pub existed: bool,
+    pub files_removed: u64,
+    pub bytes_removed: u64,
+}
+
+/// Remove the on-disk cache directory at `root` and report removed file/byte counts.
+///
+/// Missing directories succeed with `existed = false`. Refuses to remove
+/// filesystem roots, symlinks, or non-directory paths, and never follows
+/// symlinks inside the cache tree when tallying sizes.
+pub fn clean_cache_dir(root: &Path) -> std::io::Result<CacheCleanStats> {
+    let meta = match fs::symlink_metadata(root) {
+        Ok(m) => m,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(CacheCleanStats {
+                path: root.to_path_buf(),
+                existed: false,
+                files_removed: 0,
+                bytes_removed: 0,
+            });
+        }
+        Err(err) => return Err(err),
+    };
+    if meta.file_type().is_symlink() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("refusing to remove symlink cache path `{}`", root.display()),
+        ));
+    }
+    if !meta.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("cache path `{}` is not a directory", root.display()),
+        ));
+    }
+    if root.parent().is_none() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("refusing to remove filesystem root `{}`", root.display()),
+        ));
+    }
+
+    let (files_removed, bytes_removed) = tally_cache_tree(root);
+    if let Err(err) = fs::remove_dir_all(root)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(err);
+    }
+
+    Ok(CacheCleanStats {
+        path: root.to_path_buf(),
+        existed: true,
+        files_removed,
+        bytes_removed,
+    })
+}
+
+fn tally_cache_tree(root: &Path) -> (u64, u64) {
+    let mut files = 0u64;
+    let mut bytes = 0u64;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_dir() {
+                stack.push(entry.path());
+            } else {
+                files += 1;
+                if ft.is_file()
+                    && let Ok(m) = entry.metadata()
+                {
+                    bytes += m.len();
+                }
+            }
+        }
+    }
+    (files, bytes)
+}
+
 /// Prefer an explicit root (tests / tooling); otherwise the user default.
 pub fn effective_cache_root(explicit: Option<&Path>) -> PathBuf {
     explicit
@@ -541,5 +629,69 @@ mod tests {
         let id3 = compute_exe_build_id(&bin).unwrap();
         assert_ne!(id2, id3);
         assert!(build_id().starts_with("exe-"));
+    }
+
+    #[test]
+    fn clean_cache_dir_handles_missing_populated_and_unsafe_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("async-doctor");
+
+        let missing = clean_cache_dir(&root).unwrap();
+        assert!(!missing.existed);
+        assert_eq!(missing.files_removed, 0);
+        assert_eq!(missing.bytes_removed, 0);
+
+        let nested = root.join("v32/0.1.6/scan");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("a.json"), b"hello").unwrap();
+        fs::write(nested.join("b.json"), b"world!").unwrap();
+
+        let cleaned = clean_cache_dir(&root).unwrap();
+        assert!(cleaned.existed);
+        assert_eq!(cleaned.files_removed, 2);
+        assert_eq!(cleaned.bytes_removed, 11);
+        assert!(!root.exists());
+
+        // Regular file at cache root must be rejected without deletion.
+        fs::write(&root, b"not-a-dir").unwrap();
+        let err = clean_cache_dir(&root).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(root.exists());
+        fs::remove_file(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clean_cache_dir_refuses_symlink_root_and_does_not_follow_inner_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tmp.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let keep_file = outside.join("keep.txt");
+        fs::write(&keep_file, b"precious").unwrap();
+
+        // Symlink as cache root must be refused and target left intact.
+        let link_root = tmp.path().join("async-doctor-link");
+        symlink(&outside, &link_root).unwrap();
+        let err = clean_cache_dir(&link_root).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(keep_file.exists());
+
+        // Symlink inside a real cache directory must not delete target files.
+        let real_root = tmp.path().join("async-doctor");
+        fs::create_dir_all(&real_root).unwrap();
+        fs::write(real_root.join("scan.json"), b"1234").unwrap();
+        symlink(&outside, real_root.join("linked_dir")).unwrap();
+
+        let stats = clean_cache_dir(&real_root).unwrap();
+        assert!(stats.existed);
+        assert_eq!(stats.files_removed, 2);
+        assert_eq!(stats.bytes_removed, 4);
+        assert!(!real_root.exists());
+        assert!(
+            keep_file.exists(),
+            "symlink target outside cache must survive"
+        );
     }
 }
