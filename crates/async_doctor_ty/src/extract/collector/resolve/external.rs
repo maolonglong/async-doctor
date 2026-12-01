@@ -9,8 +9,8 @@ use ty_python_semantic::{
 
 use super::CallCollector;
 use crate::extract::helpers::{
-    is_asyncio_redis_type, is_redis_commands_mixin, is_sync_redis_type, module_of_definition,
-    normalize_asyncio_redis_type, qualname_from_definition,
+    is_asyncio_redis_type, is_redis_commands_mixin, is_sync_redis_type,
+    normalize_asyncio_redis_type,
 };
 
 impl<'a, 'db> CallCollector<'a, 'db> {
@@ -125,7 +125,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         match def {
             TypeDefinition::StaticClass(definition) | TypeDefinition::DynamicClass(definition) => {
                 let name = definition.name(self.model.db())?;
-                let module = module_of_definition(self.model, definition)?;
+                let module = self.module_of_def(definition)?;
                 Some(format!("{module}.{name}"))
             }
             TypeDefinition::Function(_) => None,
@@ -137,6 +137,16 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     }
 
     pub(crate) fn external_qualname(&mut self, func: &Expr) -> Option<String> {
+        let key = (func as *const Expr as usize, self.pending_is_awaited);
+        if let Some(cached) = self.ext_qual_cache.get(&key) {
+            return cached.clone();
+        }
+        let result = self.compute_external_qualname(func);
+        self.ext_qual_cache.insert(key, result.clone());
+        result
+    }
+
+    fn compute_external_qualname(&mut self, func: &Expr) -> Option<String> {
         // For attributes, ALWAYS prefer `{receiver_type}.{attr}` over the
         // defining class. Mixin-inherited methods (e.g. redis CoreCommands.set
         // on a Pipeline instance) must key off the *receiver* so Pipeline
@@ -169,7 +179,8 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 return Some(format!("{recv}.{}", attr.attr.as_str()));
             }
             // Union receivers (Pipeline | ClusterPipeline, Redis | RedisCluster).
-            if let Some(ty) = attr.value.inferred_type(self.model) {
+            let val_ty = attr.value.inferred_type(self.model);
+            if let Some(ty) = val_ty {
                 let env = self.model.program_environment();
                 if ty.as_union().is_some() {
                     match self.type_to_instance_qualname(ty, &env) {
@@ -199,14 +210,21 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             // Prefer syntactic receivers before weak typed `{object}.get_object`.
             // Never synthesize sync botocore ops for aioboto3/aiobotocore receivers
             // (incl. `async with session.client(...) as x` / awaited calls on them).
-            if aws_op_method_name(attr.attr.as_str())
+            if self.project_has_boto
+                && aws_op_method_name(attr.attr.as_str())
                 && !self.expr_is_aio_boto_receiver(&attr.value)
                 && !(self.pending_is_awaited && self.expr_binds_aio_boto(&attr.value))
                 && self.expr_is_boto_factory_or_receiver(&attr.value)
             {
                 return Some(format!("botocore.client.BaseClient.{}", attr.attr.as_str()));
             }
-            if let Some(recv) = self.type_instance_qualname(&attr.value) {
+            let recv_opt = if let Some(ty) = val_ty {
+                let env = self.model.program_environment();
+                self.type_to_instance_qualname(ty, &env)
+            } else {
+                None
+            };
+            if let Some(recv) = recv_opt {
                 let recv = if is_asyncio_redis_type(&recv) {
                     normalize_asyncio_redis_type(&recv)
                 } else {
@@ -219,8 +237,33 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 }
                 // Project subclass / `super()` inside an override: map through
                 // the MRO defining class so sync-sink status is inherited;
-                // async defs stay on the asyncio key.
-                if let Some(mapped) = self.attribute_redis_mixin_sink(attr) {
+                // async defs stay on the asyncio key. Stdlib/vendored types
+                // (e.g. `builtins.str`, `logging.Logger`, `pathlib.Path`) never
+                // subclass `redis.commands.core.CoreCommands`.
+                let receiver_is_vendored = !self.expr_is_super(&attr.value)
+                    && val_ty.is_some_and(|ty| {
+                        let env = self.model.program_environment();
+                        match ty.definition(self.model.db(), &env) {
+                            Some(
+                                TypeDefinition::StaticClass(def)
+                                | TypeDefinition::DynamicClass(def),
+                            ) => matches!(
+                                def.file(self.model.db()).path(self.model.db()),
+                                ruff_db::files::FilePath::Vendored(_)
+                            ),
+                            Some(TypeDefinition::Module(m)) => {
+                                m.file(self.model.db()).is_some_and(|f| {
+                                    matches!(
+                                        f.path(self.model.db()),
+                                        ruff_db::files::FilePath::Vendored(_)
+                                    )
+                                })
+                            }
+                            _ => false,
+                        }
+                    });
+                if !receiver_is_vendored && let Some(mapped) = self.attribute_redis_mixin_sink(attr)
+                {
                     return Some(mapped);
                 }
                 return Some(format!("{recv}.{}", attr.attr.as_str()));
@@ -247,7 +290,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
 
         for r in &resolved {
             if let Some(def) = r.definition()
-                && let Some(q) = qualname_from_definition(self.model, def)
+                && let Some(q) = self.qualname_from_def(def)
             {
                 // Bare redis mixin defs (no Attribute receiver context) are not
                 // sync-IO evidence — Pipeline buffering shares those mixins.
@@ -266,7 +309,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         let env = self.model.program_environment();
         match ty.definition(self.model.db(), &env)? {
             TypeDefinition::Function(def) => {
-                let q = qualname_from_definition(self.model, def)?;
+                let q = self.qualname_from_def(def)?;
                 if is_redis_commands_mixin(&q) {
                     return None;
                 }
@@ -277,7 +320,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             }
             TypeDefinition::StaticClass(def) | TypeDefinition::DynamicClass(def) => {
                 let name = def.name(self.model.db())?;
-                let module = module_of_definition(self.model, def)?;
+                let module = self.module_of_def(def)?;
                 Some(format!("{module}.{name}"))
             }
             _ => None,

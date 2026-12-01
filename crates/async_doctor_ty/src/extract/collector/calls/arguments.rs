@@ -93,31 +93,32 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     }
 
     pub(crate) fn is_copy_context_or_context_ctor(&mut self, call: &ast::ExprCall) -> bool {
-        if self.resolve_project_function(&call.func).is_some()
-            || !self.resolve_project_constructors(&call.func).is_empty()
-        {
-            return false;
-        }
-        if let Some(q) = self.external_qualname(&call.func) {
-            return matches!(
+        let candidate = if let Some(q) = self.external_qualname(&call.func) {
+            matches!(
                 q.as_str(),
                 "contextvars.copy_context"
                     | "_contextvars.copy_context"
                     | "contextvars.Context"
                     | "_contextvars.Context"
-            );
-        }
-        match call.func.as_ref() {
-            Expr::Name(n) => n.id.as_str() == "copy_context",
-            Expr::Attribute(a) => {
-                matches!(a.attr.as_str(), "copy_context" | "Context")
-                    && matches!(
-                        a.value.as_ref(),
-                        Expr::Name(n) if matches!(n.id.as_str(), "contextvars" | "_contextvars")
-                    )
+            )
+        } else {
+            match call.func.as_ref() {
+                Expr::Name(n) => n.id.as_str() == "copy_context",
+                Expr::Attribute(a) => {
+                    matches!(a.attr.as_str(), "copy_context" | "Context")
+                        && matches!(
+                            a.value.as_ref(),
+                            Expr::Name(n) if matches!(n.id.as_str(), "contextvars" | "_contextvars")
+                        )
+                }
+                _ => false,
             }
-            _ => false,
+        };
+        if !candidate {
+            return false;
         }
+        self.resolve_project_function(&call.func).is_none()
+            && self.resolve_project_constructors(&call.func).is_empty()
     }
 
     pub(crate) fn is_context_run_callable(&mut self, expr: &Expr) -> bool {
@@ -148,15 +149,16 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     }
 
     pub(crate) fn is_partial_call_ctx(&mut self, call: &ast::ExprCall) -> bool {
-        if self.resolve_project_function(&call.func).is_some()
-            || !self.resolve_project_constructors(&call.func).is_empty()
-        {
+        let candidate = if let Some(q) = self.external_qualname(&call.func) {
+            matches!(q.as_str(), "functools.partial" | "_functools.partial")
+        } else {
+            is_partial_call(call)
+        };
+        if !candidate {
             return false;
         }
-        if let Some(q) = self.external_qualname(&call.func) {
-            return matches!(q.as_str(), "functools.partial" | "_functools.partial");
-        }
-        is_partial_call(call)
+        self.resolve_project_function(&call.func).is_none()
+            && self.resolve_project_constructors(&call.func).is_empty()
     }
 
     /// Unwrap `functools.partial(...)` (including `partial(ctx.run, fn, ...)`)
@@ -237,10 +239,141 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         if let Some(lam) = self.resolve_lambda_expr(target) {
             return self.resolve_lambda_callable_and_coro(lam).0;
         }
-        match target {
-            Expr::Name(_) | Expr::Attribute(_) => self
-                .resolve_project_function(target)
-                .or_else(|| self.resolve_project_constructors(target).into_iter().next()),
+        if !matches!(target, Expr::Name(_) | Expr::Attribute(_)) {
+            return None;
+        }
+        // Single-pass resolution for argument expressions: most arguments are
+        // data variables (`int`/`str`/instances), not functions or classes.
+        // Avoid calling `definitions_for_*` and `inferred_type` twice (once in
+        // `resolve_project_function` and again in `resolve_project_constructors`).
+        if let Expr::Name(name) = target
+            && name.id.as_str() == "cls"
+            && self.current_param_names.first().map(String::as_str) == Some("cls")
+            && !self.class_stack.is_empty()
+        {
+            return self
+                .resolve_constructors_for_class_target(
+                    crate::extract::collector::constructors::ClassTarget::Enclosing,
+                )
+                .into_iter()
+                .next();
+        }
+
+        let resolved = match target {
+            Expr::Name(name) => ty_python_semantic::definitions_for_name(
+                self.model,
+                name.id.as_str(),
+                name.into(),
+                ty_python_semantic::ImportAliasResolution::ResolveAliases,
+            ),
+            Expr::Attribute(attr) => {
+                ty_python_semantic::definitions_for_attribute(self.model, attr)
+            }
+            _ => Vec::new(),
+        };
+
+        let mut fids: Vec<FunctionId> = Vec::new();
+        let mut class_def = None;
+        let db = self.model.db();
+        for r in &resolved {
+            let Some(def) = r.definition() else {
+                continue;
+            };
+            match def.kind(db) {
+                ty_python_core::definition::DefinitionKind::Function(_) => {
+                    if let Some(fid) = self.def_from_definition(def)
+                        && !fids.contains(&fid)
+                    {
+                        fids.push(fid);
+                    }
+                }
+                ty_python_core::definition::DefinitionKind::Class(_) if class_def.is_none() => {
+                    class_def = Some(def);
+                }
+                _ => {}
+            }
+        }
+        if let Expr::Attribute(attr) = target
+            && let Expr::Name(n) = attr.value.as_ref()
+            && let Some(crate::extract::helpers::NarrowFact::IsInstance(narrowed)) =
+                self.narrowed_locals.get(n.id.as_str())
+        {
+            let expected = format!("{narrowed}.{}", attr.attr.as_str());
+            let short = narrowed.rsplit('.').next().unwrap_or(narrowed.as_str());
+            let expected_short = format!("{short}.{}", attr.attr.as_str());
+            for &fid in &fids {
+                let f = self.function(fid);
+                let full_dot = if f.module.is_empty() {
+                    f.qualname.clone()
+                } else {
+                    format!("{}.{}", f.module, f.qualname)
+                };
+                if full_dot == expected || f.qualname == expected_short {
+                    return Some(fid);
+                }
+            }
+            if let Some(fid) = self.qual_get(&(self.ctx.module.clone(), expected_short)) {
+                return Some(fid);
+            }
+        }
+        if fids.len() == 1 {
+            return Some(fids[0]);
+        }
+        if fids.len() > 1 {
+            // Multiple distinct project targets on an unnarrowed union:
+            // check class constructor fallback only if a class def was seen.
+            return class_def.and_then(|def| {
+                self.resolve_constructors_for_class_target(
+                    crate::extract::collector::constructors::ClassTarget::Def(def),
+                )
+                .into_iter()
+                .next()
+            });
+        }
+        if let Expr::Attribute(attr) = target
+            && resolved.is_empty()
+            && let Some(fid) = self.resolve_inherited_or_super_method(attr)
+        {
+            return Some(fid);
+        }
+        if let Some(def) = class_def
+            && let Some(fid) = self
+                .resolve_constructors_for_class_target(
+                    crate::extract::collector::constructors::ClassTarget::Def(def),
+                )
+                .into_iter()
+                .next()
+        {
+            return Some(fid);
+        }
+
+        let ty = ty_python_semantic::HasType::inferred_type(target, self.model)?;
+        match ty {
+            ty_python_semantic::types::Type::ClassLiteral(_)
+            | ty_python_semantic::types::Type::SubclassOf(_)
+            | ty_python_semantic::types::Type::GenericAlias(_) => {
+                let env = self.model.program_environment();
+                match ty.definition(db, &env)? {
+                    ty_python_semantic::types::TypeDefinition::StaticClass(def)
+                    | ty_python_semantic::types::TypeDefinition::DynamicClass(def) => self
+                        .resolve_constructors_for_class_target(
+                            crate::extract::collector::constructors::ClassTarget::Def(def),
+                        )
+                        .into_iter()
+                        .next(),
+                    _ => None,
+                }
+            }
+            ty_python_semantic::types::Type::FunctionLiteral(_)
+            | ty_python_semantic::types::Type::BoundMethod(_) => {
+                let env = self.model.program_environment();
+                if let Some(ty_python_semantic::types::TypeDefinition::Function(def)) =
+                    ty.definition(db, &env)
+                {
+                    return self.def_from_definition(def);
+                }
+                None
+            }
             _ => None,
         }
     }
@@ -266,6 +399,12 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             return;
         };
         if self.dead_depth > 0 {
+            return;
+        }
+        if self
+            .property_names
+            .is_some_and(|names| !names.contains(attr.attr.as_str()))
+        {
             return;
         }
         let resolved = definitions_for_attribute(self.model, attr);

@@ -28,6 +28,7 @@ serde_json = { workspace = true }
 # salsa memo churn; Windows MSVC keeps the default allocator.
 [target.'cfg(not(target_env = "msvc"))'.dependencies]
 tikv-jemallocator = { workspace = true }
+tikv-jemalloc-sys = { workspace = true }
 
 [dev-dependencies]
 jsonschema = "0.28"

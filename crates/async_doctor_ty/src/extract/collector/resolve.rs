@@ -522,7 +522,16 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             // Vendored / stub — not a project function.
             return None;
         };
-        let rel = relative_display(self.ctx.db.project_root(), sys);
+        // During Pass 2 (`first_party_only_defs`), `def_map` only indexes
+        // first-party files under `project_root`. Reject outside/third-party
+        // definitions before touching `parsed_module` (avoids Salsa LRU lock
+        // contention and `realpath` syscalls).
+        let rel = if self.first_party_only_defs {
+            self.def_file_project_rel(file)?
+        } else {
+            self.def_file_project_rel(file)
+                .unwrap_or_else(|| relative_display(self.ctx.db.project_root(), sys))
+        };
         let parsed = parsed_module(db, def.python_file(db)).load(db);
         let node = fdef.node(&parsed);
         let key = DefKey {

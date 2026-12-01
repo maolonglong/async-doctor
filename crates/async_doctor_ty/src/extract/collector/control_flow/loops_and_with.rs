@@ -199,7 +199,10 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                     false,
                 ) {
                     if let Expr::Call(call) = &item.context_expr {
-                        self.walk_call_children(call, None);
+                        self.walk_call_children(
+                            call,
+                            crate::extract::collector::calls::CallWalkHint::Unknown,
+                        );
                     }
                     continue;
                 }
@@ -252,7 +255,10 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                         true,
                     ) {
                         if let Expr::Call(call) = &item.context_expr {
-                            self.walk_call_children(call, None);
+                            self.walk_call_children(
+                                call,
+                                crate::extract::collector::calls::CallWalkHint::Unknown,
+                            );
                         }
                         continue;
                     }

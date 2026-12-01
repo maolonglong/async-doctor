@@ -239,6 +239,7 @@ pub(crate) fn scan_input_fingerprint_with_python(
     let root_prefix = short_hash(format!("scan-root-v1:{}", root_canon.display()).as_bytes());
     blob.push_str(&format!("root:{}\n", root_canon.display()));
 
+    let ignore_finder = memchr::memmem::Finder::new(b"async-doctor");
     let fp_one = |path: &PathBuf| -> (String, String, Option<PathBuf>) {
         let rel = path
             .strip_prefix(&root_canon)
@@ -255,7 +256,9 @@ pub(crate) fn scan_input_fingerprint_with_python(
             Ok(bytes) => {
                 let fp = short_hash(&bytes);
                 let has_ignore = is_py
-                    && std::str::from_utf8(&bytes).map_or(true, |s| s.contains("async-doctor"));
+                    && (bytes.starts_with(b"\xff\xfe")
+                        || bytes.starts_with(b"\xfe\xff")
+                        || ignore_finder.find(&bytes).is_some());
                 (rel, fp, has_ignore.then(|| path.clone()))
             }
             Err(_) => (rel, "0".to_string(), is_py.then(|| path.clone())),
@@ -270,7 +273,10 @@ pub(crate) fn scan_input_fingerprint_with_python(
         std::thread::scope(|s| {
             let handles: Vec<_> = first_party_files
                 .chunks(chunk_size)
-                .map(|chunk| s.spawn(move || chunk.iter().map(fp_one).collect::<Vec<_>>()))
+                .map(|chunk| {
+                    let fp_one = &fp_one;
+                    s.spawn(move || chunk.iter().map(fp_one).collect::<Vec<_>>())
+                })
                 .collect();
             let mut out = Vec::with_capacity(first_party_files.len());
             for h in handles {
@@ -279,7 +285,7 @@ pub(crate) fn scan_input_fingerprint_with_python(
             out
         })
     } else {
-        first_party_files.iter().map(fp_one).collect()
+        first_party_files.iter().map(&fp_one).collect()
     };
     let mut ignore_candidates = Vec::new();
     let mut files: Vec<(String, String)> = Vec::with_capacity(raw_files.len());
@@ -350,16 +356,39 @@ pub(crate) fn scan_input_fingerprint_with_python(
                 extra_canon.display()
             ));
             if let Ok(extra_files) = discover_python_and_stub_files(&extra_canon) {
-                let mut extra_hashes = Vec::with_capacity(extra_files.len());
-                for p in extra_files {
-                    let rel = p
-                        .strip_prefix(&extra_canon)
-                        .unwrap_or(&p)
-                        .to_string_lossy()
-                        .replace('\\', "/");
-                    let fp = content_fingerprint(&p).unwrap_or_else(|| "0".to_string());
-                    extra_hashes.push((rel, fp));
-                }
+                let hash_extra = |p: &PathBuf| -> (String, String) {
+                    let rel_cow = p.strip_prefix(&extra_canon).unwrap_or(p).to_string_lossy();
+                    let rel = if rel_cow.contains('\\') {
+                        rel_cow.replace('\\', "/")
+                    } else {
+                        rel_cow.into_owned()
+                    };
+                    let fp = content_fingerprint(p).unwrap_or_else(|| "0".to_string());
+                    (rel, fp)
+                };
+                let mut extra_hashes: Vec<(String, String)> = if extra_files.len() >= 64 {
+                    let nthreads = std::thread::available_parallelism()
+                        .map(|n| n.get())
+                        .unwrap_or(1)
+                        .min(8);
+                    let chunk_size = extra_files.len().div_ceil(nthreads).max(1);
+                    std::thread::scope(|s| {
+                        let handles: Vec<_> = extra_files
+                            .chunks(chunk_size)
+                            .map(|chunk| {
+                                let hash_extra = &hash_extra;
+                                s.spawn(move || chunk.iter().map(hash_extra).collect::<Vec<_>>())
+                            })
+                            .collect();
+                        let mut out = Vec::with_capacity(extra_files.len());
+                        for h in handles {
+                            out.extend(h.join().expect("extra fingerprint worker"));
+                        }
+                        out
+                    })
+                } else {
+                    extra_files.iter().map(&hash_extra).collect()
+                };
                 extra_hashes.sort();
                 for (rel, fp) in extra_hashes {
                     blob.push_str(&format!("extra_py:{extra_idx}:{rel}:{fp}\n"));
@@ -444,14 +473,28 @@ fn fingerprint_site_packages(site_roots: &[PathBuf]) -> Vec<String> {
             }
         }
         dists.sort();
-        for dist in dists {
-            let name = dist
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("?")
-                .to_string();
-            let fp = package_content_fingerprint(&dist);
-            out.push(format!("pkg:{name}:{fp}"));
+        let fp_dist = |dist: &PathBuf| -> String {
+            let name = dist.file_name().and_then(|n| n.to_str()).unwrap_or("?");
+            let fp = package_content_fingerprint(dist);
+            format!("pkg:{name}:{fp}")
+        };
+        if dists.len() >= 16 {
+            let nthreads = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1)
+                .min(8);
+            let chunk_size = dists.len().div_ceil(nthreads).max(1);
+            std::thread::scope(|s| {
+                let handles: Vec<_> = dists
+                    .chunks(chunk_size)
+                    .map(|chunk| s.spawn(move || chunk.iter().map(fp_dist).collect::<Vec<_>>()))
+                    .collect();
+                for h in handles {
+                    out.extend(h.join().expect("site-packages fingerprint worker"));
+                }
+            });
+        } else {
+            out.extend(dists.iter().map(fp_dist));
         }
         pths_and_finders.sort();
         for pth in pths_and_finders {

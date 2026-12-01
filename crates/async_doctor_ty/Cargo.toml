@@ -14,12 +14,14 @@ async_doctor_core = { workspace = true }
 async_doctor_rules = { workspace = true }
 dunce = { workspace = true }
 ignore = { workspace = true }
+memchr = { workspace = true }
 ruff_db = { workspace = true }
 ruff_notebook = { workspace = true }
 ruff_python_ast = { workspace = true }
 ruff_python_parser = { workspace = true }
 ruff_source_file = { workspace = true }
 ruff_text_size = { workspace = true }
+rustc-hash = { workspace = true }
 salsa = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

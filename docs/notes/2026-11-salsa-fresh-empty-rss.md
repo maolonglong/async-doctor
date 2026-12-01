@@ -66,3 +66,40 @@ JSON was byte-identical across all three settings. `PASS2_WAVE_FILES` is now
 2,500. A memory-triggered wave (roll only past an RSS / Salsa memo threshold)
 is still open; validate it on a Linux box with project venvs, where the
 first-release audit saw larger slowdowns (saleor 15-20 s → 42-50 s).
+
+## 2026-12-01 follow-up: RSS-triggered waves, explicit jemalloc purge, and allocator comparison
+
+Profiling a 4,028-file monorepo with a 980 MiB `.venv` (200 packages) showed
+two gaps: (1) no `mallctl` purge was wired after dropping a Salsa wave, and
+(2) 2,500-file fixed waves still climbed past 3.1 GiB RSS when files imported
+heavy third-party packages.
+
+Changes landed:
+
+1. Added `crates/async_doctor_ty/src/memory.rs` (`current_rss_bytes()` via
+   macOS Mach `task_info` / Linux `/proc/self/statm`, plus a pluggable
+   `register_memory_purge_hook` / `release_freed_memory()`). The CLI binary
+   registers `tikv_jemalloc_sys::mallctl` `arena.4096.purge` and
+   `arena.4096.decay` on non-MSVC targets so dropped waves reclaim pages
+   immediately across all worker arenas.
+2. Switched Pass 2 to 500-file incremental merge checkpoints
+   (`PASS2_CHECKPOINT_FILES = 500`), rolling a wave when either
+   `wave_files_done >= 2500` or `current_rss_bytes() >= 1400 MiB`
+   (`ASYNC_DOCTOR_RSS_LIMIT_MB` override; `0` disables the RSS trigger).
+3. Raised `DEFAULT_MAX_PASS_THREADS` from 8 to 12 (`ASYNC_DOCTOR_THREADS`
+   override) after eliminating per-assignment `inferred_type`, `parsed_module`
+   LRU lock contention, and `realpath()` storms.
+
+Allocator A/B on the same 4,028-file monorepo (macOS arm64, 18 cores, cold,
+byte-identical JSON):
+
+- `jemalloc` (`tikv-jemallocator` + `arena.4096.purge`/`decay`):
+  **12.96 s / 1.80 GiB** (1,400 MiB RSS wave), **9.76 s / 2.99 GiB** (RSS wave off),
+  **6.49 s / 1.80 GiB** (package subdir).
+- `mimalloc` (`0.1.52` + `libmimalloc-sys` `mi_collect(true)`):
+  **14.83 s / 2.57 GiB** (1,400 MiB RSS wave), **10.42 s / 3.60 GiB** (RSS wave off),
+  **7.21 s / 2.27 GiB** (package subdir).
+
+Kept `jemalloc` because `arena.4096.purge` reclaims worker-arena pages
+globally (whereas `mi_collect(true)` only collects the calling thread's heap),
+winning on both wall time and peak RSS.

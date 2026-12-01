@@ -1,6 +1,7 @@
 //! Follow reachable third-party site-packages callees into the call graph.
 
 mod extract_fn;
+mod merge;
 
 #[cfg(test)]
 pub(crate) use extract_fn::{reset_third_party_file_parse_count, third_party_file_parse_count};
@@ -8,7 +9,7 @@ pub(crate) use extract_fn::{reset_third_party_file_parse_count, third_party_file
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-use async_doctor_core::{CalleeRef, DecoratorRef, FunctionId, ProjectFacts, SinkTable};
+use async_doctor_core::{CalleeRef, FunctionId, ProjectFacts, SinkTable};
 use async_doctor_rules::{BuiltinSinkTable, is_async_counterpart};
 use ruff_db::system::SystemPathBuf;
 
@@ -20,7 +21,14 @@ use crate::sitepkgs::{
 };
 
 use super::ctx::DefKey;
-use extract_fn::extract_third_party_file_group;
+use super::pass2::pass_thread_count;
+use extract_fn::{
+    IsolatedFollowGroup, extract_third_party_file_group, extract_third_party_file_group_isolated,
+};
+use merge::{
+    collect_non_sink_external_edges, merge_isolated_follow_group,
+    rewrite_external_to_project_indexed, upsert_cached_follow_item,
+};
 
 /// Build an adjacency index: caller → edge indices. O(E) once, O(degree) lookup after.
 pub(crate) fn edges_by_caller(facts: &ProjectFacts) -> Vec<Vec<usize>> {
@@ -76,6 +84,8 @@ pub(crate) fn follow_third_party(
     let mut deferred_callables: Vec<DeferredCallablePatch> = Vec::new();
     let mut cache_batch = PackageCacheBatch::new(effective_cache_root(cache_dir));
     let mut by_caller = edges_by_caller(facts);
+    let mut pending_ext_edges: Vec<usize> = Vec::new();
+    collect_non_sink_external_edges(facts, 0, &sinks, &mut pending_ext_edges);
 
     let mut reachable_fns: BTreeSet<FunctionId> = BTreeSet::new();
     let mut work: BTreeSet<FunctionId> = facts
@@ -155,6 +165,7 @@ pub(crate) fn follow_third_party(
             &mut deferred_callables,
         );
         extend_edges_by_caller(facts, &mut by_caller, edge_before);
+        collect_non_sink_external_edges(facts, edge_before, &sinks, &mut pending_ext_edges);
         for q in &loaded {
             if let Some(id) = qual_to_id.get(q) {
                 reachable_fns.insert(*id);
@@ -167,6 +178,7 @@ pub(crate) fn follow_third_party(
         .flat_map(|w| w.iter().cloned())
         .chain(no_meta);
     let wave0_groups = group_uncached_by_file(wave0_uncached, &qual_to_id, follow_targets);
+    let wave0_edge_before = facts.edges.len();
     let _ = run_file_groups(
         db,
         facts,
@@ -183,8 +195,14 @@ pub(crate) fn follow_third_party(
         &mut uncached_since_reset,
         &wave0_groups,
     );
+    collect_non_sink_external_edges(facts, wave0_edge_before, &sinks, &mut pending_ext_edges);
 
-    rewrite_external_to_project(facts, &qual_to_id, &sinks, &deferred_callables);
+    rewrite_external_to_project_indexed(
+        facts,
+        &mut pending_ext_edges,
+        &qual_to_id,
+        &deferred_callables,
+    );
 
     let mut followed: usize = 0;
     let mut skipped_by_budget: BTreeSet<String> = BTreeSet::new();
@@ -279,6 +297,7 @@ pub(crate) fn follow_third_party(
             if !loaded.is_empty() {
                 progressed = true;
                 extend_edges_by_caller(facts, &mut by_caller, edge_before);
+                collect_non_sink_external_edges(facts, edge_before, &sinks, &mut pending_ext_edges);
                 for q in &loaded {
                     if let Some(id) = qual_to_id.get(q) {
                         reachable_fns.insert(*id);
@@ -293,6 +312,7 @@ pub(crate) fn follow_third_party(
             &qual_to_id,
             follow_targets,
         );
+        let wave_edge_before = facts.edges.len();
         let extracted_count = run_file_groups(
             db,
             facts,
@@ -309,12 +329,18 @@ pub(crate) fn follow_third_party(
             &mut uncached_since_reset,
             &wave_groups,
         );
+        collect_non_sink_external_edges(facts, wave_edge_before, &sinks, &mut pending_ext_edges);
         if extracted_count > 0 {
             followed += extracted_count;
             progressed = true;
         }
 
-        rewrite_external_to_project(facts, &qual_to_id, &sinks, &deferred_callables);
+        rewrite_external_to_project_indexed(
+            facts,
+            &mut pending_ext_edges,
+            &qual_to_id,
+            &deferred_callables,
+        );
         if !progressed {
             break;
         }
@@ -334,10 +360,10 @@ fn is_followable_candidate(
     follow_targets: &HashMap<String, FollowTarget>,
     sinks: &BuiltinSinkTable,
 ) -> bool {
-    !is_async_counterpart(qualname)
-        && sinks.lookup(qualname).is_none()
+    follow_targets.contains_key(qualname)
         && !qual_to_id.contains_key(qualname)
-        && follow_targets.contains_key(qualname)
+        && !is_async_counterpart(qualname)
+        && sinks.lookup(qualname).is_none()
 }
 
 fn group_uncached_by_file(
@@ -387,12 +413,17 @@ fn run_file_groups(
     uncached_since_reset: &mut usize,
     groups: &[Vec<(String, FollowTarget)>],
 ) -> usize {
-    let mut total_extracted = 0usize;
-    for group in groups {
+    if groups.is_empty() {
+        return 0;
+    }
+    if groups.len() == 1 {
         if *uncached_since_reset >= FOLLOW_DB_RESET_INTERVAL {
+            db.clear_parsed_modules_only();
             *db = db.fresh_empty();
+            crate::memory::release_freed_memory();
             *uncached_since_reset = 0;
         }
+        let group = &groups[0];
         let group_edge_before = facts.edges.len();
         let extracted = extract_third_party_file_group(
             db,
@@ -407,104 +438,112 @@ fn run_file_groups(
             group,
         );
         if extracted.is_empty() {
-            continue;
+            return 0;
         }
         extend_edges_by_caller(facts, by_caller, group_edge_before);
+        let mut total_extracted = 0usize;
         for item in extracted {
             reachable_fns.insert(item.id);
             total_extracted += 1;
             if item.newly_extracted {
                 *uncached_since_reset += 1;
             }
-            if let (Some(pn), Some(pv), Some(pfp)) = (
-                facts.functions[item.id.index()].package_name.clone(),
-                facts.functions[item.id.index()].package_version.clone(),
-                item.target.package_fingerprint.clone(),
-            ) {
-                let edges_slice = match item.edge_range {
-                    Some((start, end)) => &facts.edges[start..end],
-                    None => &facts.edges[..],
-                };
-                cache_batch.upsert_function(
-                    &pn,
-                    &pv,
-                    &pfp,
-                    &item.qualname,
-                    &facts.functions[item.id.index()],
-                    edges_slice,
+            upsert_cached_follow_item(
+                facts,
+                &item,
+                id_to_external_key,
+                follow_targets,
+                cache_batch,
+            );
+        }
+        return total_extracted;
+    }
+
+    let mut total_extracted = 0usize;
+    for chunk in groups.chunks(FOLLOW_DB_RESET_INTERVAL) {
+        if *uncached_since_reset >= FOLLOW_DB_RESET_INTERVAL {
+            db.clear_parsed_modules_only();
+            *db = db.fresh_empty();
+            crate::memory::release_freed_memory();
+            *uncached_since_reset = 0;
+        }
+        let base_fn_len = facts.functions.len();
+        let nthreads = pass_thread_count(chunk.len());
+        let queue =
+            std::sync::Mutex::new((0..chunk.len()).collect::<std::collections::VecDeque<_>>());
+        let mut indexed: Vec<(usize, IsolatedFollowGroup)> = Vec::with_capacity(chunk.len());
+        let db_ref = &*db;
+        let base_functions = &facts.functions;
+        let base_def_map = &*def_map;
+        let base_qual_map = &*qual_map;
+        let pkg_meta_ref = &*package_meta;
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(nthreads);
+            let queue_ref = &queue;
+            for _ in 0..nthreads {
+                let worker_db = db_ref.clone();
+                handles.push(scope.spawn(move || {
+                    let mut out = Vec::new();
+                    loop {
+                        let Some(i) = queue_ref.lock().unwrap().pop_front() else {
+                            break;
+                        };
+                        let res = extract_third_party_file_group_isolated(
+                            &worker_db,
+                            base_functions,
+                            base_def_map,
+                            base_qual_map,
+                            pkg_meta_ref,
+                            followable_extra_roots,
+                            &chunk[i],
+                        );
+                        out.push((i, res));
+                    }
+                    drop(worker_db);
+                    out
+                }));
+            }
+            for h in handles {
+                indexed.extend(h.join().expect("follow worker"));
+            }
+        });
+        indexed.sort_by_key(|(i, _)| *i);
+
+        for (_, group_out) in indexed {
+            #[cfg(test)]
+            if group_out.parsed_file {
+                extract_fn::record_third_party_file_parse();
+            }
+            let group_edge_before = facts.edges.len();
+            let merged_items = merge_isolated_follow_group(
+                facts,
+                def_map,
+                qual_map,
+                qual_to_id,
+                id_to_external_key,
+                follow_targets,
+                base_fn_len,
+                group_out,
+            );
+            if merged_items.is_empty() {
+                continue;
+            }
+            extend_edges_by_caller(facts, by_caller, group_edge_before);
+            for item in merged_items {
+                reachable_fns.insert(item.id);
+                total_extracted += 1;
+                if item.newly_extracted {
+                    *uncached_since_reset += 1;
+                }
+                upsert_cached_follow_item(
+                    facts,
+                    &item,
                     id_to_external_key,
                     follow_targets,
-                    decorator_quals_for(facts, item.id),
+                    cache_batch,
                 );
             }
         }
     }
     total_extracted
-}
-
-/// Rewrite External→Project for extracted callees (skipping known sinks) and
-/// patch deferred higher-order callable quals materialized across packages/waves.
-pub(crate) fn rewrite_external_to_project(
-    facts: &mut ProjectFacts,
-    qual_to_id: &BTreeMap<String, FunctionId>,
-    sinks: &BuiltinSinkTable,
-    deferred_callables: &[DeferredCallablePatch],
-) {
-    for edge in &mut facts.edges {
-        let CalleeRef::External { qualname } = &edge.callee else {
-            continue;
-        };
-        if sinks.lookup(qualname).is_some() {
-            continue;
-        }
-        if let Some(id) = qual_to_id.get(qualname) {
-            edge.callee = CalleeRef::Project(*id);
-        }
-    }
-    for patch in deferred_callables {
-        let Some(edge) = facts.edges.get_mut(patch.edge_index) else {
-            continue;
-        };
-        for (slot, maybe_q) in edge
-            .positional_callables
-            .iter_mut()
-            .zip(&patch.positional_quals)
-        {
-            if slot.is_none()
-                && let Some(q) = maybe_q
-                && let Some(&fid) = qual_to_id.get(q)
-            {
-                *slot = Some(fid);
-            }
-        }
-        if !patch.keyword_quals.is_empty() {
-            edge.keyword_callables = patch
-                .keyword_quals
-                .iter()
-                .filter_map(|(k, q)| qual_to_id.get(q).map(|&id| (k.clone(), id)))
-                .collect();
-        }
-    }
-}
-
-fn decorator_quals_for(facts: &ProjectFacts, id: FunctionId) -> Vec<String> {
-    facts
-        .decorator_refs
-        .get(&id)
-        .map(|refs| {
-            refs.iter()
-                .map(|r| match r {
-                    DecoratorRef::External(q) => q.clone(),
-                    DecoratorRef::Function(dfid) => {
-                        let f = &facts.functions[dfid.index()];
-                        if f.module.is_empty() {
-                            f.qualname.clone()
-                        } else {
-                            format!("{}.{}", f.module, f.qualname)
-                        }
-                    }
-                })
-                .collect()
-        })
-        .unwrap_or_default()
 }

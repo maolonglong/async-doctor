@@ -35,6 +35,11 @@ pub(crate) fn third_party_file_parse_count() -> usize {
     THIRD_PARTY_FILE_PARSES.with(|c| c.get())
 }
 
+#[cfg(test)]
+pub(super) fn record_third_party_file_parse() {
+    THIRD_PARTY_FILE_PARSES.with(|c| c.set(c.get() + 1));
+}
+
 pub(super) struct ExtractedGroupFn {
     pub qualname: String,
     pub target: FollowTarget,
@@ -44,6 +49,281 @@ pub(super) struct ExtractedGroupFn {
     pub edge_range: Option<(usize, usize)>,
     /// True when this function body was newly extracted (charges follow budget).
     pub newly_extracted: bool,
+}
+
+/// Isolated output from extracting one third-party `.py` file on a worker thread.
+pub(super) struct IsolatedFollowGroup {
+    pub new_functions: Vec<FunctionFact>,
+    pub new_def_keys: Vec<(DefKey, usize)>,
+    pub alias_def_keys: Vec<(DefKey, FunctionId)>,
+    pub edges: Vec<async_doctor_core::CallEdge>,
+    pub decorator_refs: BTreeMap<FunctionId, Vec<async_doctor_core::DecoratorRef>>,
+    pub offload_wrapper_refs: BTreeMap<FunctionId, Vec<async_doctor_core::DecoratorRef>>,
+    pub follow_targets: HashMap<String, FollowTarget>,
+    pub unresolved_third_party_modules: Vec<String>,
+    pub resolved_third_party_modules: Vec<String>,
+    pub items: Vec<ExtractedGroupFn>,
+    #[cfg(test)]
+    pub parsed_file: bool,
+}
+
+impl IsolatedFollowGroup {
+    fn empty() -> Self {
+        Self {
+            new_functions: Vec::new(),
+            new_def_keys: Vec::new(),
+            alias_def_keys: Vec::new(),
+            edges: Vec::new(),
+            decorator_refs: BTreeMap::new(),
+            offload_wrapper_refs: BTreeMap::new(),
+            follow_targets: HashMap::new(),
+            unresolved_third_party_modules: Vec::new(),
+            resolved_third_party_modules: Vec::new(),
+            items: Vec::new(),
+            #[cfg(test)]
+            parsed_file: false,
+        }
+    }
+}
+
+/// Extract one third-party file group into isolated local buffers so multiple
+/// distinct third-party files in the same follow wave can run in parallel.
+pub(super) fn extract_third_party_file_group_isolated(
+    db: &AsyncDoctorDb,
+    base_functions: &[FunctionFact],
+    base_def_map: &HashMap<DefKey, FunctionId>,
+    base_qual_map: &HashMap<(String, String), FunctionId>,
+    package_meta_base: &PackageMetaMemo,
+    followable_extra_roots: &[PathBuf],
+    targets: &[(String, FollowTarget)],
+) -> IsolatedFollowGroup {
+    let Some((_, first_target)) = targets.first() else {
+        return IsolatedFollowGroup::empty();
+    };
+    let Ok(file) = system_path_to_file(db, &first_target.path) else {
+        return IsolatedFollowGroup::empty();
+    };
+    let program = db.program();
+    let program_file = program.program_file(db, file);
+    let parsed = parsed_module(db, program_file.python_file(db)).load(db);
+    if parsed.has_invalid_syntax() {
+        parsed.module().clear();
+        #[allow(unused_mut)]
+        let mut empty = IsolatedFollowGroup::empty();
+        #[cfg(test)]
+        {
+            empty.parsed_file = true;
+        }
+        return empty;
+    }
+
+    let source = source_text(db, file);
+    let index = line_index(db, file);
+    let (module, rel) = third_party_module_and_rel(&first_target.path, followable_extra_roots);
+    let project_rel = relative_display(db.project_root(), &first_target.path);
+
+    let mut fn_by_start: HashMap<u32, &ast::StmtFunctionDef> = HashMap::new();
+    index_functions_by_start(parsed.suite(), &mut fn_by_start);
+
+    let base_len = base_functions.len();
+    let mut local_facts = ProjectFacts {
+        functions: Vec::with_capacity(targets.len()),
+        complete: true,
+        ..ProjectFacts::default()
+    };
+    let mut local_def_map: HashMap<DefKey, FunctionId> = HashMap::new();
+    let mut local_qual_map: HashMap<(String, String), FunctionId> = HashMap::new();
+    let mut local_follow_targets: HashMap<String, FollowTarget> = HashMap::new();
+    let mut alias_def_keys: Vec<(DefKey, FunctionId)> = Vec::new();
+    let mut new_def_keys: Vec<(DefKey, usize)> = Vec::new();
+    let mut package_meta = package_meta_base.fork();
+
+    let mut planned: Vec<(
+        String,
+        FollowTarget,
+        FunctionId,
+        Option<&ast::StmtFunctionDef>,
+    )> = Vec::with_capacity(targets.len());
+    let mut any_new_body = false;
+
+    for (ext_qual, target) in targets {
+        let Some(&func) = fn_by_start.get(&target.name_start) else {
+            continue;
+        };
+        let key = DefKey {
+            file: rel.clone(),
+            name_start: target.name_start,
+        };
+        let proj_key = DefKey {
+            file: project_rel.clone(),
+            name_start: target.name_start,
+        };
+        let existing = local_def_map
+            .get(&key)
+            .copied()
+            .or_else(|| local_def_map.get(&proj_key).copied())
+            .or_else(|| base_def_map.get(&key).copied())
+            .or_else(|| base_def_map.get(&proj_key).copied());
+        if let Some(existing_id) = existing {
+            local_def_map.insert(key.clone(), existing_id);
+            local_def_map.insert(proj_key.clone(), existing_id);
+            if (existing_id.0 as usize) < base_len {
+                alias_def_keys.push((key, existing_id));
+                alias_def_keys.push((proj_key, existing_id));
+            } else {
+                let local_idx = existing_id.0 as usize - base_len;
+                new_def_keys.push((key, local_idx));
+                new_def_keys.push((proj_key, local_idx));
+            }
+            planned.push((ext_qual.clone(), target.clone(), existing_id, None));
+            continue;
+        }
+
+        let local_qual = target
+            .qualname
+            .strip_prefix(&format!("{module}."))
+            .unwrap_or(func.name.as_str())
+            .to_string();
+        let local_idx = local_facts.functions.len();
+        let id = FunctionId((base_len + local_idx) as u32);
+        let param_names: Vec<String> = func
+            .parameters
+            .iter_non_variadic_params()
+            .map(|a| a.parameter.name.as_str().to_string())
+            .collect();
+        let line: OneIndexed = index.line_index(func.name.range.start());
+        let end_line: OneIndexed = index.line_index(func.range.end());
+        local_facts.functions.push(FunctionFact {
+            id,
+            file: rel.clone(),
+            line: line.get() as u32,
+            end_line: end_line.get() as u32,
+            module: module.clone(),
+            qualname: local_qual.clone(),
+            is_async: func.is_async,
+            is_generator: body_has_yield(&func.body),
+            label: EntryLabel::Other,
+            is_sync_route: false,
+            param_names,
+            is_third_party: true,
+            package_name: target.package_name.clone(),
+            package_version: target.package_version.clone(),
+            invokes_params: Vec::new(),
+            is_offload_wrapper: false,
+            offload_decorator: None,
+        });
+        local_def_map.insert(key.clone(), id);
+        local_def_map.insert(proj_key.clone(), id);
+        new_def_keys.push((key, local_idx));
+        new_def_keys.push((proj_key, local_idx));
+        local_qual_map.insert((module.clone(), local_qual), id);
+        planned.push((ext_qual.clone(), target.clone(), id, Some(func)));
+        any_new_body = true;
+    }
+
+    let mut items = Vec::with_capacity(planned.len());
+    if any_new_body {
+        let ctx = FileCtx {
+            db,
+            program_file,
+            file,
+            rel,
+            module,
+            source,
+            index,
+        };
+        let model = SemanticModel::new(db, program_file);
+        let module_constants = collect_module_constants(parsed.suite());
+        let mut idle_loop_helpers: HashSet<String> = HashSet::new();
+        super::super::collector::loop_guards::collect_idle_loop_helpers(
+            parsed.suite(),
+            &mut idle_loop_helpers,
+        );
+        let property_defs: HashSet<FunctionId> = HashSet::new();
+        let mut visited_ranges: HashMap<FunctionId, (usize, usize)> = HashMap::new();
+
+        for (ext_qual, target, id, maybe_func) in planned {
+            if let Some(func) = maybe_func {
+                let edge_start = local_facts.edges.len();
+                let param_names_for_visit = local_facts.functions[id.index() - base_len]
+                    .param_names
+                    .clone();
+                let mut task_targets = TaskTargets::default();
+                let mut visitor = CallCollector::new(
+                    &ctx,
+                    &model,
+                    &mut local_facts,
+                    &mut local_def_map,
+                    Some(base_def_map),
+                    &mut local_qual_map,
+                    Some(base_qual_map),
+                    &property_defs,
+                    &mut task_targets,
+                    &mut local_follow_targets,
+                    &mut package_meta,
+                    followable_extra_roots,
+                    false,
+                    &module_constants,
+                );
+                visitor.functions_base = Some(base_functions);
+                visitor.idle_loop_helpers.clone_from(&idle_loop_helpers);
+                visitor.current_fn = Some(id);
+                visitor.current_param_names = param_names_for_visit;
+                visitor.note_decorator_refs(id, func);
+                visitor.visit_body_seq(&func.body);
+                let edge_end = local_facts.edges.len();
+                visited_ranges.insert(id, (edge_start, edge_end));
+                items.push(ExtractedGroupFn {
+                    qualname: ext_qual,
+                    target,
+                    id,
+                    edge_range: Some((edge_start, edge_end)),
+                    newly_extracted: true,
+                });
+            } else {
+                items.push(ExtractedGroupFn {
+                    qualname: ext_qual,
+                    target,
+                    id,
+                    edge_range: visited_ranges.get(&id).copied(),
+                    newly_extracted: false,
+                });
+            }
+        }
+    } else {
+        for (ext_qual, target, id, _) in planned {
+            items.push(ExtractedGroupFn {
+                qualname: ext_qual,
+                target,
+                id,
+                edge_range: None,
+                newly_extracted: false,
+            });
+        }
+    }
+
+    parsed.module().clear();
+    // Collect any synthetic lambdas created inside `local_facts.functions` into `new_def_keys`.
+    for (k, fid) in &local_def_map {
+        let idx = fid.0 as usize;
+        if idx >= base_len {
+            new_def_keys.push((k.clone(), idx - base_len));
+        }
+    }
+    IsolatedFollowGroup {
+        new_functions: local_facts.functions,
+        new_def_keys,
+        alias_def_keys,
+        edges: local_facts.edges,
+        decorator_refs: local_facts.decorator_refs,
+        offload_wrapper_refs: local_facts.offload_wrapper_refs,
+        follow_targets: local_follow_targets,
+        unresolved_third_party_modules: local_facts.unresolved_third_party_modules,
+        resolved_third_party_modules: local_facts.resolved_third_party_modules,
+        items,
+        #[cfg(test)]
+        parsed_file: true,
+    }
 }
 
 /// Parse one third-party source file once, index its semantic model & module

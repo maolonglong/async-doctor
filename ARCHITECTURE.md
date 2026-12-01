@@ -54,7 +54,9 @@ Markdown / JSON / SARIF reporters (`text/`, `markdown.rs`, `sarif.rs`),
 `explain` / `why` (`help_cmd.rs`), and `install-skill` (`skill_cmd.rs`). Depends
 on `async_doctor_ty` for scanning and `async_doctor_core` for report types.
 Human reporters omit empty repair sections; SARIF messages use diagnostic
-chain evidence rather than repair hints. Non-MSVC builds use jemalloc.
+chain evidence rather than repair hints. Non-MSVC builds use jemalloc
+(`tikv-jemallocator`) and register a `mallctl` all-arena purge/decay hook
+(`arena.4096.purge` / `decay`) via `async_doctor_ty::register_memory_purge_hook`.
 
 **API boundary:** the published CLI surface. Exit codes: see
 [`docs/json-contract.md`](docs/json-contract.md).
@@ -76,23 +78,31 @@ resolving to the base interpreter; ordinary aliases still resolve their target.
 Extraction, empty scans, warm refresh, fingerprints, and twin checks share this
 normalization in `env_discovery.rs`.
 
-`extract/`: path discovery (`files.rs`, `path.rs`), pass-1 function collection
-(`functions.rs`, recording `FunctionFact.end_line`), pass-2 typed edges
-(`pass2.rs` / `pass2/` — default parallel path caps workers at 8, clears
+`extract/`: parallel path discovery (`files.rs`, `path.rs` via
+`ignore::WalkBuilder::build_parallel`), pass-1 function collection
+(`functions.rs`, recording `FunctionFact.end_line`, project-wide boto pre-scan,
+and `@property` name index), pass-2 typed edges (`pass2.rs` / `pass2/` —
+default parallel path caps workers at 12 (`ASYNC_DOCTOR_THREADS` override),
+processes 500-file checkpoints with incremental result merging, clears
 `ParsedModule` ASTs after per-file visits and at wave-level 200-file intervals
-without cross-worker eviction, and runs in coordinated 2,500-file waves where
-all workers share one `Storage` per wave and drop it to refcount 0 between
-waves, with a shared read-only pass-1 function slice and pre-indexed
-`SiteRootIndex`), per-file `CallCollector` (`extract/collector/`, including
-`llm_advice.rs`, local deferred-generator consumption in `generators.rs`,
-typed asyncio callback binding in `calls/callbacks.rs`, local concurrent
-Future completion proofs in `future_guards.rs`, and proven-nonblocking stdlib
-guards in `nonblocking.rs` — `:memory:` sqlite (connections, cursors, and
-`__iter__` iteration), nonblocking sockets, `os.waitpid` `WNOHANG`,
-pipe-fd `os.read`/`os.write` after `os.pipe2(O_NONBLOCK)` or
-`os.set_blocking(fd, False)`, and memory-buffer `shutil.copyfileobj`), and
-third-party follow with budget (`follow.rs`).
-Package cache: `cache.rs` / `cache/`. Whole-scan report cache: `scan_cache.rs`.
+without cross-worker eviction, and runs in coordinated Salsa waves rolling at
+2,500 files or when process RSS reaches 1,400 MiB (`ASYNC_DOCTOR_RSS_LIMIT_MB`
+override), dropping the completed wave's shared `Arc<Zalsa>` to refcount 0 and
+calling `memory::release_freed_memory()` before the next wave, with a shared
+read-only pass-1 function slice and pre-indexed `SiteRootIndex`), per-file
+`CallCollector` (`extract/collector/`, including `llm_advice.rs`, local
+deferred-generator consumption in `generators.rs`, typed asyncio callback
+binding in `calls/callbacks.rs`, local concurrent Future completion proofs in
+`future_guards.rs`, and proven-nonblocking stdlib guards in `nonblocking.rs` —
+`:memory:` sqlite (connections, cursors, and `__iter__` iteration), nonblocking
+sockets, `os.waitpid` `WNOHANG`, pipe-fd `os.read`/`os.write` after
+`os.pipe2(O_NONBLOCK)` or `os.set_blocking(fd, False)`, and memory-buffer
+`shutil.copyfileobj`), and parallel third-party follow with budget and
+deterministic ordered merge (`follow.rs`, `follow/extract_fn.rs`,
+`follow/merge.rs`).
+Process RSS sampling and allocator purge hooks live in `memory.rs`.
+Package cache: `cache.rs` / `cache/`. Whole-scan report cache: `scan_cache.rs`
+(`memchr::memmem` ignore-hint scan; parallel extra-root and dist-info hashing).
 Site-packages helpers: `sitepkgs/`. See
 [docs/notes/2026-11-salsa-fresh-empty-rss.md](docs/notes/2026-11-salsa-fresh-empty-rss.md).
 
@@ -285,11 +295,14 @@ surface as exit 2 from the CLI.
 
 Targets and measured corpora: `docs/benchmark.md`. Warm path relies on the
 whole-scan cache; package cache only skips third-party re-parse. The default
-parallel pass 2 bounds memory via explicit `ParsedModule::clear` calls and
-coordinated 2,500-file Salsa waves (dropping the completed wave's shared
-`Arc<Zalsa>` before starting the next). Optional
-`ASYNC_DOCTOR_PASS2_BATCH=N` / `locality` overrides wave sizing with serial
-batched resets. `ASYNC_DOCTOR_TIMING=1` prints phase spans on stderr.
+parallel pass 2 (up to 12 threads; `ASYNC_DOCTOR_THREADS=N` override) bounds
+memory via explicit `ParsedModule::clear` calls, 500-file incremental merges,
+and coordinated Salsa waves that roll at 2,500 files or 1,400 MiB RSS
+(`ASYNC_DOCTOR_RSS_LIMIT_MB=N`, `0` disables the RSS trigger), dropping the
+completed wave's shared `Arc<Zalsa>` and purging jemalloc arenas before
+starting the next. Optional `ASYNC_DOCTOR_PASS2_BATCH=N` / `locality` overrides
+wave sizing with serial batched resets. `ASYNC_DOCTOR_TIMING=1` prints phase
+spans on stderr.
 
 ### Observability
 

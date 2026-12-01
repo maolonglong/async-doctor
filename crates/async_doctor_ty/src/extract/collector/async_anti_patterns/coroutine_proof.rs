@@ -328,7 +328,8 @@ impl<'a, 'db> CallCollector<'a, 'db> {
 
     fn collect_class_protocol_fids(&self, def: Definition<'db>, out: &mut Vec<FunctionId>) {
         let db = self.model.db();
-        let FilePath::System(sys) = def.file(db).path(db) else {
+        let file = def.file(db);
+        let FilePath::System(sys) = file.path(db) else {
             return;
         };
         if sys.extension() == Some("pyi") {
@@ -337,7 +338,16 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         let DefinitionKind::Class(cdef) = def.kind(db) else {
             return;
         };
-        let rel = crate::extract::path::relative_display(self.ctx.db.project_root(), sys);
+        let rel = if self.first_party_only_defs {
+            let Some(rel) = self.def_file_project_rel(file) else {
+                return;
+            };
+            rel
+        } else {
+            self.def_file_project_rel(file).unwrap_or_else(|| {
+                crate::extract::path::relative_display(self.ctx.db.project_root(), sys)
+            })
+        };
         let parsed = parsed_module(db, def.python_file(db)).load(db);
         let class_node = cdef.node(&parsed);
         for stmt in &class_node.body {

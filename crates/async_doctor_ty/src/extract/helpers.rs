@@ -64,29 +64,36 @@ pub(crate) fn qualname_from_definition<'db>(
     model: &SemanticModel<'db>,
     def: ty_python_core::definition::Definition<'db>,
 ) -> Option<String> {
+    let module = module_of_definition(model, def)?;
+    qualname_from_definition_with_module(model, def, &module)
+}
+
+pub(crate) fn qualname_from_definition_with_module<'db>(
+    model: &SemanticModel<'db>,
+    def: ty_python_core::definition::Definition<'db>,
+    module: &str,
+) -> Option<String> {
     let db = model.db();
     let kind = def.kind(db);
     let DefinitionKind::Function(fdef) = kind else {
         // Could be an import binding pointing at a function — use def.name.
         let name = def.name(db)?;
-        let module = module_of_definition(model, def)?;
         return Some(format!("{module}.{name}"));
     };
     let parsed = parsed_module(db, def.python_file(db)).load(db);
     let node = fdef.node(&parsed);
     let func_name = node.name.as_str();
-    let module = module_of_definition(model, def)?;
 
     // Enclosing class via scope chain (starting at `def.file_scope(db)`, which
     // for a method is the `class` body scope itself).
     let index = semantic_index(db, def.program_file(db));
     let mut cur = Some(def.file_scope(db));
-    let mut class_parts: Vec<String> = Vec::new();
+    let mut class_parts: Vec<&str> = Vec::new();
     while let Some(scope_id) = cur {
         let scope = index.scope(scope_id);
         if let Some(class_ref) = scope.node().as_class() {
             let class_node = class_ref.node(&parsed);
-            class_parts.push(class_node.name.as_str().to_string());
+            class_parts.push(class_node.name.as_str());
         }
         cur = index.parent_scope_id(scope_id);
     }
@@ -103,21 +110,41 @@ pub(crate) fn module_of_definition<'db>(
     def: ty_python_core::definition::Definition<'db>,
 ) -> Option<String> {
     let db = model.db();
-    let file = def.file(db);
+    module_of_file(db, def.file(db))
+}
+
+pub(crate) fn module_of_file(
+    db: &dyn ty_python_semantic::Db,
+    file: ruff_db::files::File,
+) -> Option<String> {
     match file.path(db) {
         FilePath::System(sys) => {
-            let s = sys.as_str().replace('\\', "/");
-            if let Some(rest) = third_party_module_path(&s) {
+            let raw = sys.as_str();
+            let owned;
+            let s = if raw.contains('\\') {
+                owned = raw.replace('\\', "/");
+                owned.as_str()
+            } else {
+                raw
+            };
+            if let Some(rest) = third_party_module_path(s) {
                 let rest = rest.strip_suffix(".pyi").unwrap_or(rest);
                 return Some(module_name_from_relative(rest));
             }
             // Best-effort: file stem when we cannot recover the package path.
-            let fname = sys.file_name().unwrap_or(sys.as_str());
+            let fname = sys.file_name().unwrap_or(raw);
             let fname = fname.strip_suffix(".pyi").unwrap_or(fname);
             Some(module_name_from_relative(fname))
         }
         FilePath::Vendored(vendored) => {
-            let s = vendored.as_str().replace('\\', "/");
+            let raw = vendored.as_str();
+            let owned;
+            let s = if raw.contains('\\') {
+                owned = raw.replace('\\', "/");
+                owned.as_str()
+            } else {
+                raw
+            };
             // typeshed: stdlib/time.pyi, stdlib/pathlib/__init__.pyi
             let rest = s
                 .strip_prefix("stdlib/")
@@ -126,7 +153,7 @@ pub(crate) fn module_of_definition<'db>(
                     s.strip_prefix("stubs/")
                         .and_then(|r| r.split_once('/').map(|(_, rest)| rest))
                 })
-                .unwrap_or(&s);
+                .unwrap_or(s);
             let rest = rest
                 .strip_suffix(".pyi")
                 .or_else(|| rest.strip_suffix(".py"))

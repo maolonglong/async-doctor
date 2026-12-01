@@ -5,7 +5,6 @@ mod loops_and_with;
 use std::collections::HashSet;
 
 use async_doctor_core::ConditionTag;
-use ruff_db::files::FilePath;
 use ruff_python_ast::visitor::Visitor;
 use ruff_python_ast::{self as ast, Expr, Stmt};
 use ty_python_core::definition::DefinitionKind;
@@ -18,7 +17,6 @@ use crate::extract::constants::{
     cache_miss_storage_operand, param_guards_from_test,
 };
 use crate::extract::helpers::narrow_from_test;
-use crate::extract::path::relative_display;
 
 impl<'a, 'db> CallCollector<'a, 'db> {
     pub(crate) fn conditions_now(&self) -> Vec<ConditionTag> {
@@ -227,12 +225,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 DefinitionKind::Assignment(_) | DefinitionKind::AnnotatedAssignment(_) => {}
                 _ => return None,
             }
-            let path = def.file(self.model.db()).path(self.model.db());
-            let FilePath::System(sys) = path else {
-                return None;
-            };
-            let rel = relative_display(self.ctx.db.project_root(), sys);
-            if rel != self.ctx.rel {
+            if def.file(self.model.db()) != self.ctx.file {
                 return None;
             }
         }
@@ -527,6 +520,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             fact = crate::extract::helpers::NarrowFact::IsInstance(q);
         }
         let prev = self.narrowed_locals.insert(name.clone(), fact);
+        self.invalidate_ext_qual_cache();
         Some((name, prev))
     }
 
@@ -543,6 +537,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                     self.narrowed_locals.remove(&key);
                 }
             }
+            self.invalidate_ext_qual_cache();
         }
     }
 }

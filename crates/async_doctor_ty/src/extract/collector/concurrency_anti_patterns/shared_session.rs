@@ -69,14 +69,27 @@ fn is_task_group_cm_qual(qualname: &str) -> bool {
 
 impl<'a, 'db> CallCollector<'a, 'db> {
     pub(crate) fn note_stateful_session_binding(&mut self, name: &str, value: &Expr) {
-        if self.expr_produces_stateful_session(value) {
+        // `local_stateful_sessions` is cleared on entering every function body, so
+        // module-level bindings are never observed.
+        if self.current_fn.is_none() {
+            return;
+        }
+        let is_session = match value {
+            Expr::Name(n) => self.local_stateful_sessions.contains(n.id.as_str()),
+            Expr::Call(_) | Expr::Await(_) => self.expr_is_stateful_session_factory_call(value),
+            _ => false,
+        };
+        if is_session {
             self.local_stateful_sessions.insert(name.to_string());
-        } else {
+        } else if !self.local_stateful_sessions.is_empty() {
             self.local_stateful_sessions.remove(name);
         }
     }
 
     pub(crate) fn note_async_with_stateful_session(&mut self, item: &ast::WithItem) {
+        if self.current_fn.is_none() {
+            return;
+        }
         let Some(Expr::Name(name)) = item.optional_vars.as_deref() else {
             return;
         };
@@ -86,6 +99,34 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             self.local_stateful_sessions
                 .insert(name.id.as_str().to_string());
         }
+    }
+
+    fn expr_is_stateful_session_factory_call(&mut self, expr: &Expr) -> bool {
+        let inner = match expr {
+            Expr::Await(aw) => aw.value.as_ref(),
+            other => other,
+        };
+        let Expr::Call(call) = inner else {
+            return false;
+        };
+        if let Some(q) = self.external_qualname(&call.func) {
+            if is_stateful_session_factory_call_qual(&q) {
+                return true;
+            }
+            // If `call.func` resolved to a concrete external symbol outside
+            // SQLAlchemy (e.g. `builtins.*`, `logging.*`), it cannot be an
+            // `async_sessionmaker` instance call; only check `type_instance_qualname`
+            // when the qualname looks relevant or is unresolved.
+            if !q.contains("sqlalchemy") && !q.contains("sessionmaker") {
+                return false;
+            }
+        }
+        if let Some(callee_ty) = self.type_instance_qualname(&call.func)
+            && is_sessionmaker_type_qual(&callee_ty)
+        {
+            return true;
+        }
+        false
     }
 
     fn expr_produces_stateful_session(&mut self, expr: &Expr) -> bool {

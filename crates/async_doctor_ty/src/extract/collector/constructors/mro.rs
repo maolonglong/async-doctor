@@ -41,10 +41,13 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         let DefinitionKind::Class(cdef) = def.kind(db) else {
             return false;
         };
-        let FilePath::System(sys) = def.file(db).path(db) else {
+        let file = def.file(db);
+        let FilePath::System(sys) = file.path(db) else {
             return false;
         };
-        let rel = relative_display(self.ctx.db.project_root(), sys);
+        let rel = self
+            .def_file_project_rel(file)
+            .unwrap_or_else(|| relative_display(self.ctx.db.project_root(), sys));
         let parsed = parsed_module(db, def.python_file(db)).load(db);
         let class_node = cdef.node(&parsed);
         let class_model = SemanticModel::new(db, def.program_file(db));
@@ -110,10 +113,21 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         let DefinitionKind::Class(cdef) = def.kind(db) else {
             return Vec::new();
         };
-        let FilePath::System(sys) = def.file(db).path(db) else {
+        let file = def.file(db);
+        let FilePath::System(sys) = file.path(db) else {
             return Vec::new();
         };
-        let rel = relative_display(self.ctx.db.project_root(), sys);
+        // During Pass 2, `def_map` only holds first-party project functions; a
+        // third-party `site-packages` class cannot inherit from a project class.
+        let rel = if self.first_party_only_defs {
+            let Some(rel) = self.def_file_project_rel(file) else {
+                return Vec::new();
+            };
+            rel
+        } else {
+            self.def_file_project_rel(file)
+                .unwrap_or_else(|| relative_display(self.ctx.db.project_root(), sys))
+        };
         let parsed = parsed_module(db, def.python_file(db)).load(db);
         let class_node = cdef.node(&parsed);
         let visit_key = (rel.clone(), u32::from(class_node.name.range.start()));

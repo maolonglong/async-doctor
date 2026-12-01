@@ -17,16 +17,31 @@ use crate::extract::helpers::{
     normalize_asyncio_redis_type, qualname_from_definition,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CallWalkHint {
+    Unknown,
+    NotOffload,
+    ProjectCall,
+    Offload(OffloadKind),
+}
+
+impl CallWalkHint {
+    pub(crate) fn offload_kind(self) -> Option<OffloadKind> {
+        match self {
+            Self::Offload(k) => Some(k),
+            _ => None,
+        }
+    }
+}
+
 impl<'a, 'db> CallCollector<'a, 'db> {
-    pub(crate) fn walk_call_children(
-        &mut self,
-        call: &'a ast::ExprCall,
-        offload_known: Option<Option<OffloadKind>>,
-    ) {
-        let offload_kind = match offload_known {
-            Some(k) => k,
-            None => self.is_offload_callee(&call.func),
+    pub(crate) fn walk_call_children(&mut self, call: &'a ast::ExprCall, hint: CallWalkHint) {
+        let offload_kind = match hint {
+            CallWalkHint::Offload(k) => Some(k),
+            CallWalkHint::NotOffload | CallWalkHint::ProjectCall => None,
+            CallWalkHint::Unknown => self.is_offload_callee(&call.func),
         };
+        let is_project_call = matches!(hint, CallWalkHint::ProjectCall);
         let consumer = is_generator_consumer(&call.func);
         self.in_callee_position = true;
         self.visit_expr(&call.func);
@@ -97,7 +112,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 self.visit_expr(&kw.value);
             }
             self.consuming_generator = false;
-        } else {
+        } else if !call.arguments.args.is_empty() || !call.arguments.keywords.is_empty() {
             // A generator object passed to an ordinary callable is not consumed
             // on the loop by that pass (the callee may iterate it off-loop or
             // not at all) — the for/comprehension consumption context stops
@@ -107,7 +122,13 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             // both consume even with no outer loop), and lazy iterator
             // adapters (`enumerate`, `zip`, `islice`, …) propagate the outer
             // consumption context into their argument.
-            let func_q = self.external_qualname(&call.func);
+            // First-party project calls cannot be stdlib `itertools.*` /
+            // `builtins.*` iterator adapters; skip `external_qualname` there.
+            let func_q = if is_project_call {
+                None
+            } else {
+                self.external_qualname(&call.func)
+            };
             // `product(gen(), repeat=0)` never advances its iterables.
             let repeat_zero = func_q.as_deref() == Some("itertools.product")
                 && call.arguments.keywords.iter().any(|kw| {
@@ -216,6 +237,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         if let Some(recv) = self.asyncio_redis_pipeline_receiver(&item.context_expr) {
             self.async_with_receivers
                 .insert(name.id.as_str().to_string(), recv);
+            self.invalidate_ext_qual_cache();
         }
     }
 
@@ -231,6 +253,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         {
             self.async_with_receivers
                 .insert(n.id.as_str().to_string(), recv);
+            self.invalidate_ext_qual_cache();
         }
     }
 
@@ -329,15 +352,17 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         &mut self,
         call: &'a ast::ExprCall,
         is_awaited: bool,
-    ) -> Option<Option<OffloadKind>> {
+    ) -> CallWalkHint {
         self.pending_is_awaited = is_awaited;
         // Module-level and function-level: task spawns + imperative routes.
         self.note_task_spawn(call);
         self.note_imperative_route(call);
 
-        let caller = self.current_fn?;
+        let Some(caller) = self.current_fn else {
+            return CallWalkHint::Unknown;
+        };
         if self.dead_depth > 0 || self.in_lambda || self.off_loop_thread_depth > 0 {
-            return None;
+            return CallWalkHint::Unknown;
         }
 
         // Lambda assigned to a local then called: `f = lambda: ...; f()`.
@@ -352,7 +377,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         if self.call_is_nonblocking_future_wait(call) {
             self.clear_pending_call_args();
             self.pending_is_awaited = false;
-            return Some(None);
+            return CallWalkHint::NotOffload;
         }
 
         self.maybe_record_asyncio_callback(caller, call);
@@ -396,7 +421,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 is_coro,
             );
             self.clear_pending_call_args();
-            return Some(None);
+            return CallWalkHint::ProjectCall;
         }
 
         // Project class constructor (`Worker(...)`, `cls(...)`, inherited `__init__`,
@@ -431,7 +456,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 );
             }
             self.clear_pending_call_args();
-            return Some(None);
+            return CallWalkHint::ProjectCall;
         }
 
         let func_ext_qual = self.external_qualname(&call.func);
@@ -447,14 +472,14 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         {
             self.clear_pending_call_args();
             self.pending_is_awaited = false;
-            return Some(None);
+            return CallWalkHint::NotOffload;
         }
 
         // zipfile/tarfile on BytesIO/StringIO (ctor or subsequent receiver ops).
         if self.call_is_in_memory_archive(call, func_ext_qual.as_deref()) {
             self.clear_pending_call_args();
             self.pending_is_awaited = false;
-            return Some(None);
+            return CallWalkHint::NotOffload;
         }
 
         // Non-blocking lock/queue variants (`acquire(False)`, `join(timeout=0)`,
@@ -464,7 +489,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         {
             self.clear_pending_call_args();
             self.pending_is_awaited = false;
-            return Some(None);
+            return CallWalkHint::NotOffload;
         }
 
         if let Some(kind) = func_ext_qual
@@ -535,7 +560,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             self.maybe_record_eager_offload_call(caller, call, kind, call.range());
             self.maybe_record_offload_stateful_session(caller, effective, kind, call.range());
             self.clear_pending_call_args();
-            return Some(Some(kind));
+            return CallWalkHint::Offload(kind);
         }
 
         // getattr / setattr dynamic dispatch → unresolved candidate
@@ -551,7 +576,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 None,
             );
             self.clear_pending_call_args();
-            return Some(None);
+            return CallWalkHint::NotOffload;
         }
 
         if let Some(callee) = self.resolve_non_project_callee(&call.func, func_ext_qual) {
@@ -584,7 +609,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             self.push_edge(caller, callee, call.range(), kind, false, is_coro);
         }
         self.clear_pending_call_args();
-        Some(None)
+        CallWalkHint::NotOffload
     }
 }
 

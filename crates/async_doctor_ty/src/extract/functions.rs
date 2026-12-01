@@ -24,6 +24,7 @@ pub(crate) struct Pass1Fn {
 pub(crate) struct Pass1FileData {
     pub(crate) functions: Vec<Pass1Fn>,
     pub(crate) property_name_starts: Vec<u32>,
+    pub(crate) mentions_boto: bool,
 }
 
 pub(crate) enum Pass1FileOutcome {
@@ -131,6 +132,7 @@ pub(crate) fn collect_functions_standalone(index: &LineIndex, suite: &[Stmt]) ->
         data: Pass1FileData {
             functions: Vec::new(),
             property_name_starts: Vec::new(),
+            mentions_boto: false,
         },
         class_stack: Vec::new(),
         fn_stack: Vec::new(),

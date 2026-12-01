@@ -7,7 +7,7 @@ use ty_python_semantic::types::{Type, TypeDefinition};
 use super::CallCollector;
 use crate::extract::helpers::{
     NarrowFact, is_archive_ctor_qual, is_disk_touching_archive_method, is_in_memory_buffer_type,
-    is_pure_in_memory_archive_method, module_of_definition,
+    is_pure_in_memory_archive_method,
 };
 
 impl<'a, 'db> CallCollector<'a, 'db> {
@@ -27,6 +27,16 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     }
 
     pub(crate) fn expr_is_in_memory_buffer(&mut self, expr: &Expr) -> bool {
+        if self.expr_is_direct_in_memory_buffer(expr) {
+            return true;
+        }
+        self.expr_type_is_all_in_memory_buffers(expr)
+    }
+
+    /// Syntactic / constructor-call check for in-memory buffers without
+    /// triggering full `ty` type inference on arbitrary assignment RHS values
+    /// (use sites still run `expr_type_is_all_in_memory_buffers`).
+    fn expr_is_direct_in_memory_buffer(&mut self, expr: &Expr) -> bool {
         if let Expr::Name(n) = expr {
             if self.buffer_locals.contains(n.id.as_str()) {
                 return true;
@@ -34,6 +44,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             if let Some(NarrowFact::IsInstance(ty)) = self.narrowed_locals.get(n.id.as_str()) {
                 return is_in_memory_buffer_type(ty);
             }
+            return false;
         }
         if let Expr::Call(c) = expr {
             // BytesIO(...) / StringIO(...) constructor call.
@@ -48,12 +59,15 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 return true;
             }
             if let Expr::Name(n) = c.func.as_ref()
-                && matches!(n.id.as_str(), "BytesIO" | "StringIO")
+                && matches!(
+                    n.id.as_str(),
+                    "BytesIO" | "StringIO" | "bytearray" | "memoryview"
+                )
             {
                 return true;
             }
         }
-        self.expr_type_is_all_in_memory_buffers(expr)
+        false
     }
 
     fn expr_type_is_all_in_memory_buffers(&self, expr: &Expr) -> bool {
@@ -108,7 +122,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         let Some(name) = def.name(self.model.db()) else {
             return false;
         };
-        let Some(module) = module_of_definition(self.model, def) else {
+        let Some(module) = self.module_of_def(def) else {
             return false;
         };
         let qual = format!("{module}.{name}");
@@ -206,9 +220,9 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     }
 
     pub(super) fn note_buffer_binding(&mut self, name: &str, value: &Expr) {
-        if self.expr_is_in_memory_buffer(value) {
+        if self.expr_is_direct_in_memory_buffer(value) {
             self.buffer_locals.insert(name.to_string());
-        } else {
+        } else if !self.buffer_locals.is_empty() {
             self.buffer_locals.remove(name);
         }
     }

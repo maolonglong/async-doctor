@@ -53,23 +53,52 @@ impl<'a, 'db> Visitor<'a> for CallCollector<'a, 'db> {
                 let prev_pipe_fds = self.pipe_fd_vars.clone();
                 let prev_nonblocking_fds = self.nonblocking_fd_vars.clone();
                 let prev_contexts = self.context_locals.clone();
+                let mut ext_state_changed =
+                    !prev_async_with.is_empty() || !prev_narrowed.is_empty();
                 self.current_fn = fid;
                 self.current_param_names = fid
                     .map(|id| self.function(id).param_names.clone())
                     .unwrap_or_default();
                 // Parameters shadow module-level unbounded queue / boto bindings.
                 for p in &self.current_param_names {
-                    self.unbounded_queues.remove(p);
-                    self.boto_receivers.remove(p);
-                    self.boto_session_receivers.remove(p);
-                    self.aio_boto_receivers.remove(p);
-                    self.buffer_locals.remove(p);
-                    self.in_memory_archive_receivers.remove(p);
-                    self.in_memory_sqlite_vars.remove(p);
-                    self.nonblocking_socket_vars.remove(p);
-                    self.pipe_fd_vars.remove(p);
-                    self.nonblocking_fd_vars.remove(p);
-                    self.context_locals.remove(p);
+                    if !self.unbounded_queues.is_empty() {
+                        self.unbounded_queues.remove(p);
+                    }
+                    if !self.boto_receivers.is_empty() && self.boto_receivers.remove(p) {
+                        ext_state_changed = true;
+                    }
+                    if !self.boto_session_receivers.is_empty()
+                        && self.boto_session_receivers.remove(p)
+                    {
+                        ext_state_changed = true;
+                    }
+                    if !self.aio_boto_receivers.is_empty() && self.aio_boto_receivers.remove(p) {
+                        ext_state_changed = true;
+                    }
+                    if !self.buffer_locals.is_empty() {
+                        self.buffer_locals.remove(p);
+                    }
+                    if !self.in_memory_archive_receivers.is_empty() {
+                        self.in_memory_archive_receivers.remove(p);
+                    }
+                    if !self.in_memory_sqlite_vars.is_empty() {
+                        self.in_memory_sqlite_vars.remove(p);
+                    }
+                    if !self.nonblocking_socket_vars.is_empty() {
+                        self.nonblocking_socket_vars.remove(p);
+                    }
+                    if !self.pipe_fd_vars.is_empty() {
+                        self.pipe_fd_vars.remove(p);
+                    }
+                    if !self.nonblocking_fd_vars.is_empty() {
+                        self.nonblocking_fd_vars.remove(p);
+                    }
+                    if !self.context_locals.is_empty() {
+                        self.context_locals.remove(p);
+                    }
+                }
+                if ext_state_changed {
+                    self.invalidate_ext_qual_cache();
                 }
                 self.fn_stack.push(func.name.as_str().to_string());
                 self.fn_scopes.push(super::FnScope {
@@ -103,6 +132,12 @@ impl<'a, 'db> Visitor<'a> for CallCollector<'a, 'db> {
                 self.idle_loop_locals = prev_idle_locals;
                 self.running_loop_locals = prev_running_loop;
                 self.event_loop_locals = prev_event_loop;
+                let ext_restore_changed = ext_state_changed
+                    || !self.async_with_receivers.is_empty()
+                    || !self.narrowed_locals.is_empty()
+                    || self.boto_receivers != prev_boto
+                    || self.boto_session_receivers != prev_boto_session
+                    || self.aio_boto_receivers != prev_aio_boto;
                 self.async_with_receivers = prev_async_with;
                 self.narrowed_locals = prev_narrowed;
                 self.future_done_receivers = prev_future_done;
@@ -122,6 +157,9 @@ impl<'a, 'db> Visitor<'a> for CallCollector<'a, 'db> {
                 self.pipe_fd_vars = prev_pipe_fds;
                 self.nonblocking_fd_vars = prev_nonblocking_fds;
                 self.context_locals = prev_contexts;
+                if ext_restore_changed {
+                    self.invalidate_ext_qual_cache();
+                }
             }
             Stmt::ClassDef(class) => {
                 // Pre-scan methods so later-defined idle helpers are visible to
@@ -223,16 +261,16 @@ impl<'a, 'db> Visitor<'a> for CallCollector<'a, 'db> {
                 // Only the Call that is the *direct* await operand is marked awaited;
                 // nested calls in arguments (e.g. await send(open(p).read())) stay sync sinks.
                 if let Expr::Call(call) = await_expr.value.as_ref() {
-                    let is_offload = self.handle_call(call, true);
-                    self.walk_call_children(call, is_offload);
-                    self.note_offloaded_generator_consumption(call, is_offload.flatten());
+                    let hint = self.handle_call(call, true);
+                    self.walk_call_children(call, hint);
+                    self.note_offloaded_generator_consumption(call, hint.offload_kind());
                 } else {
                     self.visit_expr(&await_expr.value);
                 }
             }
             Expr::Call(call) => {
-                let is_offload = self.handle_call(call, false);
-                self.walk_call_children(call, is_offload);
+                let hint = self.handle_call(call, false);
+                self.walk_call_children(call, hint);
             }
             // Continue `and` on true and `or` on false; every short-circuit
             // exit participates in the join so receiver writes cannot disappear.

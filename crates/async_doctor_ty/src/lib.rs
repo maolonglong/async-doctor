@@ -7,6 +7,7 @@ mod encoding;
 mod env_discovery;
 mod env_info;
 mod extract;
+mod memory;
 mod scan;
 mod scan_cache;
 mod search_paths;
@@ -18,6 +19,7 @@ mod twin_resolve;
 pub use db::AsyncDoctorDb;
 pub use env_info::{discover_scan_environment, discover_scan_environment_with_python};
 pub use extract::{discover_python_files, extract_path, extract_path_with_cache};
+pub use memory::register_memory_purge_hook;
 pub use scan::{
     ScanOptions, scan_path, scan_path_with_cache, scan_path_with_options,
     scan_path_with_options_and_cache, scan_path_with_scan_options,

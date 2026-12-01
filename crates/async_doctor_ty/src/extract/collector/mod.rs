@@ -21,12 +21,15 @@ mod resolve;
 mod thread_guards;
 mod visit;
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use async_doctor_core::{FunctionId, LiteralArg, ParamGuard, ProjectFacts};
+use ruff_db::files::{File, FilePath};
 use ruff_python_ast::{self as ast, Expr};
 use ruff_text_size::TextRange;
+use rustc_hash::{FxHashMap, FxHashSet};
 use ty_python_semantic::SemanticModel;
 
 use crate::sitepkgs::{FollowTarget, PackageMetaMemo};
@@ -43,12 +46,23 @@ pub(crate) struct CallCollector<'a, 'db> {
     /// Optional shared base functions for parallel pass-2 so workers do not
     /// clone the full pass-1 function table per file.
     pub(super) functions_base: Option<&'a [async_doctor_core::FunctionFact]>,
+    /// True during Pass 2 when `def_map` only indexes first-party files under
+    /// `project_root` (lets lookups reject third-party definitions before
+    /// touching `parsed_module`).
+    pub(super) first_party_only_defs: bool,
     pub(super) def_map: &'a mut HashMap<DefKey, FunctionId>,
     /// Optional shared base for parallel pass-2: lookups fall through here so
     /// `def_map` only holds this file's inserts (no per-file full-map clone).
     pub(super) def_map_base: Option<&'a HashMap<DefKey, FunctionId>>,
     pub(super) qual_map: &'a mut HashMap<(String, String), FunctionId>,
     pub(super) qual_map_base: Option<&'a HashMap<(String, String), FunctionId>>,
+    /// Optional set of `@property` / `@cached_property` method names across the
+    /// project, letting `maybe_property_get` skip `definitions_for_attribute`
+    /// on attributes whose name is never a project property.
+    pub(super) property_names: Option<&'a FxHashSet<String>>,
+    /// False during Pass 2 when neither first-party files nor `site-packages`
+    /// mention `boto`, skipping boto receiver/factory probes safely.
+    pub(super) project_has_boto: bool,
     pub(super) property_defs: &'a HashSet<FunctionId>,
     pub(super) task_targets: &'a mut TaskTargets,
     pub(super) follow_targets: &'a mut HashMap<String, FollowTarget>,
@@ -78,7 +92,7 @@ pub(crate) struct CallCollector<'a, 'db> {
     /// True while visiting an expression that consumes a generator.
     pub(super) consuming_generator: bool,
     /// Creation sites fully consumed by an unconditional local/awaited offload.
-    pub(super) exhausted_generators: HashSet<TextRange>,
+    pub(super) exhausted_generators: FxHashSet<TextRange>,
     pub(super) in_lambda: bool,
     /// When true, the enclosing lambda was passed to an offload boundary.
     pub(super) skip_lambda_body: bool,
@@ -93,11 +107,11 @@ pub(crate) struct CallCollector<'a, 'db> {
     /// True while visiting an eagerly-evaluated offload argument (`to_thread(f())`).
     pub(super) in_eager_offload_arg: bool,
     /// Locals bound by `async with <asyncio-redis> as name` → receiver type qual.
-    pub(super) async_with_receivers: HashMap<String, String>,
+    pub(super) async_with_receivers: FxHashMap<String, String>,
     /// Memo: receiver type qualname → redis client family (avoids repeat MRO walks).
     pub(super) redis_family_memo:
-        HashMap<String, Option<crate::extract::helpers::RedisClientFamily>>,
-    pub(super) occurrence_counter: HashMap<(FunctionId, String), u32>,
+        FxHashMap<String, Option<crate::extract::helpers::RedisClientFamily>>,
+    pub(super) occurrence_counter: FxHashMap<(FunctionId, String), u32>,
     /// Literals for the call currently being recorded (set by handle_call).
     pub(super) pending_literals: Vec<Option<LiteralArg>>,
     pub(super) pending_keyword_literals: Vec<(String, Option<LiteralArg>)>,
@@ -112,56 +126,56 @@ pub(crate) struct CallCollector<'a, 'db> {
     /// Keyword callables for the call currently being recorded.
     pub(super) pending_keyword_callables: Vec<(String, FunctionId)>,
     /// Cheap type narrowing from `isinstance` / `is not None` in the current branch.
-    pub(super) narrowed_locals: HashMap<String, crate::extract::helpers::NarrowFact>,
+    pub(super) narrowed_locals: FxHashMap<String, crate::extract::helpers::NarrowFact>,
     /// Local name → lambda assigned in the current function.
-    pub(super) local_lambdas: HashMap<String, &'a ast::ExprLambda>,
+    pub(super) local_lambdas: FxHashMap<String, &'a ast::ExprLambda>,
     /// Local name → stack of generator expressions (oldest → newest).
     /// Self-reassignment keeps prior bindings so
     /// `out = (sleep…); out = (x for x in out)` still expands the sleep body.
-    pub(super) local_genexprs: HashMap<String, Vec<&'a ast::ExprGenerator>>,
+    pub(super) local_genexprs: FxHashMap<String, Vec<&'a ast::ExprGenerator>>,
     /// Genexprs currently being expanded while consuming (cycle guard for
     /// `out = (x for x in out)` then `tuple(out)`).
-    pub(super) expanding_genexprs: HashSet<*const ast::ExprGenerator>,
+    pub(super) expanding_genexprs: FxHashSet<*const ast::ExprGenerator>,
     /// Nesting depth of genexpr expansions (hard cap beyond the pointer set).
     pub(super) genexpr_expand_depth: u32,
     /// Genexprs already expanded under the *current* top-level consume
     /// (cleared when `genexpr_expand_depth` returns to 0). Dedupes fan-out
     /// like `g = (a for a in prev for b in prev)` so expansion stays linear.
-    pub(super) expanded_genexpr_memo: HashSet<*const ast::ExprGenerator>,
+    pub(super) expanded_genexpr_memo: FxHashSet<*const ast::ExprGenerator>,
     /// Genexpr body visits under the current top-level consume (hard budget).
     pub(super) genexpr_expand_visits: u32,
     /// Locals bound only when no event loop is running (ternary / idle-loop helper).
     /// `if name is not None:` (or truthy `if name:`) is a [`ConditionTag::NoRunningLoopGuard`].
-    pub(super) idle_loop_locals: HashSet<String>,
+    pub(super) idle_loop_locals: FxHashSet<String>,
     /// Function/method names whose body returns a loop only when it is not running.
     pub(super) idle_loop_helpers: HashSet<String>,
     /// Names bound to an unbounded `queue.Queue()` / `Queue(maxsize<=0)`.
     /// `put` on these never blocks.
-    pub(super) unbounded_queues: HashSet<String>,
+    pub(super) unbounded_queues: FxHashSet<String>,
     /// Names bound from `boto3.client` / `boto3.resource` (module or local).
     /// Dynamic client methods often have no stubs — track syntactically.
-    pub(super) boto_receivers: HashSet<String>,
+    pub(super) boto_receivers: FxHashSet<String>,
     /// Names bound from sync `boto3.Session()` — `.client` / `.resource` on these
     /// are factories even when stubs do not resolve the attribute.
-    pub(super) boto_session_receivers: HashSet<String>,
+    pub(super) boto_session_receivers: FxHashSet<String>,
     /// Names rooted in `aioboto3` / `aiobotocore` (Session, client, resource).
     /// Never treated as sync boto receivers for AWS-op synthesis.
-    pub(super) aio_boto_receivers: HashSet<String>,
+    pub(super) aio_boto_receivers: FxHashSet<String>,
     /// Locals assigned from `asyncio.get_running_loop()` (incl. `= None` after
     /// `except RuntimeError`). Early-return `if name is not None` only guards
     /// when the name is in this set.
-    pub(super) running_loop_locals: HashSet<String>,
+    pub(super) running_loop_locals: FxHashSet<String>,
     /// Locals assigned from `asyncio.get_event_loop()`. Early-return only when
     /// combined with `.is_running()` (not bare `is not None`).
-    pub(super) event_loop_locals: HashSet<String>,
+    pub(super) event_loop_locals: FxHashSet<String>,
     /// Locals bound to `io.BytesIO` / `StringIO` (syntactic + typed).
-    pub(super) buffer_locals: HashSet<String>,
+    pub(super) buffer_locals: FxHashSet<String>,
     /// Archive handles opened on an in-memory buffer (`ZipFile(BytesIO())`, …).
-    pub(super) in_memory_archive_receivers: HashSet<String>,
+    pub(super) in_memory_archive_receivers: FxHashSet<String>,
     /// Local receiver paths proven complete by the actual concurrent Future
     /// `done` method. Explicit writes invalidate them; only the actual Future
     /// `result` and `exception` methods can use the exemption.
-    pub(super) future_done_receivers: HashSet<String>,
+    pub(super) future_done_receivers: FxHashSet<String>,
     /// Base functions marked as offload wrappers while visiting with `functions_base`.
     pub(super) base_offload_wrappers: HashSet<FunctionId>,
     /// Base functions that invoke a positional parameter while visiting with `functions_base`.
@@ -176,26 +190,32 @@ pub(crate) struct CallCollector<'a, 'db> {
     pub(super) fn_scopes: Vec<FnScope>,
     /// Local HTTP clients (`httpx.AsyncClient` / `aiohttp.ClientSession`) bound
     /// in the current function body: `name -> (client_kind, ctor_range, in_loop)`.
-    pub(super) local_ephemeral_clients: HashMap<String, (&'static str, TextRange, bool)>,
+    pub(super) local_ephemeral_clients: FxHashMap<String, (&'static str, TextRange, bool)>,
     /// `global` / `nonlocal` names declared in the current function body.
     pub(super) nonlocal_or_global_names: HashSet<String>,
     /// Locals bound to stateful async DB sessions/connections in the current function.
-    pub(super) local_stateful_sessions: HashSet<String>,
+    pub(super) local_stateful_sessions: FxHashSet<String>,
     /// Locals bound to `:memory:` / `mode=memory` `sqlite3` connections or cursors.
-    pub(super) in_memory_sqlite_vars: HashSet<String>,
+    pub(super) in_memory_sqlite_vars: FxHashSet<String>,
     /// Locals bound to `socket.socket` instances proven in non-blocking mode.
-    pub(super) nonblocking_socket_vars: HashSet<String>,
+    pub(super) nonblocking_socket_vars: FxHashSet<String>,
     /// Names bound by tuple-unpacking `os.pipe()` / `os.pipe2(...)`.
-    pub(super) pipe_fd_vars: HashSet<String>,
+    pub(super) pipe_fd_vars: FxHashSet<String>,
     /// Pipe fds proven non-blocking: `os.pipe2` pair created with
     /// `O_NONBLOCK`, or a `pipe_fd_vars` name after `os.set_blocking(fd, False)`.
-    pub(super) nonblocking_fd_vars: HashSet<String>,
+    pub(super) nonblocking_fd_vars: FxHashSet<String>,
     /// Local name -> unwrapped callable expression from `functools.partial(...)`.
-    pub(super) local_partials: HashMap<String, &'a Expr>,
+    pub(super) local_partials: FxHashMap<String, &'a Expr>,
     /// Locals bound to `contextvars.copy_context()` / `contextvars.Context()`.
-    pub(super) context_locals: HashSet<String>,
+    pub(super) context_locals: FxHashSet<String>,
     /// Function-local async lock/semaphore bindings proven unshared across closures/calls.
-    pub(super) unshared_local_locks: HashMap<String, &'static str>,
+    pub(super) unshared_local_locks: FxHashMap<String, &'static str>,
+    /// Per-file memo: `File -> Option<project-relative path>` (`None` when outside `project_root`).
+    pub(super) file_project_rel_cache: RefCell<FxHashMap<File, Option<String>>>,
+    /// Per-file memo: `File -> Option<dotted module name>`.
+    pub(super) file_module_cache: RefCell<FxHashMap<File, Option<String>>>,
+    /// Memoized `external_qualname` results for AST nodes in the current receiver-binding state.
+    pub(super) ext_qual_cache: FxHashMap<(usize, bool), Option<String>>,
 }
 
 /// One enclosing `def` scope for nested-def offload-wrapper detection.
@@ -206,11 +226,11 @@ pub(crate) struct CallCollector<'a, 'db> {
 /// proofs that existed before them; removals made inside persist via retain.
 #[derive(Clone, Debug, Default)]
 pub(super) struct LocalGuards {
-    pub sqlite: HashSet<String>,
-    pub socket: HashSet<String>,
-    pub archive: HashSet<String>,
-    pub pipe_fd: HashSet<String>,
-    pub nonblocking_fd: HashSet<String>,
+    pub sqlite: FxHashSet<String>,
+    pub socket: FxHashSet<String>,
+    pub archive: FxHashSet<String>,
+    pub pipe_fd: FxHashSet<String>,
+    pub nonblocking_fd: FxHashSet<String>,
 }
 
 impl LocalGuards {
@@ -271,10 +291,13 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             model,
             facts,
             functions_base: None,
+            first_party_only_defs: false,
             def_map,
             def_map_base,
             qual_map,
             qual_map_base,
+            property_names: None,
+            project_has_boto: true,
             property_defs,
             task_targets,
             follow_targets,
@@ -296,7 +319,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             try_saw_get_loop: false,
             active_param_guards: Vec::new(),
             consuming_generator: false,
-            exhausted_generators: HashSet::new(),
+            exhausted_generators: FxHashSet::default(),
             in_lambda: false,
             skip_lambda_body: false,
             in_callee_position: false,
@@ -304,9 +327,9 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             pending_is_bound_call: false,
             pending_with_enter: false,
             in_eager_offload_arg: false,
-            async_with_receivers: HashMap::new(),
-            redis_family_memo: HashMap::new(),
-            occurrence_counter: HashMap::new(),
+            async_with_receivers: FxHashMap::default(),
+            redis_family_memo: FxHashMap::default(),
+            occurrence_counter: FxHashMap::default(),
             pending_literals: Vec::new(),
             pending_keyword_literals: Vec::new(),
             pending_callables: Vec::new(),
@@ -314,40 +337,93 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             pending_constructed_receivers: Vec::new(),
             pending_constructed_receiver: None,
             pending_keyword_callables: Vec::new(),
-            narrowed_locals: HashMap::new(),
-            local_lambdas: HashMap::new(),
-            local_genexprs: HashMap::new(),
-            expanding_genexprs: HashSet::new(),
+            narrowed_locals: FxHashMap::default(),
+            local_lambdas: FxHashMap::default(),
+            local_genexprs: FxHashMap::default(),
+            expanding_genexprs: FxHashSet::default(),
             genexpr_expand_depth: 0,
-            expanded_genexpr_memo: HashSet::new(),
+            expanded_genexpr_memo: FxHashSet::default(),
             genexpr_expand_visits: 0,
-            idle_loop_locals: HashSet::new(),
+            idle_loop_locals: FxHashSet::default(),
             idle_loop_helpers: HashSet::new(),
-            unbounded_queues: HashSet::new(),
-            boto_receivers: HashSet::new(),
-            boto_session_receivers: HashSet::new(),
-            aio_boto_receivers: HashSet::new(),
-            running_loop_locals: HashSet::new(),
-            event_loop_locals: HashSet::new(),
-            buffer_locals: HashSet::new(),
-            in_memory_archive_receivers: HashSet::new(),
-            future_done_receivers: HashSet::new(),
+            unbounded_queues: FxHashSet::default(),
+            boto_receivers: FxHashSet::default(),
+            boto_session_receivers: FxHashSet::default(),
+            aio_boto_receivers: FxHashSet::default(),
+            running_loop_locals: FxHashSet::default(),
+            event_loop_locals: FxHashSet::default(),
+            buffer_locals: FxHashSet::default(),
+            in_memory_archive_receivers: FxHashSet::default(),
+            future_done_receivers: FxHashSet::default(),
             base_offload_wrappers: HashSet::new(),
             base_invokes_params: HashMap::new(),
             base_route_ids: HashSet::new(),
             base_sync_route_ids: HashSet::new(),
             fn_scopes: Vec::new(),
-            local_ephemeral_clients: HashMap::new(),
+            local_ephemeral_clients: FxHashMap::default(),
             nonlocal_or_global_names: HashSet::new(),
-            local_stateful_sessions: HashSet::new(),
-            in_memory_sqlite_vars: HashSet::new(),
-            nonblocking_socket_vars: HashSet::new(),
-            pipe_fd_vars: HashSet::new(),
-            nonblocking_fd_vars: HashSet::new(),
-            local_partials: HashMap::new(),
-            context_locals: HashSet::new(),
-            unshared_local_locks: HashMap::new(),
+            local_stateful_sessions: FxHashSet::default(),
+            in_memory_sqlite_vars: FxHashSet::default(),
+            nonblocking_socket_vars: FxHashSet::default(),
+            pipe_fd_vars: FxHashSet::default(),
+            nonblocking_fd_vars: FxHashSet::default(),
+            local_partials: FxHashMap::default(),
+            context_locals: FxHashSet::default(),
+            unshared_local_locks: FxHashMap::default(),
+            file_project_rel_cache: RefCell::new(FxHashMap::default()),
+            file_module_cache: RefCell::new(FxHashMap::default()),
+            ext_qual_cache: FxHashMap::default(),
         }
+    }
+
+    #[inline]
+    pub(super) fn invalidate_ext_qual_cache(&mut self) {
+        if !self.ext_qual_cache.is_empty() {
+            self.ext_qual_cache.clear();
+        }
+    }
+
+    /// Cached project-relative path for `file` (`None` if outside `project_root` or third-party).
+    pub(super) fn def_file_project_rel(&self, file: File) -> Option<String> {
+        if let Some(cached) = self.file_project_rel_cache.borrow().get(&file) {
+            return cached.clone();
+        }
+        let computed = match file.path(self.model.db()) {
+            FilePath::System(sys) => {
+                crate::extract::path::relative_if_under_root(self.ctx.db.project_root(), sys)
+            }
+            _ => None,
+        };
+        self.file_project_rel_cache
+            .borrow_mut()
+            .insert(file, computed.clone());
+        computed
+    }
+
+    /// Cached dotted module name for `def`'s defining file.
+    pub(super) fn module_of_def(
+        &self,
+        def: ty_python_core::definition::Definition<'db>,
+    ) -> Option<String> {
+        let db = self.model.db();
+        let file = def.file(db);
+        if let Some(cached) = self.file_module_cache.borrow().get(&file) {
+            return cached.clone();
+        }
+        let computed = crate::extract::helpers::module_of_file(db, file);
+        self.file_module_cache
+            .borrow_mut()
+            .insert(file, computed.clone());
+        computed
+    }
+
+    /// Cached-module qualname resolution for `def`.
+    pub(super) fn qualname_from_def(
+        &self,
+        def: ty_python_core::definition::Definition<'db>,
+    ) -> Option<String> {
+        let module = self.module_of_def(def)?;
+        crate::extract::helpers::qualname_from_definition_with_module(self.model, def, &module)
     }
 
     pub(super) fn function(&self, id: FunctionId) -> &async_doctor_core::FunctionFact {

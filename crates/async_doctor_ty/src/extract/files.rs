@@ -22,7 +22,7 @@ use super::functions::{Pass1FileOutcome, merge_pass1_file_data};
 use super::panic_util::panic_message;
 use super::pass2::{
     PASS2_WAVE_AST_CLEAR_INTERVAL, Pass2FileResult, Pass2FileSpec, Pass2Shared, extract_one_file,
-    extract_pass1_one_file, merge_pass2_results, run_pass1_parallel, run_pass2_parallel,
+    extract_pass1_one_file, merge_pass2_results, run_pass1_parallel, run_pass2_parallel_merging,
 };
 use super::path::{module_name_from_relative, relative_display};
 
@@ -113,6 +113,7 @@ pub(crate) fn extract_files(
     let batch_mode = pass2_batch_mode();
     let mut task_targets = TaskTargets::default();
     let mut follow_targets: HashMap<String, FollowTarget> = HashMap::new();
+    let mut project_has_boto = site_packages_has_boto(&facts.environment.site_packages);
 
     if matches!(batch_mode, Pass2BatchMode::None) {
         let pass1_specs: Vec<Pass2FileSpec> = catalog
@@ -133,6 +134,9 @@ pub(crate) fn extract_files(
                     facts.skipped.push(msg);
                 }
                 Pass1FileOutcome::Ok(data) => {
+                    if data.mentions_boto {
+                        project_has_boto = true;
+                    }
                     merge_pass1_file_data(
                         &spec.rel,
                         &spec.module,
@@ -149,30 +153,27 @@ pub(crate) fn extract_files(
         }
 
         if !kept_specs.is_empty() {
-            let base_fn_len = facts.functions.len();
-            let results = {
-                let shared = Pass2Shared {
-                    functions: &facts.functions,
-                    def_map: &def_map,
-                    qual_map: &qual_map,
-                    property_defs: &property_defs,
-                    followable_extra_roots: &followable_extra_roots,
-                    package_meta: &package_meta,
-                };
-                run_pass2_parallel(&mut db, workers, &kept_specs, &catalog_to_kept, &shared)
-            };
-            merge_pass2_results(
+            let property_names = build_property_names(&facts.functions, &property_defs);
+            run_pass2_parallel_merging(
+                &mut db,
+                workers,
+                &kept_specs,
+                &catalog_to_kept,
                 &mut facts,
                 &mut def_map,
                 &mut qual_map,
+                &property_defs,
+                &property_names,
+                project_has_boto,
+                &followable_extra_roots,
+                &package_meta,
                 &mut follow_targets,
                 &mut task_targets,
-                base_fn_len,
-                results,
             );
         } else {
             drop(workers);
             db = db.fresh_empty();
+            crate::memory::release_freed_memory();
         }
     } else {
         // Batched / locality mode: sequential Pass 1 + batched Pass 2.
@@ -195,6 +196,9 @@ pub(crate) fn extract_files(
                     facts.skipped.push(msg);
                 }
                 Pass1FileOutcome::Ok(data) => {
+                    if data.mentions_boto {
+                        project_has_boto = true;
+                    }
                     merge_pass1_file_data(
                         &entry.rel,
                         &entry.module,
@@ -211,6 +215,7 @@ pub(crate) fn extract_files(
         }
         db = db.fresh_empty();
 
+        let property_names = build_property_names(&facts.functions, &property_defs);
         let entries: Vec<&FileRef> = kept.iter().collect();
         run_pass2_batched(
             &mut db,
@@ -220,6 +225,8 @@ pub(crate) fn extract_files(
             &mut def_map,
             &mut qual_map,
             &property_defs,
+            &property_names,
+            project_has_boto,
             &mut task_targets,
             &mut follow_targets,
             &mut package_meta,
@@ -259,6 +266,35 @@ pub(crate) fn extract_files(
     Ok(facts)
 }
 
+fn build_property_names(
+    functions: &[async_doctor_core::FunctionFact],
+    property_defs: &HashSet<FunctionId>,
+) -> rustc_hash::FxHashSet<String> {
+    property_defs
+        .iter()
+        .filter_map(|fid| functions.get(fid.index()))
+        .map(|f| {
+            f.qualname
+                .rsplit('.')
+                .next()
+                .unwrap_or(f.qualname.as_str())
+                .to_string()
+        })
+        .collect()
+}
+
+fn site_packages_has_boto(site_packages: &[String]) -> bool {
+    site_packages.iter().any(|sp| {
+        std::fs::read_dir(sp).ok().is_some_and(|entries| {
+            entries.flatten().any(|e| {
+                e.file_name()
+                    .to_str()
+                    .is_some_and(|n| n.contains("boto") || n.contains("Boto"))
+            })
+        })
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_pass2_batched(
     db: &mut AsyncDoctorDb,
@@ -268,6 +304,8 @@ fn run_pass2_batched(
     def_map: &mut HashMap<DefKey, FunctionId>,
     qual_map: &mut HashMap<(String, String), FunctionId>,
     property_defs: &HashSet<FunctionId>,
+    property_names: &rustc_hash::FxHashSet<String>,
+    project_has_boto: bool,
     task_targets: &mut TaskTargets,
     follow_targets: &mut HashMap<String, FollowTarget>,
     package_meta: &mut PackageMetaMemo,
@@ -290,6 +328,8 @@ fn run_pass2_batched(
             def_map,
             qual_map,
             property_defs,
+            property_names,
+            project_has_boto,
             followable_extra_roots,
             package_meta,
         };

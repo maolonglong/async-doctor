@@ -39,11 +39,13 @@ targets and these tables.
 | **Recall + AST clear + waves** (current) | 8.40s | 0.38s | 1.11 GiB | 5227 | 7421 | yes |
 
 Warm ≪ cold via the whole-scan report cache (content-hash keyed; skipped on
-single-file targets). Default pass-2 caps workers at 8, clears per-worker
-`ParsedModule` ASTs and evicts file contents after per-file visits inside each
-worker's local Salsa fork, purges jemalloc dirty arenas between waves, and runs
-in coordinated 2,500-file Salsa waves that drop the completed wave's shared
-`Arc<Zalsa>` before starting the next (see
+single-file targets). Default pass-2 caps workers at 12 (`ASYNC_DOCTOR_THREADS`
+override), processes 500-file checkpoints with incremental result merging,
+clears `ParsedModule` ASTs after per-file visits and at wave-level 200-file
+intervals, rolls coordinated Salsa waves at 2,500 files or 1,400 MiB process
+RSS (`ASYNC_DOCTOR_RSS_LIMIT_MB` override; `0` disables the RSS trigger), drops
+the completed wave's shared `Arc<Zalsa>` to refcount 0, and purges jemalloc
+arenas (`arena.4096.purge`/`decay`) before starting the next wave (see
 [notes/2026-11-salsa-fresh-empty-rss.md](notes/2026-11-salsa-fresh-empty-rss.md)).
 Set `ASYNC_DOCTOR_PASS2_BATCH=N` or `locality` to override wave sizing with
 serial batched resets.
@@ -152,6 +154,8 @@ BENCH_ONLY=httpx,fastapi ./bench/run.sh   # subset
 BENCH_FORCE_INSTALL=1 ./bench/run.sh      # re-run uv installs
 BENCH_STRICT=1 ./bench/run.sh             # fail closed on validation/parity
 ASYNC_DOCTOR_TIMING=1 …                  # phase spans on stderr
+ASYNC_DOCTOR_THREADS=N …                 # override Pass-1/2/follow thread cap (default <=12)
+ASYNC_DOCTOR_RSS_LIMIT_MB=N …            # Pass-2 RSS wave roll threshold in MiB (default 1400, 0=off)
 ASYNC_DOCTOR_PASS2_BATCH=N|locality      # lower peak RSS (slower cold)
 ```
 

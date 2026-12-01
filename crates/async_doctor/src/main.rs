@@ -35,7 +35,27 @@ use args::{Cli, Command, FailOn, Format};
 use changed::ChangedSet;
 use paths::{cli_path_arg, resolve_cli_path};
 
+#[cfg(not(target_env = "msvc"))]
+fn purge_jemalloc_arenas() {
+    // MALLCTL_ARENAS_ALL = 4096 in jemalloc 5.3: purge dirty and decay muzzy
+    // pages across all arenas so dropped Salsa waves return RSS promptly.
+    for key in [c"arena.4096.purge", c"arena.4096.decay"] {
+        unsafe {
+            let _ = tikv_jemalloc_sys::mallctl(
+                key.as_ptr(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                0,
+            );
+        }
+    }
+}
+
 fn main() -> ExitCode {
+    #[cfg(not(target_env = "msvc"))]
+    async_doctor_ty::register_memory_purge_hook(purge_jemalloc_arenas);
+
     match run() {
         Ok(code) => code,
         Err(err) => {

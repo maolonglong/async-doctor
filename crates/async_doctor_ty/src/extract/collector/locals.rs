@@ -42,31 +42,84 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         }
     }
 
+    fn clear_tracked_bindings(&mut self, name: &str, keep_loop_handles: bool) {
+        let mut ext_changed = false;
+        if !self.async_with_receivers.is_empty() && self.async_with_receivers.remove(name).is_some()
+        {
+            ext_changed = true;
+        }
+        if !self.narrowed_locals.is_empty() && self.narrowed_locals.remove(name).is_some() {
+            ext_changed = true;
+        }
+        if !self.boto_receivers.is_empty() && self.boto_receivers.remove(name) {
+            ext_changed = true;
+        }
+        if !self.boto_session_receivers.is_empty() && self.boto_session_receivers.remove(name) {
+            ext_changed = true;
+        }
+        if !self.aio_boto_receivers.is_empty() && self.aio_boto_receivers.remove(name) {
+            ext_changed = true;
+        }
+        if ext_changed {
+            self.invalidate_ext_qual_cache();
+        }
+        if !self.idle_loop_locals.is_empty() {
+            self.idle_loop_locals.remove(name);
+        }
+        if !self.unbounded_queues.is_empty() {
+            self.unbounded_queues.remove(name);
+        }
+        if !keep_loop_handles {
+            if !self.running_loop_locals.is_empty() {
+                self.running_loop_locals.remove(name);
+            }
+            if !self.event_loop_locals.is_empty() {
+                self.event_loop_locals.remove(name);
+            }
+        }
+        if !self.buffer_locals.is_empty() {
+            self.buffer_locals.remove(name);
+        }
+        if !self.in_memory_archive_receivers.is_empty() {
+            self.in_memory_archive_receivers.remove(name);
+        }
+        if !self.local_ephemeral_clients.is_empty() {
+            self.local_ephemeral_clients.remove(name);
+        }
+        if !self.local_stateful_sessions.is_empty() {
+            self.local_stateful_sessions.remove(name);
+        }
+        if !self.in_memory_sqlite_vars.is_empty() {
+            self.in_memory_sqlite_vars.remove(name);
+        }
+        if !self.nonblocking_socket_vars.is_empty() {
+            self.nonblocking_socket_vars.remove(name);
+        }
+        if !self.pipe_fd_vars.is_empty() {
+            self.pipe_fd_vars.remove(name);
+        }
+        if !self.nonblocking_fd_vars.is_empty() {
+            self.nonblocking_fd_vars.remove(name);
+        }
+        if !self.local_partials.is_empty() {
+            self.local_partials.remove(name);
+        }
+        if !self.context_locals.is_empty() {
+            self.context_locals.remove(name);
+        }
+    }
+
     fn invalidate_unpacked_target(&mut self, target: &Expr) {
         match target {
             Expr::Name(n) => {
                 let name = n.id.as_str();
-                self.async_with_receivers.remove(name);
-                self.narrowed_locals.remove(name);
-                self.local_lambdas.remove(name);
-                self.local_genexprs.remove(name);
-                self.idle_loop_locals.remove(name);
-                self.unbounded_queues.remove(name);
-                self.boto_receivers.remove(name);
-                self.boto_session_receivers.remove(name);
-                self.aio_boto_receivers.remove(name);
-                self.running_loop_locals.remove(name);
-                self.event_loop_locals.remove(name);
-                self.buffer_locals.remove(name);
-                self.in_memory_archive_receivers.remove(name);
-                self.local_ephemeral_clients.remove(name);
-                self.local_stateful_sessions.remove(name);
-                self.in_memory_sqlite_vars.remove(name);
-                self.nonblocking_socket_vars.remove(name);
-                self.pipe_fd_vars.remove(name);
-                self.nonblocking_fd_vars.remove(name);
-                self.local_partials.remove(name);
-                self.context_locals.remove(name);
+                if !self.local_lambdas.is_empty() {
+                    self.local_lambdas.remove(name);
+                }
+                if !self.local_genexprs.is_empty() {
+                    self.local_genexprs.remove(name);
+                }
+                self.clear_tracked_bindings(name, false);
             }
             Expr::Tuple(t) => {
                 for elt in &t.elts {
@@ -87,58 +140,75 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         // Rebind invalidates branch narrowings and prior `async with` receiver
         // types. Future proofs are invalidated at the actual Store expression,
         // after the RHS has been evaluated, including non-local/attribute writes.
-        self.async_with_receivers.remove(name);
-        self.narrowed_locals.remove(name);
+        let mut ext_changed = false;
+        if !self.async_with_receivers.is_empty() && self.async_with_receivers.remove(name).is_some()
+        {
+            ext_changed = true;
+        }
+        if !self.narrowed_locals.is_empty() && self.narrowed_locals.remove(name).is_some() {
+            ext_changed = true;
+        }
+        if ext_changed {
+            self.invalidate_ext_qual_cache();
+        }
         match value {
             Expr::Lambda(lam) => {
                 self.local_lambdas.insert(name.to_string(), lam);
-                self.idle_loop_locals.remove(name);
-                self.unbounded_queues.remove(name);
-                self.boto_receivers.remove(name);
-                self.boto_session_receivers.remove(name);
-                self.aio_boto_receivers.remove(name);
-                self.running_loop_locals.remove(name);
-                self.event_loop_locals.remove(name);
-                self.buffer_locals.remove(name);
-                self.in_memory_archive_receivers.remove(name);
-                self.local_ephemeral_clients.remove(name);
-                self.local_stateful_sessions.remove(name);
-                self.in_memory_sqlite_vars.remove(name);
-                self.nonblocking_socket_vars.remove(name);
-                self.pipe_fd_vars.remove(name);
-                self.nonblocking_fd_vars.remove(name);
-                self.local_partials.remove(name);
-                self.context_locals.remove(name);
+                self.clear_tracked_bindings(name, false);
             }
             Expr::Generator(gexpr) => {
                 self.local_genexprs
                     .entry(name.to_string())
                     .or_default()
                     .push(gexpr);
-                self.idle_loop_locals.remove(name);
-                self.unbounded_queues.remove(name);
-                self.boto_receivers.remove(name);
-                self.boto_session_receivers.remove(name);
-                self.aio_boto_receivers.remove(name);
-                self.running_loop_locals.remove(name);
-                self.event_loop_locals.remove(name);
-                self.buffer_locals.remove(name);
-                self.in_memory_archive_receivers.remove(name);
-                self.local_ephemeral_clients.remove(name);
-                self.local_stateful_sessions.remove(name);
-                self.in_memory_sqlite_vars.remove(name);
-                self.nonblocking_socket_vars.remove(name);
-                self.pipe_fd_vars.remove(name);
-                self.nonblocking_fd_vars.remove(name);
-                self.local_partials.remove(name);
-                self.context_locals.remove(name);
+                self.clear_tracked_bindings(name, false);
+            }
+            // Trivial literals, containers, comprehensions, comparisons, and unary
+            // ops can never bind a queue/boto/buffer/archive/client/session/sqlite/
+            // socket/fd/context/partial/loop handle. (`None` preserves prior
+            // `get_running_loop` provenance for `except RuntimeError: loop = None`.)
+            Expr::NoneLiteral(_) => {
+                if !self.local_lambdas.is_empty() {
+                    self.local_lambdas.remove(name);
+                }
+                if !self.local_genexprs.is_empty() {
+                    self.local_genexprs.remove(name);
+                }
+                self.clear_tracked_bindings(name, true);
+            }
+            Expr::NumberLiteral(_)
+            | Expr::StringLiteral(_)
+            | Expr::BytesLiteral(_)
+            | Expr::BooleanLiteral(_)
+            | Expr::EllipsisLiteral(_)
+            | Expr::FString(_)
+            | Expr::List(_)
+            | Expr::Tuple(_)
+            | Expr::Dict(_)
+            | Expr::Set(_)
+            | Expr::ListComp(_)
+            | Expr::SetComp(_)
+            | Expr::DictComp(_)
+            | Expr::Compare(_)
+            | Expr::UnaryOp(_) => {
+                if !self.local_lambdas.is_empty() {
+                    self.local_lambdas.remove(name);
+                }
+                if !self.local_genexprs.is_empty() {
+                    self.local_genexprs.remove(name);
+                }
+                self.clear_tracked_bindings(name, false);
             }
             other => {
-                self.local_lambdas.remove(name);
-                self.local_genexprs.remove(name);
+                if !self.local_lambdas.is_empty() {
+                    self.local_lambdas.remove(name);
+                }
+                if !self.local_genexprs.is_empty() {
+                    self.local_genexprs.remove(name);
+                }
                 if super::loop_guards::value_is_idle_loop_binding(other, &self.idle_loop_helpers) {
                     self.idle_loop_locals.insert(name.to_string());
-                } else {
+                } else if !self.idle_loop_locals.is_empty() {
                     self.idle_loop_locals.remove(name);
                 }
                 self.note_queue_binding(name, other);

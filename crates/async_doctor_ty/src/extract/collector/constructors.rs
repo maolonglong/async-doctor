@@ -26,7 +26,7 @@ use super::CallCollector;
 const CONSTRUCTOR_METHODS: &[&str] = &["__new__", "__init__", "__post_init__"];
 
 #[derive(Clone, Copy)]
-enum ClassTarget<'db> {
+pub(super) enum ClassTarget<'db> {
     Def(Definition<'db>),
     Enclosing,
 }
@@ -38,6 +38,13 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         let Some(target) = self.resolve_class_target(func) else {
             return Vec::new();
         };
+        self.resolve_constructors_for_class_target(target)
+    }
+
+    pub(super) fn resolve_constructors_for_class_target(
+        &self,
+        target: ClassTarget<'db>,
+    ) -> Vec<FunctionId> {
         let has_post_init = self.target_has_post_init_semantics(target);
         let mut out = Vec::new();
         for &method in CONSTRUCTOR_METHODS {

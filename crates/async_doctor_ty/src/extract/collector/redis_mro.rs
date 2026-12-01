@@ -36,7 +36,10 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         let resolved = definitions_for_attribute(self.model, attr);
         for r in &resolved {
             if let Some(def) = r.definition()
-                && let Some(q) = qualname_from_definition(self.model, def)
+                && self
+                    .module_of_def(def)
+                    .is_some_and(|m| m.starts_with("redis.commands."))
+                && let Some(q) = self.qualname_from_def(def)
                 && is_redis_commands_core_method(&q)
             {
                 mixin_quals.push(q);
@@ -46,8 +49,12 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             // BoundMethod / FunctionLiteral on the attribute expression itself.
             let ty = attr.inferred_type(self.model)?;
             let env = self.model.program_environment();
-            if let TypeDefinition::Function(def) = ty.definition(self.model.db(), &env)? {
-                let q = qualname_from_definition(self.model, def)?;
+            if let TypeDefinition::Function(def) = ty.definition(self.model.db(), &env)?
+                && self
+                    .module_of_def(def)
+                    .is_some_and(|m| m.starts_with("redis.commands."))
+            {
+                let q = self.qualname_from_def(def)?;
                 if is_redis_commands_core_method(&q) {
                     mixin_quals.push(q);
                 }
@@ -94,7 +101,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         self.type_redis_family(ty, &mut HashSet::new())
     }
 
-    fn expr_is_super(&self, expr: &Expr) -> bool {
+    pub(super) fn expr_is_super(&self, expr: &Expr) -> bool {
         match expr {
             Expr::Name(n) => n.id.as_str() == "super",
             Expr::Call(call) => match call.func.as_ref() {
