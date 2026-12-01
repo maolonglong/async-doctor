@@ -88,7 +88,10 @@ pub fn build_id() -> &'static str {
 }
 
 fn compute_exe_build_id(exe: &Path) -> Option<String> {
-    let meta = fs::metadata(exe).ok()?;
+    // Canonicalize so symlinked parent prefixes (e.g. macOS `/var/folders` vs
+    // `/private/var/folders` across `uvx` runs) produce one stable build id.
+    let canon = dunce::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
+    let meta = fs::metadata(&canon).ok()?;
     let len = meta.len();
     let (secs, nanos) = mtime_stamp(&meta);
     #[cfg(unix)]
@@ -101,7 +104,7 @@ fn compute_exe_build_id(exe: &Path) -> Option<String> {
     let stamp = format!(
         "build-v2:{TOOL_VERSION}:{}:{}:{len}:{secs}.{nanos}:{dev}:{ino}",
         env!("ASYNC_DOCTOR_BUILD_ID"),
-        exe.display()
+        canon.display()
     );
     Some(format!("exe-{}", short_hash(stamp.as_bytes())))
 }
@@ -629,6 +632,27 @@ mod tests {
         let id3 = compute_exe_build_id(&bin).unwrap();
         assert_ne!(id2, id3);
         assert!(build_id().starts_with("exe-"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stat_build_id_matches_across_symlinked_parent_paths() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let real_dir = tmp.path().join("real");
+        fs::create_dir_all(&real_dir).unwrap();
+        let bin = real_dir.join("async-doctor");
+        fs::write(&bin, b"binary").unwrap();
+
+        let alias_dir = tmp.path().join("alias");
+        symlink(&real_dir, &alias_dir).unwrap();
+        let aliased_bin = alias_dir.join("async-doctor");
+
+        assert_eq!(
+            compute_exe_build_id(&bin).unwrap(),
+            compute_exe_build_id(&aliased_bin).unwrap()
+        );
     }
 
     #[test]
