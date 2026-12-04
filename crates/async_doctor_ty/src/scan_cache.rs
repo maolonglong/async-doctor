@@ -264,29 +264,41 @@ pub(crate) fn scan_input_fingerprint_with_python(
             Err(_) => (rel, "0".to_string(), is_py.then(|| path.clone())),
         }
     };
-    let raw_files: Vec<(String, String, Option<PathBuf>)> = if first_party_files.len() >= 64 {
-        let nthreads = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1)
-            .min(8);
-        let chunk_size = first_party_files.len().div_ceil(nthreads).max(1);
-        std::thread::scope(|s| {
-            let handles: Vec<_> = first_party_files
-                .chunks(chunk_size)
-                .map(|chunk| {
-                    let fp_one = &fp_one;
-                    s.spawn(move || chunk.iter().map(fp_one).collect::<Vec<_>>())
-                })
-                .collect();
-            let mut out = Vec::with_capacity(first_party_files.len());
-            for h in handles {
-                out.extend(h.join().expect("fingerprint worker"));
-            }
-            out
-        })
-    } else {
-        first_party_files.iter().map(&fp_one).collect()
-    };
+    let (env_kind, env_prefix, site_roots) =
+        crate::env_discovery::discover_site_packages_for_path(&root_canon, python);
+    let (raw_files, mut pkgs) = std::thread::scope(|outer| {
+        let site_handle = (!site_roots.is_empty()).then(|| {
+            let site_roots_ref = &site_roots;
+            outer.spawn(move || fingerprint_site_packages(site_roots_ref))
+        });
+        let raw: Vec<(String, String, Option<PathBuf>)> = if first_party_files.len() >= 64 {
+            let nthreads = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1)
+                .min(8);
+            let chunk_size = first_party_files.len().div_ceil(nthreads).max(1);
+            std::thread::scope(|s| {
+                let handles: Vec<_> = first_party_files
+                    .chunks(chunk_size)
+                    .map(|chunk| {
+                        let fp_one = &fp_one;
+                        s.spawn(move || chunk.iter().map(fp_one).collect::<Vec<_>>())
+                    })
+                    .collect();
+                let mut out = Vec::with_capacity(first_party_files.len());
+                for h in handles {
+                    out.extend(h.join().expect("fingerprint worker"));
+                }
+                out
+            })
+        } else {
+            first_party_files.iter().map(&fp_one).collect()
+        };
+        let pkgs = site_handle
+            .map(|h| h.join().expect("site-packages fingerprint thread"))
+            .unwrap_or_default();
+        (raw, pkgs)
+    });
     let mut ignore_candidates = Vec::new();
     let mut files: Vec<(String, String)> = Vec::with_capacity(raw_files.len());
     for (rel, fp, cand) in raw_files {
@@ -314,8 +326,6 @@ pub(crate) fn scan_input_fingerprint_with_python(
         }
     }
 
-    let (env_kind, env_prefix, site_roots) =
-        crate::env_discovery::discover_site_packages_for_path(&root_canon, python);
     match &env_prefix {
         Some(prefix) => {
             let canon = prefix.canonicalize().unwrap_or_else(|_| prefix.clone());
@@ -323,8 +333,7 @@ pub(crate) fn scan_input_fingerprint_with_python(
         }
         None => blob.push_str("venv:\n"),
     }
-    if !site_roots.is_empty() {
-        let mut pkgs = fingerprint_site_packages(&site_roots);
+    if !pkgs.is_empty() {
         pkgs.sort();
         for line in pkgs {
             blob.push_str(&line);
@@ -482,7 +491,7 @@ fn fingerprint_site_packages(site_roots: &[PathBuf]) -> Vec<String> {
             let nthreads = std::thread::available_parallelism()
                 .map(|n| n.get())
                 .unwrap_or(1)
-                .min(8);
+                .min(4);
             let chunk_size = dists.len().div_ceil(nthreads).max(1);
             std::thread::scope(|s| {
                 let handles: Vec<_> = dists

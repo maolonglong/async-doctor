@@ -5,8 +5,9 @@
 //! agent which lines to fix first. When several sites share the exact same
 //! entry set, they are marked so agents do not think fixing one clears them all.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
+use rustc_hash::FxHashMap;
 use sha2::{Digest, Sha256};
 
 use crate::report::{ChainStep, Finding, SinkSiteSummary};
@@ -80,8 +81,7 @@ pub fn summarize(findings: &[Finding]) -> Vec<SinkSiteSummary> {
 pub(crate) fn summarize_with_project_hops(
     findings: &[Finding],
 ) -> Vec<(SinkSiteSummary, Option<(String, u32)>)> {
-    // (fix_group_id, file, line) → aggregate — BTreeMap for stable order.
-    let mut sites: BTreeMap<(&str, &str, u32), SiteAcc<'_>> = BTreeMap::new();
+    let mut sites: FxHashMap<(&str, &str, u32), SiteAcc<'_>> = FxHashMap::default();
 
     for (f_idx, f) in findings.iter().enumerate() {
         let Some((sink_idx, sink_step)) = primary_sink_step(f) else {
@@ -100,7 +100,7 @@ pub(crate) fn summarize_with_project_hops(
             text: sink_step.text.as_str(),
             finding_count: 0,
             entries: BTreeSet::new(),
-            intermediates: BTreeMap::new(),
+            intermediates: FxHashMap::default(),
             deepest_project_hop: None,
         });
         acc.finding_count += 1;
@@ -126,8 +126,8 @@ pub(crate) fn summarize_with_project_hops(
     }
 
     // Within each fix group, count how many sites share each entry set.
-    let mut set_counts: BTreeMap<(&str, String), u32> = BTreeMap::new();
-    let mut site_set_ids: BTreeMap<(&str, &str, u32), String> = BTreeMap::new();
+    let mut set_counts: FxHashMap<(&str, String), u32> = FxHashMap::default();
+    let mut site_set_ids: FxHashMap<(&str, &str, u32), String> = FxHashMap::default();
     for (&(gid, file, line), acc) in &sites {
         let set_id = entry_set_id(&acc.entries);
         *set_counts.entry((gid, set_id.clone())).or_default() += 1;
@@ -186,7 +186,7 @@ fn entry_set_id(entries: &BTreeSet<(&str, &str)>) -> String {
         h.update(n.as_bytes());
         h.update([0]);
     }
-    format!("{:x}", h.finalize())[..16].to_string()
+    hex::encode(&h.finalize()[..8])
 }
 
 struct SiteAcc<'a> {
@@ -197,7 +197,7 @@ struct SiteAcc<'a> {
     text: &'a str,
     finding_count: u32,
     entries: BTreeSet<(&'a str, &'a str)>,
-    intermediates: BTreeMap<(&'a str, u32, &'a str), (u32, usize)>,
+    intermediates: FxHashMap<(&'a str, u32, &'a str), (u32, usize)>,
     deepest_project_hop: Option<(&'a str, u32)>,
 }
 
@@ -230,7 +230,7 @@ pub fn group_choke_point(findings: &[&Finding]) -> Option<(String, u32, String, 
     if findings.len() < 2 {
         return None;
     }
-    let mut counts: BTreeMap<(String, u32, String), u32> = BTreeMap::new();
+    let mut counts: FxHashMap<(String, u32, String), u32> = FxHashMap::default();
     for f in findings {
         let Some((sink_idx, _)) = primary_sink_step(f) else {
             continue;

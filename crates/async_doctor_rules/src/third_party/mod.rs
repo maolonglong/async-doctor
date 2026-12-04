@@ -9,8 +9,10 @@ mod sinks;
 mod tests;
 
 use std::borrow::Cow;
+use std::sync::OnceLock;
 
 use async_doctor_core::{AsyncTwinHit, SinkHit, SinkTable};
+use rustc_hash::FxHashMap;
 
 use crate::async_twin::async_twin_for_sink;
 use crate::{BuiltinSink, StdlibSinkTable};
@@ -74,108 +76,115 @@ fn is_async_counterpart_with_norm(qualname: &str, normalized: &str) -> bool {
 }
 
 fn is_async_counterpart_raw(q: &str) -> bool {
-    // httpx — public type *or* any path segment `AsyncClient` under httpx.
-    if q.starts_with("httpx.AsyncClient.")
-        || q == "httpx.AsyncClient"
-        || (q.starts_with("httpx.") && q.split('.').any(|s| s == "AsyncClient"))
-    {
-        return true;
+    let head = q.split('.').next().unwrap_or(q);
+    match head {
+        "httpx" => {
+            return q == "httpx.AsyncClient"
+                || q.starts_with("httpx.AsyncClient.")
+                || q.split('.').any(|s| s == "AsyncClient");
+        }
+        "aiohttp" | "asyncpg" | "motor" | "aiomysql" | "asyncmy" | "aiosqlite" | "aiokafka"
+        | "aiosmtplib" | "aiofiles" => return true,
+        "aioboto3" | "aiobotocore" => return is_aioboto_package_qual(q),
+        "redis" => {
+            return q == "redis.asyncio"
+                || q.starts_with("redis.asyncio.")
+                || q.contains(".asyncio.");
+        }
+        "valkey" => {
+            return q == "valkey.asyncio"
+                || q.starts_with("valkey.asyncio.")
+                || q.contains(".asyncio.");
+        }
+        "sqlalchemy" => {
+            if q.starts_with("sqlalchemy.ext.asyncio.") {
+                return true;
+            }
+        }
+        "sqlmodel" => {
+            if q.starts_with("sqlmodel.ext.asyncio.") {
+                return true;
+            }
+        }
+        "pymongo" => {
+            return q.starts_with("pymongo.asynchronous.")
+                || q == "pymongo.AsyncMongoClient"
+                || q.starts_with("pymongo.AsyncMongoClient.")
+                || q.split('.').any(|s| s.starts_with("Async"));
+        }
+        "openai" => {
+            return q.starts_with("openai.AsyncOpenAI")
+                || q.starts_with("openai.AsyncAzureOpenAI")
+                || q.contains("AsyncOpenAI");
+        }
+        "anthropic" => {
+            return q.starts_with("anthropic.AsyncAnthropic")
+                || q.starts_with("anthropic.AsyncAnthropicBedrock")
+                || q.starts_with("anthropic.AsyncAnthropicVertex")
+                || q.contains("AsyncAnthropic");
+        }
+        "groq" => {
+            return q == "groq.AsyncGroq"
+                || q.starts_with("groq.AsyncGroq.")
+                || q.split('.').any(|s| s.starts_with("Async"));
+        }
+        "ollama" => {
+            return q == "ollama.AsyncClient"
+                || q.starts_with("ollama.AsyncClient.")
+                || q.split('.').any(|s| s.starts_with("Async"));
+        }
+        "qdrant_client" => {
+            return q == "qdrant_client.AsyncQdrantClient"
+                || q.starts_with("qdrant_client.AsyncQdrantClient.")
+                || q.starts_with("qdrant_client.async_qdrant_client.")
+                || q.split('.').any(|s| s.starts_with("Async"));
+        }
+        "confluent_kafka" => {
+            return q.contains(".aio.") || q.split('.').any(|s| s.starts_with("AIO"));
+        }
+        "elasticsearch" => {
+            return q.starts_with("elasticsearch.AsyncElasticsearch")
+                || q.starts_with("elasticsearch.Async")
+                || q.starts_with("elasticsearch._async.")
+                || q.contains("._async.")
+                || q.split('.').any(|s| s.starts_with("Async"));
+        }
+        "grpc" if q.contains("grpc.aio") => return true,
+        "psycopg"
+            if q.starts_with("psycopg.AsyncConnection") || q.starts_with("psycopg.AsyncCursor") =>
+        {
+            return true;
+        }
+        "psycopg_pool" if q.starts_with("psycopg_pool.AsyncConnectionPool") => return true,
+        _ => {}
     }
-    // aiohttp
-    if q.starts_with("aiohttp.") {
-        return true;
+    // Cross-package substring guards (e.g. wrappers / re-exports naming AsyncSession,
+    // AsyncOpenAI, grpc.aio, etc.).
+    if q.contains("Async") {
+        return q.contains("AsyncSession")
+            || q.contains("AsyncEngine")
+            || q.contains("AsyncConnection")
+            || q.contains("AsyncOpenAI")
+            || q.contains("AsyncAnthropic")
+            || q.contains("AsyncCursor");
     }
-    // redis.asyncio / valkey.asyncio
-    if q == "redis.asyncio"
-        || q.starts_with("redis.asyncio.")
-        || (q.starts_with("redis.") && q.contains(".asyncio."))
-        || q == "valkey.asyncio"
-        || q.starts_with("valkey.asyncio.")
-        || (q.starts_with("valkey.") && q.contains(".asyncio."))
-    {
-        return true;
-    }
-    // sqlalchemy / sqlmodel async
-    if q.contains("AsyncSession")
-        || q.contains("AsyncEngine")
-        || q.contains("AsyncConnection")
-        || q.starts_with("sqlalchemy.ext.asyncio.")
-        || q.starts_with("sqlmodel.ext.asyncio.")
-    {
-        return true;
-    }
-    // async DB / file / AWS / messaging packages
-    // (`aioboto3-stubs.*` is normalized before this via [`normalize_third_party`]).
-    if q.starts_with("asyncpg.")
-        || q.starts_with("motor.")
-        || q.starts_with("aiomysql.")
-        || q.starts_with("asyncmy.")
-        || q.starts_with("aiosqlite.")
-        || q.starts_with("aiokafka.")
-        || q.starts_with("aiosmtplib.")
-        || is_aioboto_package_qual(q)
-        || q.starts_with("aiofiles.")
-    {
-        return true;
-    }
-    // pymongo native async client (PyMongo 4.9+)
-    if q.starts_with("pymongo.asynchronous.")
-        || q == "pymongo.AsyncMongoClient"
-        || q.starts_with("pymongo.AsyncMongoClient.")
-        || (q.starts_with("pymongo.") && q.split('.').any(|s| s.starts_with("Async")))
-    {
-        return true;
-    }
-    // openai / anthropic / groq / ollama / qdrant_client async clients
-    if q.starts_with("openai.AsyncOpenAI")
-        || q.starts_with("openai.AsyncAzureOpenAI")
-        || q.contains("AsyncOpenAI")
-        || q.starts_with("anthropic.AsyncAnthropic")
-        || q.starts_with("anthropic.AsyncAnthropicBedrock")
-        || q.starts_with("anthropic.AsyncAnthropicVertex")
-        || q.contains("AsyncAnthropic")
-        || q == "groq.AsyncGroq"
-        || q.starts_with("groq.AsyncGroq.")
-        || (q.starts_with("groq.") && q.split('.').any(|s| s.starts_with("Async")))
-        || q == "ollama.AsyncClient"
-        || q.starts_with("ollama.AsyncClient.")
-        || (q.starts_with("ollama.") && q.split('.').any(|s| s.starts_with("Async")))
-        || q == "qdrant_client.AsyncQdrantClient"
-        || q.starts_with("qdrant_client.AsyncQdrantClient.")
-        || q.starts_with("qdrant_client.async_qdrant_client.")
-        || (q.starts_with("qdrant_client.") && q.split('.').any(|s| s.starts_with("Async")))
-    {
-        return true;
-    }
-    // confluent_kafka experimental aio clients
-    if q.starts_with("confluent_kafka.")
-        && (q.contains(".aio.") || q.split('.').any(|s| s.starts_with("AIO")))
-    {
-        return true;
-    }
-    // elasticsearch async — public type, `Async*` segment, or `_async` package path
-    if q.starts_with("elasticsearch.AsyncElasticsearch")
-        || q.starts_with("elasticsearch.Async")
-        || q.starts_with("elasticsearch._async.")
-        || (q.starts_with("elasticsearch.")
-            && (q.contains("._async.") || q.split('.').any(|s| s.starts_with("Async"))))
-    {
-        return true;
-    }
-    // grpc aio
-    if q.contains("grpc.aio") || q.starts_with("grpc.aio.") {
-        return true;
-    }
-    // psycopg async (psycopg3 AsyncConnection)
-    if q.starts_with("psycopg.AsyncConnection")
-        || q.starts_with("psycopg.AsyncCursor")
-        || q.starts_with("psycopg_pool.AsyncConnectionPool")
-        || q.contains("AsyncConnection")
-        || q.contains("AsyncCursor")
-    {
-        return true;
-    }
-    false
+    q.contains("grpc.aio")
+}
+
+fn third_party_sink_map() -> &'static FxHashMap<&'static str, SinkHit> {
+    static MAP: OnceLock<FxHashMap<&'static str, SinkHit>> = OnceLock::new();
+    MAP.get_or_init(|| {
+        let mut map = FxHashMap::default();
+        for sink in THIRD_PARTY_SINKS {
+            map.insert(sink.qualname, hit(sink));
+        }
+        for &(alias, canonical) in THIRD_PARTY_ALIASES {
+            if let Some(&h) = map.get(canonical) {
+                map.entry(alias).or_insert(h);
+            }
+        }
+        map
+    })
 }
 
 fn lookup_third_party_with_norm(qualname: &str, normalized: &str) -> Option<SinkHit> {
@@ -186,17 +195,14 @@ fn lookup_third_party_with_norm(qualname: &str, normalized: &str) -> Option<Sink
     if normalized != qualname && is_redis_pipeline_buffering(normalized) {
         return None;
     }
-    for sink in THIRD_PARTY_SINKS {
-        if sink.qualname == normalized || sink.qualname == qualname {
-            return Some(hit(sink));
-        }
+    let map = third_party_sink_map();
+    if let Some(&h) = map.get(normalized) {
+        return Some(h);
     }
-    for (alias, canonical) in THIRD_PARTY_ALIASES {
-        if (normalized == *alias || qualname == *alias)
-            && let Some(sink) = THIRD_PARTY_SINKS.iter().find(|s| s.qualname == *canonical)
-        {
-            return Some(hit(sink));
-        }
+    if normalized != qualname
+        && let Some(&h) = map.get(qualname)
+    {
+        return Some(h);
     }
     // Prefix / suffix heuristics for method families on known sync types.
     if let Some(hit) = match_family(normalized) {
@@ -208,46 +214,60 @@ fn lookup_third_party_with_norm(qualname: &str, normalized: &str) -> Option<Sink
 fn normalize_third_party(qualname: &str) -> Cow<'_, str> {
     // `boto3-stubs.session.*` → `boto3.session.*` (and aioboto3-stubs → aioboto3).
     let mut q = normalize_stubs_package_root_cow(qualname);
-    // Common stub / runtime layout aliases.
-    let replacements = [
-        ("requests.sessions.Session.", "requests.Session."),
-        ("requests.api.", "requests."),
-        ("urllib3._request_methods.", "urllib3."),
-        ("urllib3.connectionpool.", "urllib3."),
-        ("httpx._client.", "httpx."),
-        ("httpx._api.", "httpx."),
-        ("redis.client.", "redis."),
-        ("valkey.client.", "valkey."),
-        // Never map mixin `redis.commands.core.CoreCommands.*` → `redis.Redis.*`:
-        // that turns asyncio-pipeline / union-receiver fallbacks into false
-        // sync Redis sinks. Receiver-typed Externals already key off Redis /
-        // Pipeline; bare mixin quals are not sync-IO evidence.
-        ("sqlalchemy.engine.base.", "sqlalchemy.engine."),
-        ("sqlalchemy.orm.session.", "sqlalchemy.orm."),
-        ("sqlalchemy.orm.query.", "sqlalchemy.orm."),
-        ("sqlmodel.orm.session.", "sqlmodel."),
-        ("boto3.resources.factory.", "boto3."),
-        ("kafka.producer.kafka.", "kafka."),
-        ("kafka.consumer.group.", "kafka."),
-        ("confluent_kafka.cimpl.", "confluent_kafka."),
-        ("groq._client.", "groq."),
-        ("ollama._client.", "ollama."),
-        ("qdrant_client.qdrant_client.", "qdrant_client."),
-        ("qdrant_client.async_qdrant_client.", "qdrant_client."),
-        ("bcrypt._bcrypt.", "bcrypt."),
-        ("argon2._password_hasher.", "argon2."),
-        ("elasticsearch.client.", "elasticsearch."),
-        ("pymongo.collection.", "pymongo."),
-        ("pymongo.database.", "pymongo."),
-        ("pymongo.mongo_client.", "pymongo."),
-        ("psycopg2._psycopg.", "psycopg2."),
-        ("psycopg.connection.", "psycopg."),
-        ("psycopg.cursor.", "psycopg."),
-        ("pymysql.connections.", "pymysql."),
-        ("pymysql.cursors.", "pymysql."),
-        ("grpc._channel.", "grpc."),
-    ];
-    for (from, to) in replacements {
+    // Dispatch on the first dotted segment so non-matching quals do O(1) work
+    // instead of scanning all 28 prefix replacements.
+    let head = q.split('.').next().unwrap_or("");
+    let replacements: &[(&str, &str)] = match head {
+        "requests" => &[
+            ("requests.sessions.Session.", "requests.Session."),
+            ("requests.api.", "requests."),
+        ],
+        "urllib3" => &[
+            ("urllib3._request_methods.", "urllib3."),
+            ("urllib3.connectionpool.", "urllib3."),
+        ],
+        "httpx" => &[("httpx._client.", "httpx."), ("httpx._api.", "httpx.")],
+        "redis" => &[("redis.client.", "redis.")],
+        "valkey" => &[("valkey.client.", "valkey.")],
+        "sqlalchemy" => &[
+            ("sqlalchemy.engine.base.", "sqlalchemy.engine."),
+            ("sqlalchemy.orm.session.", "sqlalchemy.orm."),
+            ("sqlalchemy.orm.query.", "sqlalchemy.orm."),
+        ],
+        "sqlmodel" => &[("sqlmodel.orm.session.", "sqlmodel.")],
+        "boto3" => &[("boto3.resources.factory.", "boto3.")],
+        "kafka" => &[
+            ("kafka.producer.kafka.", "kafka."),
+            ("kafka.consumer.group.", "kafka."),
+        ],
+        "confluent_kafka" => &[("confluent_kafka.cimpl.", "confluent_kafka.")],
+        "groq" => &[("groq._client.", "groq.")],
+        "ollama" => &[("ollama._client.", "ollama.")],
+        "qdrant_client" => &[
+            ("qdrant_client.qdrant_client.", "qdrant_client."),
+            ("qdrant_client.async_qdrant_client.", "qdrant_client."),
+        ],
+        "bcrypt" => &[("bcrypt._bcrypt.", "bcrypt.")],
+        "argon2" => &[("argon2._password_hasher.", "argon2.")],
+        "elasticsearch" => &[("elasticsearch.client.", "elasticsearch.")],
+        "pymongo" => &[
+            ("pymongo.collection.", "pymongo."),
+            ("pymongo.database.", "pymongo."),
+            ("pymongo.mongo_client.", "pymongo."),
+        ],
+        "psycopg2" => &[("psycopg2._psycopg.", "psycopg2.")],
+        "psycopg" => &[
+            ("psycopg.connection.", "psycopg."),
+            ("psycopg.cursor.", "psycopg."),
+        ],
+        "pymysql" => &[
+            ("pymysql.connections.", "pymysql."),
+            ("pymysql.cursors.", "pymysql."),
+        ],
+        "grpc" => &[("grpc._channel.", "grpc.")],
+        _ => return q,
+    };
+    for &(from, to) in replacements {
         if let Some(rest) = q.strip_prefix(from) {
             q = Cow::Owned(format!("{to}{rest}"));
         }

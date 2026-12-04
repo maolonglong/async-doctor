@@ -314,9 +314,13 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         match expr {
             Expr::Name(n) => self.in_memory_sqlite_vars.contains(n.id.as_str()),
             Expr::Call(call) => {
-                let q = self.external_qualname(&call.func);
-                if is_sqlite_connect_call(call, q.as_deref()) && sqlite_connect_is_in_memory(call) {
-                    return true;
+                // Check cheap literal `:memory:` / `mode=memory` argument shape BEFORE
+                // querying `external_qualname` (99.9%+ of calls do not pass `:memory:`).
+                if sqlite_connect_is_in_memory(call) {
+                    let q = self.external_qualname(&call.func);
+                    if is_sqlite_connect_call(call, q.as_deref()) {
+                        return true;
+                    }
                 }
                 if let Expr::Attribute(attr) = call.func.as_ref()
                     && matches!(

@@ -1,8 +1,10 @@
 //! Stdlib sink table with qualname normalization.
 
 use std::borrow::Cow;
+use std::sync::OnceLock;
 
 use async_doctor_core::{SinkHit, SinkTable};
+use rustc_hash::FxHashMap;
 
 use super::sinks::STDLIB_SINKS;
 
@@ -104,11 +106,44 @@ impl StdlibSinkTable {
 
 impl SinkTable for StdlibSinkTable {
     fn lookup(&self, qualname: &str) -> Option<SinkHit> {
+        let map = stdlib_sink_map();
+        if let Some(&hit) = map.get(qualname) {
+            return Some(hit);
+        }
+        let head = qualname.split('.').next().unwrap_or(qualname);
+        let may_normalize = matches!(
+            head,
+            "_io"
+                | "_sqlite3"
+                | "_socket"
+                | "_ssl"
+                | "_hashlib"
+                | "_thread"
+                | "pathlib"
+                | "importlib_resources"
+                | "importlib"
+                | "sqlite3"
+                | "concurrent"
+                | "threading"
+                | "open"
+        ) || qualname.contains("_thread.lock.");
+        if !may_normalize {
+            return None;
+        }
         let normalized = Self::normalize(qualname);
+        if normalized == qualname {
+            return None;
+        }
+        map.get(normalized.as_ref()).copied()
+    }
+}
+
+fn stdlib_sink_map() -> &'static FxHashMap<&'static str, SinkHit> {
+    static MAP: OnceLock<FxHashMap<&'static str, SinkHit>> = OnceLock::new();
+    MAP.get_or_init(|| {
+        let mut map = FxHashMap::default();
         for sink in STDLIB_SINKS {
-            if sink.qualname == normalized || sink.qualname == qualname {
-                return Some(sink.hit());
-            }
+            map.insert(sink.qualname, sink.hit());
         }
         // Exact aliases for common inference shapes (Class.method without module).
         let aliases: &[(&str, &str)] = &[
@@ -222,13 +257,11 @@ impl SinkTable for StdlibSinkTable {
             ("TextIOWrapper.read", "io.TextIOWrapper.read"),
             ("TextIOWrapper.write", "io.TextIOWrapper.write"),
         ];
-        for (alias, canonical) in aliases {
-            if (normalized == *alias || qualname == *alias)
-                && let Some(sink) = STDLIB_SINKS.iter().find(|s| s.qualname == *canonical)
-            {
-                return Some(sink.hit());
+        for &(alias, canonical) in aliases {
+            if let Some(&hit) = map.get(canonical) {
+                map.entry(alias).or_insert(hit);
             }
         }
-        None
-    }
+        map
+    })
 }

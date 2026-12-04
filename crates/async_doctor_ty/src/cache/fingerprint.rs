@@ -43,9 +43,7 @@ pub fn package_content_fingerprint(dist_info_or_pkg_dir: &Path) -> String {
 
     if dist_info.is_dir() {
         let record = dist_info.join("RECORD");
-        if record.is_file()
-            && let Ok(bytes) = fs::read(&record)
-        {
+        if let Ok(bytes) = fs::read(&record) {
             return fingerprint_from_record_bytes(&dist_info, &bytes);
         }
         let meta_path = dist_info.join("METADATA");

@@ -1,6 +1,6 @@
 //! Post-propagation finding mergers (`open` + `read`/`write`, same-line ctor + method).
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::ItemSpanMap;
 use crate::report::{ChainStep, Finding};
@@ -65,14 +65,14 @@ pub(in crate::propagate) fn merge_file_io_findings(
             name: o.entry.name.clone(),
         })
         .collect();
-    let mut opens_by_entry: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
+    let mut opens_by_entry: FxHashMap<(&str, &str), Vec<usize>> = FxHashMap::default();
     for (oi, meta) in open_meta.iter().enumerate() {
         opens_by_entry
             .entry((meta.file.as_str(), meta.name.as_str()))
             .or_default()
             .push(oi);
     }
-    let mut absorbed: HashSet<usize> = HashSet::new();
+    let mut absorbed: FxHashSet<usize> = FxHashSet::default();
     for (i, rw) in others.iter().enumerate() {
         if rw.rule != "blocking-file"
             || !is_file_rw_text(rw.chain.last().map(|c| c.text.as_str()).unwrap_or(""))
@@ -170,7 +170,7 @@ pub(in crate::propagate) fn merge_same_line_ctor_call_findings(
         return findings;
     }
     let n = findings.len();
-    let mut buckets: HashMap<(&str, &str, &str, u32), Vec<usize>> = HashMap::new();
+    let mut buckets: FxHashMap<(&str, &str, &str, u32), Vec<usize>> = FxHashMap::default();
     for (i, f) in findings.iter().enumerate() {
         if let Some(sink) = f.chain.last() {
             buckets
@@ -184,8 +184,8 @@ pub(in crate::propagate) fn merge_same_line_ctor_call_findings(
                 .push(i);
         }
     }
-    let mut drop_ctor: HashSet<usize> = HashSet::new();
-    let mut absorb_into: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut drop_ctor: FxHashSet<usize> = FxHashSet::default();
+    let mut absorb_into: FxHashMap<usize, Vec<usize>> = FxHashMap::default();
     for group in buckets.values() {
         if group.len() < 2 {
             continue;
@@ -225,7 +225,7 @@ pub(in crate::propagate) fn merge_same_line_ctor_call_findings(
     if drop_ctor.is_empty() {
         return findings;
     }
-    let ctor_chains: HashMap<usize, (String, Vec<ChainStep>)> = drop_ctor
+    let ctor_chains: FxHashMap<usize, (String, Vec<ChainStep>)> = drop_ctor
         .iter()
         .map(|&i| (i, (findings[i].id.clone(), findings[i].chain.clone())))
         .collect();

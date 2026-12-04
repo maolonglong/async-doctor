@@ -2,18 +2,17 @@
 //! `sync-with-async-cm`, `sync-for-async-iterable`, `unawaited-coroutine`,
 //! and `eager-offload-call`.
 
-use std::collections::{HashMap, HashSet};
-
 use crate::graph::{
-    CalleeRef, ConditionTag, FunctionFact, FunctionId, ProjectFacts, is_non_production_entry_path,
+    CalleeRef, ConditionTag, FunctionFact, ProjectFacts, is_non_production_entry_path,
 };
 use crate::id::{FindingIdParts, fix_group_id};
 use crate::report::{Entry, Finding, Fix};
 
 use super::SinkHit;
 use super::grade::{
-    ClassInitIndex, ItemSpanMap, chain_step_for, collect_item_spans, reconcile_conditions,
-    resolution_for_edge, shortest_paths_to_async_entries, unique_site_finding_id,
+    ClassInitIndex, EmittedSet, EmittedSitesMap, ItemSpanMap, chain_step_for, collect_item_spans,
+    reconcile_conditions, resolution_for_edge, shortest_paths_to_async_entries,
+    unique_site_finding_id,
 };
 
 pub(super) const RULE_NESTED_EVENT_LOOP: &str = "nested-event-loop";
@@ -108,10 +107,10 @@ pub(super) struct SpecialFindingCtx<'a> {
     pub facts: &'a ProjectFacts,
     pub reverse: &'a [Vec<usize>],
     pub include_non_production: bool,
-    pub class_inits: &'a ClassInitIndex,
+    pub class_inits: &'a ClassInitIndex<'a>,
     pub item_spans: &'a mut ItemSpanMap,
-    pub emitted_sites: &'a mut HashMap<String, (FunctionId, String, u32)>,
-    pub emitted: &'a mut HashSet<String>,
+    pub emitted_sites: &'a mut EmittedSitesMap,
+    pub emitted: &'a mut EmittedSet,
 }
 
 /// Emit `offload-coroutine` findings for coroutine targets, not async generators.

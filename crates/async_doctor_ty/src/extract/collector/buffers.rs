@@ -1,7 +1,6 @@
 //! In-memory buffer / archive receivers.
 
 use ruff_python_ast::{self as ast, Expr};
-use ty_python_semantic::HasType;
 use ty_python_semantic::types::{Type, TypeDefinition};
 
 use super::CallCollector;
@@ -47,12 +46,8 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             return false;
         }
         if let Expr::Call(c) = expr {
-            // BytesIO(...) / StringIO(...) constructor call.
-            if let Some(q) = self.external_qualname(&c.func)
-                && is_in_memory_buffer_type(&q)
-            {
-                return true;
-            }
+            // Syntactic BytesIO(...) / StringIO(...) / bytearray(...) / memoryview(...) first
+            // so common constructors avoid querying `ty`.
             if let Expr::Attribute(a) = c.func.as_ref()
                 && matches!(a.attr.as_str(), "BytesIO" | "StringIO")
             {
@@ -66,12 +61,20 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             {
                 return true;
             }
+            if !self.call_func_may_belong_to_roots(&c.func, &["io", "_io", "builtins"]) {
+                return false;
+            }
+            if let Some(q) = self.external_qualname(&c.func)
+                && is_in_memory_buffer_type(&q)
+            {
+                return true;
+            }
         }
         false
     }
 
     fn expr_type_is_all_in_memory_buffers(&self, expr: &Expr) -> bool {
-        let Some(ty) = expr.inferred_type(self.model) else {
+        let Some(ty) = self.inferred_type_cached(expr) else {
             return false;
         };
         let drop_none = matches!(
@@ -130,6 +133,12 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     }
 
     pub(crate) fn call_is_archive_ctor(&mut self, func: &Expr) -> bool {
+        if self.call_is_archive_ctor_with_qual(func, None) {
+            return true;
+        }
+        if !self.call_func_may_belong_to_roots(func, &["zipfile", "tarfile"]) {
+            return false;
+        }
         let ext_qual = self.external_qualname(func);
         self.call_is_archive_ctor_with_qual(func, ext_qual.as_deref())
     }
@@ -230,7 +239,9 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     pub(super) fn note_archive_binding(&mut self, name: &str, value: &Expr) {
         match value {
             Expr::Call(c)
-                if self.call_is_archive_ctor(&c.func) && self.first_arg_is_in_memory_buffer(c) =>
+                if (!c.arguments.args.is_empty() || !c.arguments.keywords.is_empty())
+                    && self.call_is_archive_ctor(&c.func)
+                    && self.first_arg_is_in_memory_buffer(c) =>
             {
                 self.in_memory_archive_receivers.insert(name.to_string());
             }
@@ -238,7 +249,9 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 self.in_memory_archive_receivers.insert(name.to_string());
             }
             _ => {
-                self.in_memory_archive_receivers.remove(name);
+                if !self.in_memory_archive_receivers.is_empty() {
+                    self.in_memory_archive_receivers.remove(name);
+                }
             }
         }
     }

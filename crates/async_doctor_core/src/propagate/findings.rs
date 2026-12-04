@@ -1,6 +1,6 @@
 //! Seed discovery and reverse-graph propagation for sink findings and call candidates.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::graph::{
     AnalyzeOptions, CallKind, CalleeRef, ConditionTag, FunctionId, ParamGuard, ProjectFacts,
@@ -10,9 +10,10 @@ use crate::id::{FindingIdParts, finding_id, fix_group_id};
 use crate::report::{Candidate, ChainStep, Entry, Finding, Fix};
 
 use super::grade::{
-    self, ClassInitIndex, ItemSpanMap, ParamVerdict, PathToEntry, chain_step_for,
-    collect_item_spans, evaluate_param_guards, reconcile_conditions, resolution_for_edge,
-    shortest_paths_to_async_entries, unique_site_finding_id, unresolved_pattern,
+    self, ClassInitIndex, EmittedSet, EmittedSitesMap, ItemSpanMap, ParamVerdict, PathToEntry,
+    chain_step_for, collect_item_spans, evaluate_param_guards, reconcile_conditions,
+    resolution_for_edge, shortest_paths_to_async_entries, unique_site_finding_id,
+    unresolved_pattern,
 };
 use super::special::{self, special_finding_hit};
 use super::{SinkHit, SinkTable};
@@ -22,9 +23,9 @@ pub(super) struct SeedDiagnostics {
     pub raw_candidates: Vec<Candidate>,
     pub omitted_non_production_entries: u32,
     pub hidden_unresolved_candidates: u32,
-    pub unresolved_agg: HashMap<String, (u32, HashSet<FunctionId>)>,
-    pub emitted: HashSet<String>,
-    pub emitted_sink_sites: HashMap<String, (FunctionId, String, u32)>,
+    pub unresolved_agg: FxHashMap<String, (u32, FxHashSet<FunctionId>)>,
+    pub emitted: EmittedSet,
+    pub emitted_sink_sites: EmittedSitesMap,
     pub item_spans: ItemSpanMap,
 }
 
@@ -45,21 +46,32 @@ pub(super) fn collect_seed_diagnostics(
     sinks: &dyn SinkTable,
     options: AnalyzeOptions,
     reverse: &[Vec<usize>],
-    class_inits: &ClassInitIndex,
+    class_inits: &ClassInitIndex<'_>,
 ) -> SeedDiagnostics {
     let seeds = collect_seeds(facts, sinks);
 
+    // Pre-index first callable-passing edge per (caller, callee) so context_from_caller
+    // binding lookup is O(1) instead of an O(E) scan per hop.
+    let mut binder_edges: FxHashMap<(FunctionId, FunctionId), usize> = FxHashMap::default();
+    for (idx, edge) in facts.edges.iter().enumerate() {
+        if let CalleeRef::Project(callee_id) = edge.callee
+            && (!edge.positional_callables.is_empty() || !edge.keyword_callables.is_empty())
+        {
+            binder_edges.entry((edge.caller, callee_id)).or_insert(idx);
+        }
+    }
+
     // For unresolved aggregation: pattern → (sites, entries).
-    let mut unresolved_agg: HashMap<String, (u32, HashSet<FunctionId>)> = HashMap::new();
-    let mut emitted: HashSet<String> = HashSet::new();
+    let mut unresolved_agg: FxHashMap<String, (u32, FxHashSet<FunctionId>)> = FxHashMap::default();
+    let mut emitted: EmittedSet = FxHashSet::default();
     // Finding id → `(entry_id, sink_file, sink_line)` for site disambiguation.
-    let mut emitted_sink_sites: HashMap<String, (FunctionId, String, u32)> = HashMap::new();
+    let mut emitted_sink_sites: EmittedSitesMap = FxHashMap::default();
     let mut item_spans: ItemSpanMap = ItemSpanMap::new();
-    let mut omitted_entries: HashSet<FunctionId> = HashSet::new();
+    let mut omitted_entries: FxHashSet<FunctionId> = FxHashSet::default();
     let mut raw_findings: Vec<Finding> = Vec::new();
     let mut raw_candidates: Vec<Candidate> = Vec::new();
     let mut hidden_unresolved_candidates = 0u32;
-    let mut paths_cache: HashMap<FunctionId, Vec<PathToEntry>> = HashMap::new();
+    let mut paths_cache: FxHashMap<FunctionId, Vec<PathToEntry>> = FxHashMap::default();
     let func_full_qualnames: Vec<String> =
         facts.functions.iter().map(|f| f.full_qualname()).collect();
     let mut edge_resolutions: Vec<Option<String>> = vec![None; facts.edges.len()];
@@ -103,10 +115,44 @@ pub(super) fn collect_seed_diagnostics(
             }
 
             let mut chain_steps: Vec<ChainStep> = Vec::new();
-            let mut chain_qualnames: Vec<String> = Vec::new();
+            let mut chain_qualnames: Vec<&str> = Vec::new();
             let mut condition_tags: Vec<ConditionTag> = Vec::new();
             let mut edge_param_guards: Vec<(FunctionId, ParamGuard)> = Vec::new();
             let mut third_party_edge_guards: Vec<(FunctionId, ParamGuard)> = Vec::new();
+
+            // Fast path for hidden unresolved candidates (`!options.show_unresolved`):
+            // only param-guard pruning affects `hidden_unresolved_candidates`; skip
+            // building `chain_steps`, `chain_qualnames`, `conditions`, and `unresolved_agg`.
+            if matches!(&seed.kind, SeedKind::Unresolved { .. }) && !options.show_unresolved {
+                for &edge_idx in &path.edges {
+                    let e = &facts.edges[edge_idx];
+                    if !e.param_guards.is_empty() {
+                        for &g in &e.param_guards {
+                            edge_param_guards.push((e.caller, g));
+                        }
+                    }
+                }
+                if !edge_param_guards.is_empty()
+                    && evaluate_param_guards(facts, path, &edge_param_guards)
+                        == ParamVerdict::ProvablyFalse
+                {
+                    continue;
+                }
+                if !seed_edge.param_guards.is_empty() {
+                    let seed_param_guards: Vec<(FunctionId, ParamGuard)> = seed_edge
+                        .param_guards
+                        .iter()
+                        .map(|&g| (seed_caller, g))
+                        .collect();
+                    if evaluate_param_guards(facts, path, &seed_param_guards)
+                        == ParamVerdict::ProvablyFalse
+                    {
+                        continue;
+                    }
+                }
+                hidden_unresolved_candidates += 1;
+                continue;
+            }
 
             // When the async entry *receives* a kwargs/partial callback, the
             // reverse path stops at that receiver and would omit the call site
@@ -117,12 +163,10 @@ pub(super) fn collect_seed_diagnostics(
                 let resolved_bind = if let Some(bi) = e.context_from_edge {
                     facts.edges.get(bi).map(|be| (bi, be))
                 } else if let Some(binder) = e.context_from_caller {
-                    facts.edges.iter().enumerate().find(|(_, be)| {
-                        be.caller == binder
-                            && matches!(be.callee, CalleeRef::Project(id) if id == e.caller)
-                            && (!be.positional_callables.is_empty()
-                                || !be.keyword_callables.is_empty())
-                    })
+                    binder_edges
+                        .get(&(binder, e.caller))
+                        .copied()
+                        .and_then(|bi| facts.edges.get(bi).map(|be| (bi, be)))
                 } else {
                     None
                 };
@@ -160,7 +204,7 @@ pub(super) fn collect_seed_diagnostics(
                     res,
                 ));
                 if let CalleeRef::Project(fid) = e.callee {
-                    chain_qualnames.push(func_full_qualnames[fid.index()].clone());
+                    chain_qualnames.push(func_full_qualnames[fid.index()].as_str());
                     if grade::is_memoized(facts, fid) {
                         condition_tags.push(ConditionTag::CacheMissDependent);
                     }
@@ -256,15 +300,13 @@ pub(super) fn collect_seed_diagnostics(
                             .push_str("; argument evaluated on the event loop before offload");
                     }
                     chain_steps.push(seed_step);
-                    chain_qualnames.push(hit.sink_qualname.to_string());
-                    let chain_refs: Vec<&str> =
-                        chain_qualnames.iter().map(String::as_str).collect();
+                    chain_qualnames.push(hit.sink_qualname);
                     let Some(id) = unique_site_finding_id(
                         FindingIdParts {
                             rule: hit.rule,
                             entry_qualname: &func_full_qualnames[entry_id.index()],
                             sink_qualname: hit.sink_qualname,
-                            chain_qualnames: &chain_refs,
+                            chain_qualnames: &chain_qualnames,
                             occurrence: seed_edge.occurrence,
                         },
                         entry_id,
@@ -339,14 +381,12 @@ pub(super) fn collect_seed_diagnostics(
                         continue;
                     }
                     let sink_key = format!("unresolved:{reason}");
-                    chain_qualnames.push(sink_key.clone());
-                    let chain_refs: Vec<&str> =
-                        chain_qualnames.iter().map(String::as_str).collect();
+                    chain_qualnames.push(sink_key.as_str());
                     let id = finding_id(FindingIdParts {
                         rule: "unresolved-call",
                         entry_qualname: &func_full_qualnames[entry_id.index()],
                         sink_qualname: &sink_key,
-                        chain_qualnames: &chain_refs,
+                        chain_qualnames: &chain_qualnames,
                         occurrence: seed_edge.occurrence,
                     });
                     if !emitted.insert(id.clone()) {

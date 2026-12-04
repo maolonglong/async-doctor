@@ -11,8 +11,8 @@ use async_doctor_rules::BuiltinSinkTable;
 
 use crate::cache::effective_cache_root;
 use crate::extract::{
-    DEFAULT_FOLLOW_BUDGET, absolute_utf8, discover_python_and_stub_files, extract_discovered_files,
-    extract_path_with_cache_budget,
+    DEFAULT_FOLLOW_BUDGET, absolute_utf8, discover_python_and_stub_files,
+    extract_discovered_files_with_drop, extract_path_with_cache_budget,
 };
 use crate::scan_cache::{load_scan_report, save_scan_report, scan_input_fingerprint_with_python};
 use crate::timing::PhaseTiming;
@@ -185,7 +185,8 @@ fn scan_path_with_options_cache_budget_inner(
         .into_iter()
         .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("py"))
         .collect();
-    let facts = extract_discovered_files(&abs, py_files, python, cache_dir, follow_budget)?;
+    let (facts, drop_db) =
+        extract_discovered_files_with_drop(&abs, py_files, python, cache_dir, follow_budget)?;
     timing.span("extract", t_extract);
 
     let t_analyze = Instant::now();
@@ -196,6 +197,11 @@ fn scan_path_with_options_cache_budget_inner(
         let t_save = Instant::now();
         let _ = save_scan_report(&cache_root, &fp.key, &report);
         timing.span("scan_cache_save", t_save);
+    }
+    if let Some(h) = drop_db {
+        let t_drop = Instant::now();
+        let _ = h.join();
+        timing.span("db_drop_wait", t_drop);
     }
     report.ignore_candidate_files = Some(fp.ignore_candidate_files);
     timing.finish("scan_cache=miss");

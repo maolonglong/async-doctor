@@ -18,7 +18,7 @@ use std::path::Path;
 use async_doctor_core::ProjectFacts;
 use ruff_db::system::{SystemPath, SystemPathBuf};
 
-use files::extract_files;
+use files::{extract_files, extract_files_with_drop};
 
 pub use path::discover_python_files;
 
@@ -75,13 +75,13 @@ pub(crate) fn extract_path_with_cache_budget(
     extract_discovered_files(&path, files, python, cache_dir, follow_budget)
 }
 
-pub(crate) fn extract_discovered_files(
+pub(crate) fn extract_discovered_files_with_drop(
     path: &SystemPath,
     files: Vec<std::path::PathBuf>,
     python: Option<&Path>,
     cache_dir: Option<&Path>,
     follow_budget: usize,
-) -> anyhow::Result<ProjectFacts> {
+) -> anyhow::Result<(ProjectFacts, Option<std::thread::JoinHandle<()>>)> {
     if files.is_empty() {
         let sys_python = python
             .map(crate::env_discovery::absolute_python_path)
@@ -90,12 +90,30 @@ pub(crate) fn extract_discovered_files(
         // (which refresh `environment` via `discover_scan_environment_with_python`).
         let environment =
             crate::env_info::discover_scan_environment_with_python(path, sys_python.as_deref())?;
-        return Ok(ProjectFacts {
-            complete: true,
-            no_python_files: true,
-            environment,
-            ..ProjectFacts::default()
-        });
+        return Ok((
+            ProjectFacts {
+                complete: true,
+                no_python_files: true,
+                environment,
+                ..ProjectFacts::default()
+            },
+            None,
+        ));
     }
-    extract_files(path, files, python, cache_dir, follow_budget)
+    extract_files_with_drop(path, files, python, cache_dir, follow_budget)
+}
+
+pub(crate) fn extract_discovered_files(
+    path: &SystemPath,
+    files: Vec<std::path::PathBuf>,
+    python: Option<&Path>,
+    cache_dir: Option<&Path>,
+    follow_budget: usize,
+) -> anyhow::Result<ProjectFacts> {
+    let (facts, drop_db) =
+        extract_discovered_files_with_drop(path, files, python, cache_dir, follow_budget)?;
+    if let Some(h) = drop_db {
+        let _ = h.join();
+    }
+    Ok(facts)
 }

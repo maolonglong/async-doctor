@@ -25,7 +25,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         {
             return true;
         }
-        expr.inferred_type(self.model)
+        self.inferred_type_cached(expr)
             .is_some_and(|ty| self.type_is_proven_coroutine(ty))
     }
 
@@ -65,7 +65,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             return false;
         }
         if let Expr::Attribute(attr) = call.func.as_ref()
-            && let Some(recv_ty) = attr.value.inferred_type(self.model)
+            && let Some(recv_ty) = self.inferred_type_cached(&attr.value)
             && let Some(union) = recv_ty.as_union()
         {
             let env = self.model.program_environment();
@@ -135,19 +135,10 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         &self,
         func: &Expr,
     ) -> Option<Vec<Definition<'db>>> {
-        let resolved = match func {
-            Expr::Name(name) => definitions_for_name(
-                self.model,
-                name.id.as_str(),
-                name.into(),
-                ImportAliasResolution::ResolveAliases,
-            ),
-            Expr::Attribute(attr) => definitions_for_attribute(self.model, attr),
-            _ => Vec::new(),
-        };
+        let resolved = self.resolved_defs_cached(func);
         let mut defs = Vec::new();
-        for r in &resolved {
-            let def = r.definition()?;
+        for opt_def in resolved {
+            let def = opt_def?;
             if !matches!(def.kind(self.model.db()), DefinitionKind::Function(_)) {
                 return None;
             }
@@ -156,7 +147,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         if !defs.is_empty() {
             return Some(defs);
         }
-        let ty = func.inferred_type(self.model)?;
+        let ty = self.inferred_type_cached(func)?;
         let env = self.model.program_environment();
         if let Some(union) = ty.as_union() {
             for elem in union.elements(self.model.db()).iter() {

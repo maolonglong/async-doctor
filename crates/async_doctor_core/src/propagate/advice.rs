@@ -9,7 +9,9 @@
 //! The offload site's own try/if/loop conditions are irrelevant — advice is about
 //! the offloaded work's sinks, not whether the offload call is branch-guarded.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
+
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::graph::{
     CalleeRef, FunctionId, OffloadKind, ProjectFacts, is_non_production_entry_path,
@@ -20,8 +22,8 @@ use crate::report::{Advice, AdviceCategory, ChainStep, Entry, Fix};
 use super::SinkTable;
 use super::anti_pattern_advice::collect_anti_pattern_advice;
 use super::grade::{
-    ClassInitIndex, ItemSpanMap, chain_step_for, collect_item_spans, resolution_for_edge,
-    shortest_paths_to_async_entries, unique_site_finding_id,
+    ClassInitIndex, EmittedSet, EmittedSitesMap, ItemSpanMap, chain_step_for, collect_item_spans,
+    resolution_for_edge, shortest_paths_to_async_entries, unique_site_finding_id,
 };
 use super::sync_callers::{SyncCallerIndex, twin_lookup_key, twin_resolves};
 
@@ -34,14 +36,14 @@ pub(super) fn collect_offload_twin_advice(
     reverse: &[Vec<usize>],
     sync_callers: &SyncCallerIndex,
     include_non_production: bool,
-    class_inits: &ClassInitIndex,
+    class_inits: &ClassInitIndex<'_>,
     item_spans: &mut ItemSpanMap,
 ) -> Vec<Advice> {
     let edges_by_caller = sync_callers.edges_by_caller();
 
     let mut advice = Vec::new();
-    let mut emitted = HashSet::new();
-    let mut emitted_sites: HashMap<String, (FunctionId, String, u32)> = HashMap::new();
+    let mut emitted: EmittedSet = FxHashSet::default();
+    let mut emitted_sites: EmittedSitesMap = FxHashMap::default();
 
     for (edge_idx, edge) in facts.edges.iter().enumerate() {
         let CalleeRef::Offload(kind) = edge.callee else {
@@ -82,7 +84,7 @@ pub(super) fn collect_offload_twin_advice(
 
         // Every reached sink must have a high-confidence twin; all twins that
         // appear must resolve (symbol + needs) in the scanned venv.
-        let mut twin_symbols: HashSet<&'static str> = HashSet::new();
+        let mut twin_symbols: FxHashSet<&'static str> = FxHashSet::default();
         let mut ok = true;
         for sink_q in &reached {
             let Some(twin) = sinks.async_twin(sink_q) else {
@@ -271,11 +273,11 @@ fn resolve_offload_target(
 fn unconditional_sinks_from_target(
     facts: &ProjectFacts,
     sinks: &dyn SinkTable,
-    edges_by_caller: &HashMap<FunctionId, Vec<usize>>,
+    edges_by_caller: &[Vec<usize>],
     target: &OffloadTarget,
 ) -> Option<Vec<String>> {
     let mut sink_quals: Vec<String> = Vec::new();
-    let mut seen_sinks = HashSet::new();
+    let mut seen_sinks = FxHashSet::default();
 
     match target {
         OffloadTarget::External {
@@ -291,13 +293,13 @@ fn unconditional_sinks_from_target(
             return Some(sink_quals);
         }
         OffloadTarget::Project(start) => {
-            let mut visited = HashSet::new();
+            let mut visited = FxHashSet::default();
             let mut queue = VecDeque::new();
             queue.push_back(*start);
             visited.insert(*start);
 
             while let Some(fid) = queue.pop_front() {
-                let Some(edge_idxs) = edges_by_caller.get(&fid) else {
+                let Some(edge_idxs) = edges_by_caller.get(fid.index()) else {
                     continue;
                 };
                 for &eidx in edge_idxs {

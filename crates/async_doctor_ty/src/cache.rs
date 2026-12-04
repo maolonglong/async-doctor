@@ -14,8 +14,8 @@
 
 mod fingerprint;
 
+pub(crate) use fingerprint::mtime_stamp;
 pub use fingerprint::package_content_fingerprint;
-pub(crate) use fingerprint::{fingerprint_from_record_bytes, mtime_stamp};
 
 use std::collections::BTreeMap;
 use std::fs;

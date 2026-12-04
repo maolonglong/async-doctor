@@ -25,6 +25,7 @@ pub(crate) struct Pass1FileData {
     pub(crate) functions: Vec<Pass1Fn>,
     pub(crate) property_name_starts: Vec<u32>,
     pub(crate) mentions_boto: bool,
+    pub(crate) byte_len: usize,
 }
 
 pub(crate) enum Pass1FileOutcome {
@@ -133,6 +134,7 @@ pub(crate) fn collect_functions_standalone(index: &LineIndex, suite: &[Stmt]) ->
             functions: Vec::new(),
             property_name_starts: Vec::new(),
             mentions_boto: false,
+            byte_len: 0,
         },
         class_stack: Vec::new(),
         fn_stack: Vec::new(),
@@ -141,6 +143,7 @@ pub(crate) fn collect_functions_standalone(index: &LineIndex, suite: &[Stmt]) ->
     c.data
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn merge_pass1_file_data(
     rel: &str,
     module: &str,

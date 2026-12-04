@@ -37,6 +37,9 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         def: Definition<'db>,
         visited: &mut HashSet<(String, u32)>,
     ) -> bool {
+        if let Some(&cached) = self.post_init_cache.borrow().get(&def) {
+            return cached;
+        }
         let db = self.model.db();
         let DefinitionKind::Class(cdef) = def.kind(db) else {
             return false;
@@ -51,7 +54,9 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         let parsed = parsed_module(db, def.python_file(db)).load(db);
         let class_node = cdef.node(&parsed);
         let class_model = SemanticModel::new(db, def.program_file(db));
-        self.stmt_class_has_post_init(&class_model, &rel, class_node, visited)
+        let result = self.stmt_class_has_post_init(&class_model, &rel, class_node, visited);
+        self.post_init_cache.borrow_mut().insert(def, result);
+        result
     }
 
     fn stmt_class_has_post_init(

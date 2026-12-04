@@ -80,31 +80,34 @@ Extraction, empty scans, warm refresh, fingerprints, and twin checks share this
 normalization in `env_discovery.rs`.
 
 `extract/`: parallel path discovery (`files.rs`, `path.rs` via
-`ignore::WalkBuilder::build_parallel`), pass-1 function collection
-(`functions.rs`, recording `FunctionFact.end_line`, project-wide boto pre-scan,
-and `@property` name index), pass-2 typed edges (`pass2.rs` / `pass2/` —
-default parallel path caps workers at 12 (`ASYNC_DOCTOR_THREADS` override),
-processes 500-file checkpoints with incremental result merging, clears
+`ignore::WalkBuilder::build_parallel`), Salsa-free parallel pass-1 function
+collection (`functions.rs`, `pass2.rs` via `ruff_python_parser`, falling back to
+Salsa on BOM, coding cookies, non-UTF-8, or syntax errors; records
+`FunctionFact.end_line`, project-wide boto pre-scan, and `@property` name
+index), pass-2 typed edges (`pass2.rs` / `pass2/` — default parallel path caps
+workers at 16 (`ASYNC_DOCTOR_THREADS` override), schedules largest files first
+via a lock-free work queue with atomic 500-file RSS checks, clears
 `ParsedModule` ASTs after per-file visits and at wave-level 200-file intervals
-without cross-worker eviction, and runs in coordinated Salsa waves rolling at
-2,500 files or when process RSS reaches 1,400 MiB (`ASYNC_DOCTOR_RSS_LIMIT_MB`
-override), dropping the completed wave's shared `Arc<Zalsa>` to refcount 0 and
-calling `memory::release_freed_memory()` before the next wave, with a shared
-read-only pass-1 function slice and pre-indexed `SiteRootIndex`), per-file
-`CallCollector` (`extract/collector/`, including `llm_advice.rs`, local
-deferred-generator consumption in `generators.rs`, typed asyncio callback
-binding in `calls/callbacks.rs`, local concurrent Future completion proofs in
-`future_guards.rs`, and proven-nonblocking stdlib guards in `nonblocking.rs` —
-`:memory:` sqlite (connections, cursors, and `__iter__` iteration), nonblocking
-sockets, `os.waitpid` `WNOHANG`, pipe-fd `os.read`/`os.write` after
+without cross-worker eviction, runs in coordinated Salsa waves rolling at 2,500
+files or when process RSS reaches 1,400 MiB (`ASYNC_DOCTOR_RSS_LIMIT_MB`
+override) with `memory::release_freed_memory()`, and carries the warm Salsa DB
+into `follow_third_party` unless RSS hits the soft limit or no follow targets
+exist), per-file `CallCollector` (`extract/collector/`, including
+`calls/redis_ctx.rs`, `llm_advice.rs`, local deferred-generator consumption in
+`generators.rs`, typed asyncio callback binding in `calls/callbacks.rs`, local
+concurrent Future completion proofs in `future_guards.rs`, and
+proven-nonblocking stdlib guards in `nonblocking.rs` — `:memory:` sqlite
+(connections, cursors, and `__iter__` iteration), nonblocking sockets,
+`os.waitpid` `WNOHANG`, pipe-fd `os.read`/`os.write` after
 `os.pipe2(O_NONBLOCK)` or `os.set_blocking(fd, False)`, and memory-buffer
-`shutil.copyfileobj`), and parallel third-party follow with budget and
-deterministic ordered merge (`follow.rs`, `follow/extract_fn.rs`,
-`follow/merge.rs`).
-Process RSS sampling and allocator purge hooks live in `memory.rs`.
+`shutil.copyfileobj`), and parallel third-party follow with budget, per-file
+collector reuse, and deterministic ordered merge (`follow.rs`,
+`follow/extract_fn.rs`, `follow/merge.rs`). Twin resolution overlaps with
+third-party follow, and Salsa DB teardown overlaps with analysis and scan-cache
+writes. Process RSS sampling and allocator purge hooks live in `memory.rs`.
 Package cache: `cache.rs` / `cache/`. Whole-scan report cache: `scan_cache.rs`
-(`memchr::memmem` ignore-hint scan; parallel extra-root and dist-info hashing).
-Site-packages helpers: `sitepkgs/`. See
+(`memchr::memmem` ignore-hint scan; overlapped first-party and dist-info
+hashing). Lazy site-packages metadata/fingerprint index: `sitepkgs/`. See
 [docs/notes/2026-11-salsa-fresh-empty-rss.md](docs/notes/2026-11-salsa-fresh-empty-rss.md).
 
 **Architecture invariant:** no ty/ruff types cross into `async_doctor_core`;

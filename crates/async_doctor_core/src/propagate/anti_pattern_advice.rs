@@ -6,7 +6,9 @@
 
 mod llm_rules;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
+
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::graph::{
     CalleeRef, ConditionTag, FunctionId, ProjectFacts, is_non_production_entry_path,
@@ -15,8 +17,9 @@ use crate::id::{FindingIdParts, fix_group_id};
 use crate::report::{Advice, AdviceCategory, ChainStep, Entry, EntryLabel, Fix};
 
 use super::grade::{
-    ClassInitIndex, ItemSpanMap, PathToEntry, chain_step_for, collect_item_spans,
-    resolution_for_edge, shortest_paths_to_async_entries, unique_site_finding_id,
+    ClassInitIndex, EmittedSet, EmittedSitesMap, ItemSpanMap, PathToEntry, chain_step_for,
+    collect_item_spans, resolution_for_edge, shortest_paths_to_async_entries,
+    unique_site_finding_id,
 };
 
 pub(super) const RULE_DANGLING_TASK: &str = "dangling-task";
@@ -28,11 +31,11 @@ pub(super) fn collect_anti_pattern_advice(
     facts: &ProjectFacts,
     reverse: &[Vec<usize>],
     include_non_production: bool,
-    class_inits: &ClassInitIndex,
+    class_inits: &ClassInitIndex<'_>,
     item_spans: &mut ItemSpanMap,
     advice: &mut Vec<Advice>,
-    emitted_sites: &mut HashMap<String, (FunctionId, String, u32)>,
-    emitted: &mut HashSet<String>,
+    emitted_sites: &mut EmittedSitesMap,
+    emitted: &mut EmittedSet,
 ) {
     collect_dangling_task_advice(
         facts,
@@ -81,11 +84,11 @@ fn collect_dangling_task_advice(
     facts: &ProjectFacts,
     reverse: &[Vec<usize>],
     include_non_production: bool,
-    class_inits: &ClassInitIndex,
+    class_inits: &ClassInitIndex<'_>,
     item_spans: &mut ItemSpanMap,
     advice: &mut Vec<Advice>,
-    emitted_sites: &mut HashMap<String, (FunctionId, String, u32)>,
-    emitted: &mut HashSet<String>,
+    emitted_sites: &mut EmittedSitesMap,
+    emitted: &mut EmittedSet,
 ) {
     for edge in &facts.edges {
         let CalleeRef::External { qualname } = &edge.callee else {
@@ -165,11 +168,11 @@ fn collect_ephemeral_async_client_advice(
     facts: &ProjectFacts,
     reverse: &[Vec<usize>],
     include_non_production: bool,
-    class_inits: &ClassInitIndex,
+    class_inits: &ClassInitIndex<'_>,
     item_spans: &mut ItemSpanMap,
     advice: &mut Vec<Advice>,
-    emitted_sites: &mut HashMap<String, (FunctionId, String, u32)>,
-    emitted: &mut HashSet<String>,
+    emitted_sites: &mut EmittedSitesMap,
+    emitted: &mut EmittedSet,
 ) {
     for edge in &facts.edges {
         let CalleeRef::External { qualname } = &edge.callee else {
@@ -256,11 +259,11 @@ fn collect_shared_async_session_advice(
     facts: &ProjectFacts,
     reverse: &[Vec<usize>],
     include_non_production: bool,
-    class_inits: &ClassInitIndex,
+    class_inits: &ClassInitIndex<'_>,
     item_spans: &mut ItemSpanMap,
     advice: &mut Vec<Advice>,
-    emitted_sites: &mut HashMap<String, (FunctionId, String, u32)>,
-    emitted: &mut HashSet<String>,
+    emitted_sites: &mut EmittedSitesMap,
+    emitted: &mut EmittedSet,
 ) {
     for edge in &facts.edges {
         let CalleeRef::External { qualname } = &edge.callee else {
@@ -406,8 +409,8 @@ fn shortest_paths_to_route_or_loop_entries(
     }
 
     type State = (FunctionId, bool);
-    let mut via: HashMap<State, (State, usize)> = HashMap::new();
-    let mut visited: HashSet<State> = HashSet::new();
+    let mut via: FxHashMap<State, (State, usize)> = FxHashMap::default();
+    let mut visited: FxHashSet<State> = FxHashSet::default();
     let mut queue: VecDeque<State> = VecDeque::new();
     let seed_state: State = (seed_caller, seed_has_loop);
     queue.push_back(seed_state);

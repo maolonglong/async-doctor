@@ -2,24 +2,21 @@
 
 mod arguments;
 mod callbacks;
+mod redis_ctx;
 
 use async_doctor_core::{CallKind, CalleeRef, OffloadKind};
-use ruff_db::files::FilePath;
 use ruff_python_ast::visitor::Visitor;
 use ruff_python_ast::{self as ast, Expr};
 use ruff_text_size::Ranged;
-use ty_python_semantic::{ImportAliasResolution, definitions_for_attribute, definitions_for_name};
 
 use super::CallCollector;
 use crate::extract::constants::is_generator_consumer;
-use crate::extract::helpers::{
-    is_asyncio_redis_type, is_callable_ref, is_getattr_call, is_path_or_file_open_qual,
-    normalize_asyncio_redis_type, qualname_from_definition,
-};
+use crate::extract::helpers::{is_callable_ref, is_getattr_call, is_path_or_file_open_qual};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CallWalkHint {
     Unknown,
+    Skip,
     NotOffload,
     ProjectCall,
     Offload(OffloadKind),
@@ -36,12 +33,24 @@ impl CallWalkHint {
 
 impl<'a, 'db> CallCollector<'a, 'db> {
     pub(crate) fn walk_call_children(&mut self, call: &'a ast::ExprCall, hint: CallWalkHint) {
+        if hint == CallWalkHint::Skip {
+            self.in_callee_position = true;
+            self.visit_expr(&call.func);
+            self.in_callee_position = false;
+            for arg in &call.arguments.args {
+                self.visit_expr(arg);
+            }
+            for kw in &call.arguments.keywords {
+                self.visit_expr(&kw.value);
+            }
+            return;
+        }
         let offload_kind = match hint {
             CallWalkHint::Offload(k) => Some(k),
-            CallWalkHint::NotOffload | CallWalkHint::ProjectCall => None,
+            CallWalkHint::NotOffload | CallWalkHint::ProjectCall | CallWalkHint::Skip => None,
             CallWalkHint::Unknown => self.is_offload_callee(&call.func),
         };
-        let is_project_call = matches!(hint, CallWalkHint::ProjectCall);
+        let skip_iter_adapter_check = matches!(hint, CallWalkHint::ProjectCall);
         let consumer = is_generator_consumer(&call.func);
         self.in_callee_position = true;
         self.visit_expr(&call.func);
@@ -122,9 +131,9 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             // both consume even with no outer loop), and lazy iterator
             // adapters (`enumerate`, `zip`, `islice`, …) propagate the outer
             // consumption context into their argument.
-            // First-party project calls cannot be stdlib `itertools.*` /
-            // `builtins.*` iterator adapters; skip `external_qualname` there.
-            let func_q = if is_project_call {
+            // First-party project calls and pure-sync external calls cannot be
+            // stdlib `itertools.*` / `builtins.*` iterator adapters; skip `external_qualname`.
+            let func_q = if skip_iter_adapter_check {
                 None
             } else {
                 self.external_qualname(&call.func)
@@ -226,126 +235,6 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         }
     }
 
-    /// Bind `async with <asyncio redis pipeline()> as name` for receiver-type lookups.
-    pub(crate) fn note_async_with_receiver(&mut self, item: &ast::WithItem) {
-        let Some(vars) = &item.optional_vars else {
-            return;
-        };
-        let Expr::Name(name) = vars.as_ref() else {
-            return;
-        };
-        if let Some(recv) = self.asyncio_redis_pipeline_receiver(&item.context_expr) {
-            self.async_with_receivers
-                .insert(name.id.as_str().to_string(), recv);
-            self.invalidate_ext_qual_cache();
-        }
-    }
-
-    pub(crate) fn note_async_for_receivers(&mut self, for_stmt: &ast::StmtFor) {
-        // `async for k in client.scan_iter(...)`: bind the iterator receiver when it
-        // is an asyncio-redis client so later uses of bound names stay async-keyed.
-        // The interesting type is on the method receiver (`client`), not the loop var.
-        let _ = for_stmt.target;
-        if let Some(recv) = self.asyncio_redis_iter_receiver(&for_stmt.iter)
-            && let Expr::Call(call) = for_stmt.iter.as_ref()
-            && let Expr::Attribute(attr) = call.func.as_ref()
-            && let Expr::Name(n) = attr.value.as_ref()
-        {
-            self.async_with_receivers
-                .insert(n.id.as_str().to_string(), recv);
-            self.invalidate_ext_qual_cache();
-        }
-    }
-
-    /// Resolve an asyncio-redis client/Pipeline type for `r.pipeline()` contexts.
-    pub(crate) fn asyncio_redis_pipeline_receiver(&mut self, expr: &Expr) -> Option<String> {
-        if let Some(ty) = self.type_instance_qualname(expr)
-            && is_asyncio_redis_type(&ty)
-        {
-            return Some(normalize_asyncio_redis_type(&ty));
-        }
-        if let Expr::Call(call) = expr {
-            // Bare Pipeline(...) or client.pipeline()
-            if let Expr::Attribute(attr) = call.func.as_ref()
-                && attr.attr.as_str() == "pipeline"
-            {
-                if let Some(recv) = self.type_instance_qualname(&attr.value)
-                    && is_asyncio_redis_type(&recv)
-                {
-                    if recv.contains("Pipeline") {
-                        return Some(normalize_asyncio_redis_type(&recv));
-                    }
-                    return Some("redis.asyncio.client.Pipeline".to_string());
-                }
-                if self.expr_looks_like_asyncio_redis(&attr.value) {
-                    return Some("redis.asyncio.client.Pipeline".to_string());
-                }
-            }
-            if let Some(q) = self.external_qualname(&call.func)
-                && is_asyncio_redis_type(&q)
-                && q.contains("Pipeline")
-            {
-                return Some(normalize_asyncio_redis_type(&q));
-            }
-        }
-        None
-    }
-
-    /// Receiver type for `client.scan_iter(...)` / similar asyncio-redis iterators.
-    pub(crate) fn asyncio_redis_iter_receiver(&self, expr: &Expr) -> Option<String> {
-        let Expr::Call(call) = expr else {
-            return None;
-        };
-        let Expr::Attribute(attr) = call.func.as_ref() else {
-            return None;
-        };
-        if let Some(recv) = self.type_instance_qualname(&attr.value)
-            && is_asyncio_redis_type(&recv)
-        {
-            return Some(normalize_asyncio_redis_type(&recv));
-        }
-        if self.expr_looks_like_asyncio_redis(&attr.value) {
-            return Some("redis.asyncio.client.Redis".to_string());
-        }
-        None
-    }
-
-    /// True when an expression is known (via ty or import heuristics) to be asyncio redis.
-    pub(crate) fn expr_looks_like_asyncio_redis(&self, expr: &Expr) -> bool {
-        if let Some(ty) = self.type_instance_qualname(expr)
-            && is_asyncio_redis_type(&ty)
-        {
-            return true;
-        }
-        let resolved = match expr {
-            Expr::Name(name) => definitions_for_name(
-                self.model,
-                name.id.as_str(),
-                name.into(),
-                ImportAliasResolution::ResolveAliases,
-            ),
-            Expr::Attribute(attr) => definitions_for_attribute(self.model, attr),
-            _ => Vec::new(),
-        };
-        for r in &resolved {
-            if let Some(def) = r.definition() {
-                let file = def.file(self.model.db());
-                if let FilePath::System(sys) = file.path(self.model.db()) {
-                    let s = sys.as_str().replace('\\', "/");
-                    if s.contains("/redis/asyncio/") || s.contains("/redis/asyncio.py") {
-                        return true;
-                    }
-                }
-                if let Some(q) = qualname_from_definition(self.model, def)
-                    && is_asyncio_redis_type(&q)
-                {
-                    return true;
-                }
-            }
-        }
-        false
-    }
-
     /// Handle a call expression and return the resolved offload kind if any
     /// (`None` if skipped before callee classification).
     pub(crate) fn handle_call(
@@ -359,9 +248,12 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         self.note_imperative_route(call);
 
         let Some(caller) = self.current_fn else {
-            return CallWalkHint::Unknown;
+            return CallWalkHint::Skip;
         };
-        if self.dead_depth > 0 || self.in_lambda || self.off_loop_thread_depth > 0 {
+        if self.dead_depth > 0 || self.off_loop_thread_depth > 0 {
+            return CallWalkHint::Skip;
+        }
+        if self.in_lambda {
             return CallWalkHint::Unknown;
         }
 
@@ -382,35 +274,35 @@ impl<'a, 'db> CallCollector<'a, 'db> {
 
         self.maybe_record_asyncio_callback(caller, call);
         self.pending_is_awaited = is_awaited;
-        self.pending_literals = call
-            .arguments
-            .args
-            .iter()
-            .map(|a| self.call_arg_literal(a))
-            .collect();
-        self.pending_keyword_literals = self.call_keyword_literals(&call.arguments.keywords);
-        self.pending_callables = self.resolve_positional_callables(call.arguments.args.as_ref());
+        self.pending_literals.clear();
+        self.pending_keyword_literals.clear();
+        self.pending_callables.clear();
         self.pending_externals.clear();
         self.pending_constructed_receivers.clear();
         self.pending_constructed_receiver = None;
-        self.pending_keyword_callables = self.resolve_keyword_callables(call);
+        self.pending_keyword_callables.clear();
         self.maybe_record_local_client_close(caller, call);
+
+        let call_ptr = std::ptr::from_ref(call) as usize;
 
         // Fast path for first-party project function calls: skips external qualname
         // and stdlib buffer/archive/lock/offload checks.
         if let Some(fid) = self.resolve_project_function(&call.func) {
+            self.populate_call_literals_and_callables(call);
             self.note_forwarded_enclosing_param(
                 call,
                 async_doctor_core::DecoratorRef::Function(fid),
             );
+            let f = self.function(fid);
+            let is_async = f.is_async;
+            let is_generator = f.is_generator;
             let kind = if self.pending_with_enter {
                 CallKind::WithEnter
-            } else if self.consuming_generator && self.function(fid).is_generator {
+            } else if self.consuming_generator && is_generator {
                 CallKind::GeneratorConsume
             } else {
                 CallKind::Call
             };
-            let is_coro = Some(self.function(fid).is_async);
             self.pending_is_bound_call = self.expr_is_bound_method_call(&call.func, fid);
             self.push_edge(
                 caller,
@@ -418,8 +310,12 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 call.range(),
                 kind,
                 false,
-                is_coro,
+                Some(is_async),
             );
+            if !is_async {
+                self.last_non_coro_call_ptr = Some(call_ptr);
+            }
+            self.last_non_task_call_ptr = Some(call_ptr);
             self.clear_pending_call_args();
             return CallWalkHint::ProjectCall;
         }
@@ -428,6 +324,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         // `__new__`, `__post_init__`).
         let ctor_fids = self.resolve_project_constructors(&call.func);
         if !ctor_fids.is_empty() {
+            self.populate_call_literals_and_callables(call);
             let kind = if self.pending_with_enter {
                 CallKind::WithEnter
             } else {
@@ -455,6 +352,8 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                     is_coro,
                 );
             }
+            self.last_non_coro_call_ptr = Some(call_ptr);
+            self.last_non_task_call_ptr = Some(call_ptr);
             self.clear_pending_call_args();
             return CallWalkHint::ProjectCall;
         }
@@ -496,6 +395,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             .as_deref()
             .and_then(Self::offload_kind_from_qualname)
         {
+            self.populate_call_literals_and_callables(call);
             self.pending_externals =
                 self.resolve_positional_externals(call.arguments.args.as_ref());
             self.pending_constructed_receivers =
@@ -565,6 +465,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
 
         // getattr / setattr dynamic dispatch → unresolved candidate
         if is_getattr_call(&call.func) {
+            self.populate_call_literals_and_callables(call);
             self.push_edge(
                 caller,
                 CalleeRef::Unresolved {
@@ -580,6 +481,37 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         }
 
         if let Some(callee) = self.resolve_non_project_callee(&call.func, func_ext_qual) {
+            match &callee {
+                CalleeRef::External { qualname } => {
+                    let is_followable = self.follow_targets.contains_key(qualname);
+                    let need_literals = is_followable
+                        || matches!(
+                            qualname.as_str(),
+                            "pathlib.Path.mkdir" | "os.makedirs" | "pathlib.Path.unlink"
+                        );
+                    let need_callables = is_followable
+                        || !self.function(caller).is_async
+                        || super::resolve::external_is_sink_or_special(qualname);
+                    if need_literals {
+                        self.pending_literals = call
+                            .arguments
+                            .args
+                            .iter()
+                            .map(|a| self.call_arg_literal(a))
+                            .collect();
+                        self.pending_keyword_literals =
+                            self.call_keyword_literals(&call.arguments.keywords);
+                    }
+                    if need_callables {
+                        self.pending_callables =
+                            self.resolve_positional_callables(call.arguments.args.as_ref());
+                        self.pending_keyword_callables = self.resolve_keyword_callables(call);
+                    }
+                }
+                _ => {
+                    self.populate_call_literals_and_callables(call);
+                }
+            }
             if let CalleeRef::External { qualname } = &callee {
                 self.note_forwarded_enclosing_param(
                     call,
@@ -602,14 +534,29 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             } else {
                 CallKind::Call
             };
-            let is_coro = self.resolve_callee_is_coroutine(&call.func);
+            let is_coro = self.resolve_external_callee_is_coroutine(&call.func);
             if matches!(&callee, CalleeRef::External { .. }) {
                 self.pending_is_bound_call = self.expr_is_external_bound_call(&call.func);
+            }
+            if is_coro == Some(false) {
+                self.last_non_coro_call_ptr = Some(call_ptr);
             }
             self.push_edge(caller, callee, call.range(), kind, false, is_coro);
         }
         self.clear_pending_call_args();
         CallWalkHint::NotOffload
+    }
+
+    fn populate_call_literals_and_callables(&mut self, call: &'a ast::ExprCall) {
+        self.pending_literals = call
+            .arguments
+            .args
+            .iter()
+            .map(|a| self.call_arg_literal(a))
+            .collect();
+        self.pending_keyword_literals = self.call_keyword_literals(&call.arguments.keywords);
+        self.pending_callables = self.resolve_positional_callables(call.arguments.args.as_ref());
+        self.pending_keyword_callables = self.resolve_keyword_callables(call);
     }
 }
 

@@ -5,15 +5,13 @@
 //! `swallowed-cancelled-error` was withdrawn for noise; see
 //! `docs/decisions/2026-11-17-withdraw-swallowed-cancelled-error.md`.
 
-use std::collections::{HashMap, HashSet};
-
-use crate::graph::{CalleeRef, FunctionId, ProjectFacts, is_non_production_entry_path};
+use crate::graph::{CalleeRef, ProjectFacts, is_non_production_entry_path};
 use crate::id::{FindingIdParts, fix_group_id};
 use crate::report::{Advice, AdviceCategory, Entry, Fix};
 
 use super::super::grade::{
-    ClassInitIndex, ItemSpanMap, collect_item_spans, shortest_paths_to_async_entries,
-    unique_site_finding_id,
+    ClassInitIndex, EmittedSet, EmittedSitesMap, ItemSpanMap, collect_item_spans,
+    shortest_paths_to_async_entries, unique_site_finding_id,
 };
 use super::build_advice_chain;
 
@@ -25,11 +23,11 @@ pub(super) fn collect_llm_advice(
     facts: &ProjectFacts,
     reverse: &[Vec<usize>],
     include_non_production: bool,
-    class_inits: &ClassInitIndex,
+    class_inits: &ClassInitIndex<'_>,
     item_spans: &mut ItemSpanMap,
     advice: &mut Vec<Advice>,
-    emitted_sites: &mut HashMap<String, (FunctionId, String, u32)>,
-    emitted: &mut HashSet<String>,
+    emitted_sites: &mut EmittedSitesMap,
+    emitted: &mut EmittedSet,
 ) {
     collect_offload_stateful_session_advice(
         facts,
@@ -58,11 +56,11 @@ fn collect_offload_stateful_session_advice(
     facts: &ProjectFacts,
     reverse: &[Vec<usize>],
     include_non_production: bool,
-    class_inits: &ClassInitIndex,
+    class_inits: &ClassInitIndex<'_>,
     item_spans: &mut ItemSpanMap,
     advice: &mut Vec<Advice>,
-    emitted_sites: &mut HashMap<String, (FunctionId, String, u32)>,
-    emitted: &mut HashSet<String>,
+    emitted_sites: &mut EmittedSitesMap,
+    emitted: &mut EmittedSet,
 ) {
     for edge in &facts.edges {
         let CalleeRef::External { qualname } = &edge.callee else {
@@ -148,11 +146,11 @@ fn collect_useless_local_async_lock_advice(
     facts: &ProjectFacts,
     reverse: &[Vec<usize>],
     include_non_production: bool,
-    class_inits: &ClassInitIndex,
+    class_inits: &ClassInitIndex<'_>,
     item_spans: &mut ItemSpanMap,
     advice: &mut Vec<Advice>,
-    emitted_sites: &mut HashMap<String, (FunctionId, String, u32)>,
-    emitted: &mut HashSet<String>,
+    emitted_sites: &mut EmittedSitesMap,
+    emitted: &mut EmittedSet,
 ) {
     for edge in &facts.edges {
         let CalleeRef::External { qualname } = &edge.callee else {

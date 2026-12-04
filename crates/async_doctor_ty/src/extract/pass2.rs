@@ -10,10 +10,10 @@ mod merge;
 
 pub(crate) use merge::{BaseFnPatch, Pass2FileResult, merge_pass2_results};
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use async_doctor_core::{FunctionFact, FunctionId, ProjectFacts};
 use ruff_db::files::system_path_to_file;
@@ -34,7 +34,7 @@ use super::panic_util::panic_message;
 
 /// Cap default Pass-1 / Pass-2 worker count. Override via
 /// `ASYNC_DOCTOR_THREADS` for benchmarking.
-const DEFAULT_MAX_PASS_THREADS: usize = 12;
+const DEFAULT_MAX_PASS_THREADS: usize = 16;
 
 /// Drain newly read paths and clear `ParsedModule` ASTs every N files per wave
 /// so third-party `site-packages` ASTs loaded by `semantic_index` do not accumulate.
@@ -77,21 +77,15 @@ fn pass2_rss_soft_limit_bytes() -> Option<u64> {
     }
 }
 
-fn should_roll_wave_for_rss() -> bool {
+pub(crate) fn should_roll_wave_for_rss() -> bool {
     let Some(limit) = pass2_rss_soft_limit_bytes() else {
         return false;
     };
     crate::memory::current_rss_bytes().is_some_and(|rss| rss >= limit)
 }
 
-/// Worker state carried from parallel Pass 1 into parallel Pass 2 so already
-/// parsed `source_text` / `line_index` memos stay warm.
-pub(crate) struct Pass1Worker {
-    pub(crate) db: AsyncDoctorDb,
-    pub(crate) warm_catalog_indices: Vec<usize>,
-}
-
-/// Parse one file in Pass 1 and collect its function definitions.
+/// Parse one file in Pass 1 and collect its function definitions via Salsa
+/// (used for batched mode and non-UTF-8 / coding-cookie / syntax-error fallback).
 pub(crate) fn extract_pass1_one_file(db: &AsyncDoctorDb, spec: &Pass2FileSpec) -> Pass1FileOutcome {
     let file = match system_path_to_file(db, &spec.system_path) {
         Ok(f) => f,
@@ -118,61 +112,90 @@ pub(crate) fn extract_pass1_one_file(db: &AsyncDoctorDb, spec: &Pass2FileSpec) -
     let index = line_index(db, file);
     let mut out = collect_functions_standalone(&index, parsed.suite());
     out.mentions_boto = memchr::memmem::find(source.as_str().as_bytes(), b"boto").is_some();
+    out.byte_len = source.as_str().len();
     parsed.module().clear();
     Pass1FileOutcome::Ok(out)
 }
 
-/// Run Pass 1 in parallel across worker threads, returning ordered per-file
-/// outcomes and the warm per-worker Salsa databases for reuse in Pass 2.
+/// Pure-parser Pass 1 for plain UTF-8 files without BOM or PEP 263 coding cookies
+/// (avoids Salsa lock contention and memo allocation during function discovery).
+fn extract_pass1_fast_or_salsa(db: &AsyncDoctorDb, spec: &Pass2FileSpec) -> Pass1FileOutcome {
+    let Ok(bytes) = std::fs::read(spec.system_path.as_std_path()) else {
+        return extract_pass1_one_file(db, spec);
+    };
+    // Defer BOM, coding cookies, or non-UTF-8 sources to Salsa's decoder.
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) || has_coding_cookie_prefix(&bytes) {
+        return extract_pass1_one_file(db, spec);
+    }
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return extract_pass1_one_file(db, spec);
+    };
+    let Ok(parsed) = ruff_python_parser::parse_module(text) else {
+        return extract_pass1_one_file(db, spec);
+    };
+    let index = ruff_source_file::LineIndex::from_source_text(text);
+    let mut out = collect_functions_standalone(&index, parsed.suite());
+    out.mentions_boto = memchr::memmem::find(&bytes, b"boto").is_some();
+    out.byte_len = bytes.len();
+    Pass1FileOutcome::Ok(out)
+}
+
+fn has_coding_cookie_prefix(bytes: &[u8]) -> bool {
+    let mut newlines = 0u8;
+    let mut end = bytes.len().min(512);
+    for (i, &b) in bytes.iter().take(end).enumerate() {
+        if b == b'\n' {
+            newlines += 1;
+            if newlines >= 2 {
+                end = i + 1;
+                break;
+            }
+        }
+    }
+    memchr::memmem::find(&bytes[..end], b"coding").is_some()
+}
+
+/// Run Pass 1 in parallel across all available cores without Salsa contention.
 pub(crate) fn run_pass1_parallel(
     db: &AsyncDoctorDb,
     files: &[Pass2FileSpec],
-) -> (Vec<Pass1FileOutcome>, Vec<Pass1Worker>) {
+) -> Vec<Pass1FileOutcome> {
     if files.is_empty() {
-        return (Vec::new(), Vec::new());
+        return Vec::new();
     }
-    let nthreads = pass_thread_count(files.len());
-    let queue = Mutex::new((0..files.len()).collect::<VecDeque<_>>());
+    let nthreads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(files.len())
+        .max(1);
+    let cursor = AtomicUsize::new(0);
     let mut indexed: Vec<(usize, Pass1FileOutcome)> = Vec::with_capacity(files.len());
-    let mut workers: Vec<Pass1Worker> = Vec::with_capacity(nthreads);
 
     std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(nthreads);
+        let cursor_ref = &cursor;
         for _ in 0..nthreads {
             let worker_db = db.clone();
-            let queue = &queue;
             handles.push(scope.spawn(move || {
                 let mut out = Vec::new();
-                let mut warm_catalog_indices = Vec::new();
                 loop {
-                    let Some(i) = queue.lock().unwrap().pop_front() else {
+                    let i = cursor_ref.fetch_add(1, Ordering::Relaxed);
+                    if i >= files.len() {
                         break;
-                    };
-                    let outcome = extract_pass1_one_file(&worker_db, &files[i]);
-                    if matches!(outcome, Pass1FileOutcome::Ok(_)) {
-                        warm_catalog_indices.push(i);
                     }
+                    let outcome = extract_pass1_fast_or_salsa(&worker_db, &files[i]);
                     out.push((i, outcome));
                 }
-                (
-                    Pass1Worker {
-                        db: worker_db,
-                        warm_catalog_indices,
-                    },
-                    out,
-                )
+                out
             }));
         }
         for h in handles {
-            let (worker, out) = h.join().expect("pass1 worker");
-            workers.push(worker);
-            indexed.extend(out);
+            indexed.extend(h.join().expect("pass1 worker"));
         }
     });
 
     indexed.sort_by_key(|(i, _)| *i);
-    let outcomes = indexed.into_iter().map(|(_, o)| o).collect();
-    (outcomes, workers)
+    indexed.into_iter().map(|(_, o)| o).collect()
 }
 
 /// Inputs shared read-only across Pass-2 workers and batched serial chunks.
@@ -180,6 +203,8 @@ pub(crate) struct Pass2Shared<'a> {
     pub functions: &'a [FunctionFact],
     pub def_map: &'a HashMap<DefKey, FunctionId>,
     pub qual_map: &'a HashMap<(String, String), FunctionId>,
+    pub first_party_heads: &'a rustc_hash::FxHashSet<String>,
+    pub first_party_modules: &'a rustc_hash::FxHashSet<String>,
     pub property_defs: &'a HashSet<FunctionId>,
     pub property_names: &'a rustc_hash::FxHashSet<String>,
     pub project_has_boto: bool,
@@ -191,21 +216,21 @@ pub(crate) struct Pass2FileSpec {
     pub system_path: SystemPathBuf,
     pub rel: String,
     pub module: String,
+    pub byte_len: usize,
 }
 
-/// Run Pass 2 in parallel, merging per-checkpoint results incrementally into
-/// `facts` and rolling coordinated Salsa waves when either `PASS2_WAVE_FILES`
-/// or the soft RSS ceiling is reached (dropping `Arc<Zalsa>` to refcount 0
-/// and purging freed allocator pages between waves).
+/// Run Pass 2 in parallel using LPT (largest-file-first) lock-free scheduling,
+/// rolling coordinated Salsa waves when either `PASS2_WAVE_FILES` or the soft
+/// RSS ceiling is reached (without artificial mid-wave join barriers).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_pass2_parallel_merging(
     base_db: &mut AsyncDoctorDb,
-    workers: Vec<Pass1Worker>,
     files: &[Pass2FileSpec],
-    catalog_to_kept: &[Option<usize>],
     facts: &mut ProjectFacts,
     def_map: &mut HashMap<DefKey, FunctionId>,
     qual_map: &mut HashMap<(String, String), FunctionId>,
+    first_party_heads: &rustc_hash::FxHashSet<String>,
+    first_party_modules: &rustc_hash::FxHashSet<String>,
     property_defs: &HashSet<FunctionId>,
     property_names: &rustc_hash::FxHashSet<String>,
     project_has_boto: bool,
@@ -214,205 +239,127 @@ pub(crate) fn run_pass2_parallel_merging(
     follow_targets: &mut HashMap<String, FollowTarget>,
     task_targets: &mut TaskTargets,
 ) {
-    if files.is_empty() || workers.is_empty() {
-        drop(workers);
+    if files.is_empty() {
         *base_db = base_db.fresh_empty();
         crate::memory::release_freed_memory();
         return;
     }
-    let nthreads = workers.len();
+    let nthreads = pass_thread_count(files.len());
 
-    if files.len() > PASS2_RSS_CHECK_CHUNK {
-        drop(workers);
-        let all_indices: Vec<usize> = (0..files.len()).collect();
-        let total_chunks = all_indices.len().div_ceil(PASS2_RSS_CHECK_CHUNK);
-        let mut wave_files_done = 0usize;
-        let wave_count = std::sync::atomic::AtomicUsize::new(0);
-        for (chunk_idx, chunk) in all_indices.chunks(PASS2_RSS_CHECK_CHUNK).enumerate() {
-            let base_fn_len = facts.functions.len();
-            let chunk_results = {
-                let shared = Pass2Shared {
-                    functions: &facts.functions,
-                    def_map,
-                    qual_map,
-                    property_defs,
-                    property_names,
-                    project_has_boto,
-                    followable_extra_roots,
-                    package_meta,
-                };
-                let queue = Mutex::new(chunk.iter().copied().collect::<VecDeque<_>>());
-                let wave_db_ref = &*base_db;
-                let mut indexed: Vec<(usize, Pass2FileResult)> = Vec::with_capacity(chunk.len());
-                std::thread::scope(|scope| {
-                    let mut handles = Vec::with_capacity(nthreads.min(chunk.len()));
-                    let queue_ref = &queue;
-                    let wave_count_ref = &wave_count;
-                    let shared_ref = &shared;
-                    for _ in 0..nthreads.min(chunk.len()) {
-                        let mut worker_db = wave_db_ref.clone();
-                        handles.push(scope.spawn(move || {
-                            let mut out = Vec::new();
-                            loop {
-                                let Some(i) = queue_ref.lock().unwrap().pop_front() else {
-                                    break;
-                                };
-                                let result = match catch_unwind(AssertUnwindSafe(|| {
-                                    extract_one_file(&worker_db, &files[i], shared_ref)
-                                })) {
-                                    Ok(r) => r,
-                                    Err(payload) => {
-                                        worker_db = worker_db.fresh_empty();
-                                        Pass2FileResult::skipped(
-                                            &files[i].rel,
-                                            &panic_message(&payload),
-                                        )
-                                    }
-                                };
-                                out.push((i, result));
-                                let done = wave_count_ref
-                                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                                    + 1;
-                                if done.is_multiple_of(PASS2_WAVE_AST_CLEAR_INTERVAL) {
-                                    worker_db.clear_parsed_modules_only();
-                                }
-                            }
-                            drop(worker_db);
-                            out
-                        }));
-                    }
-                    for h in handles {
-                        indexed.extend(h.join().expect("pass2 wave worker"));
-                    }
-                });
-                indexed.sort_by_key(|(i, _)| *i);
-                indexed.into_iter().map(|(_, r)| r).collect()
-            };
-            merge_pass2_results(
-                facts,
+    // Schedule largest files first (LPT) so heavy files start at t=0 on
+    // separate cores instead of becoming tail stragglers.
+    let mut remaining: Vec<usize> = (0..files.len()).collect();
+    remaining.sort_by(|&a, &b| {
+        files[b]
+            .byte_len
+            .cmp(&files[a].byte_len)
+            .then_with(|| a.cmp(&b))
+    });
+
+    let mut offset = 0usize;
+    while offset < remaining.len() {
+        let wave_end = (offset + PASS2_WAVE_FILES).min(remaining.len());
+        let wave = &remaining[offset..wave_end];
+        let base_fn_len = facts.functions.len();
+        let cursor = AtomicUsize::new(0);
+        let completed = AtomicUsize::new(0);
+        let stop_wave = AtomicBool::new(false);
+
+        let (wave_results, wave_taken) = {
+            let shared = Pass2Shared {
+                functions: &facts.functions,
                 def_map,
                 qual_map,
-                follow_targets,
-                task_targets,
-                base_fn_len,
-                chunk_results,
-            );
-            wave_files_done += chunk.len();
-            let has_more = chunk_idx + 1 < total_chunks;
-            if has_more && (wave_files_done >= PASS2_WAVE_FILES || should_roll_wave_for_rss()) {
-                base_db.clear_parsed_modules_only();
-                *base_db = base_db.fresh_empty();
-                crate::memory::release_freed_memory();
-                wave_files_done = 0;
-                wave_count.store(0, std::sync::atomic::Ordering::Relaxed);
-            }
-        }
-        base_db.clear_parsed_modules_only();
-        *base_db = base_db.fresh_empty();
-        crate::memory::release_freed_memory();
-        return;
-    }
+                first_party_heads,
+                first_party_modules,
+                property_defs,
+                property_names,
+                project_has_boto,
+                followable_extra_roots,
+                package_meta,
+            };
+            let wave_db_ref = &*base_db;
+            let cursor_ref = &cursor;
+            let completed_ref = &completed;
+            let stop_ref = &stop_wave;
+            let shared_ref = &shared;
+            let mut indexed: Vec<(usize, Pass2FileResult)> = Vec::with_capacity(wave.len());
 
-    let base_fn_len = facts.functions.len();
-    let results = {
-        let shared = Pass2Shared {
-            functions: &facts.functions,
+            std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(nthreads.min(wave.len()));
+                for _ in 0..nthreads.min(wave.len()) {
+                    let mut worker_db = wave_db_ref.clone();
+                    handles.push(scope.spawn(move || {
+                        let mut out = Vec::new();
+                        loop {
+                            if stop_ref.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            let pos = cursor_ref.fetch_add(1, Ordering::Relaxed);
+                            if pos >= wave.len() {
+                                break;
+                            }
+                            let file_idx = wave[pos];
+                            let result = match catch_unwind(AssertUnwindSafe(|| {
+                                extract_one_file(&worker_db, &files[file_idx], shared_ref)
+                            })) {
+                                Ok(r) => r,
+                                Err(payload) => {
+                                    worker_db = worker_db.fresh_empty();
+                                    Pass2FileResult::skipped(
+                                        &files[file_idx].rel,
+                                        &panic_message(&payload),
+                                    )
+                                }
+                            };
+                            out.push((file_idx, result));
+                            let done = completed_ref.fetch_add(1, Ordering::Relaxed) + 1;
+                            if done.is_multiple_of(PASS2_WAVE_AST_CLEAR_INTERVAL) {
+                                worker_db.clear_parsed_modules_only();
+                            }
+                            if done.is_multiple_of(PASS2_RSS_CHECK_CHUNK)
+                                && should_roll_wave_for_rss()
+                            {
+                                stop_ref.store(true, Ordering::Relaxed);
+                            }
+                        }
+                        drop(worker_db);
+                        out
+                    }));
+                }
+                for h in handles {
+                    indexed.extend(h.join().expect("pass2 wave worker"));
+                }
+            });
+            let taken = cursor.load(Ordering::Relaxed).min(wave.len());
+            indexed.sort_by_key(|(i, _)| *i);
+            (
+                indexed.into_iter().map(|(_, r)| r).collect::<Vec<_>>(),
+                taken,
+            )
+        };
+        merge_pass2_results(
+            facts,
             def_map,
             qual_map,
-            property_defs,
-            property_names,
-            project_has_boto,
-            followable_extra_roots,
-            package_meta,
-        };
-        let mut worker_deques: Vec<VecDeque<usize>> = vec![VecDeque::new(); nthreads];
-        let mut assigned = vec![false; files.len()];
-        for (t, w) in workers.iter().enumerate() {
-            for &cat_idx in &w.warm_catalog_indices {
-                if let Some(Some(kept_idx)) = catalog_to_kept.get(cat_idx)
-                    && !assigned[*kept_idx]
-                {
-                    assigned[*kept_idx] = true;
-                    worker_deques[t].push_back(*kept_idx);
-                }
-            }
+            follow_targets,
+            task_targets,
+            base_fn_len,
+            wave_results,
+        );
+        offset += wave_taken;
+        if offset < remaining.len() {
+            base_db.clear_parsed_modules_only();
+            *base_db = base_db.fresh_empty();
+            crate::memory::release_freed_memory();
         }
-        let mut rr = 0usize;
-        for (kept_idx, &is_assigned) in assigned.iter().enumerate() {
-            if !is_assigned {
-                worker_deques[rr % nthreads].push_back(kept_idx);
-                rr += 1;
-            }
-        }
-        let queues: Vec<Mutex<VecDeque<usize>>> =
-            worker_deques.into_iter().map(Mutex::new).collect();
-        let wave_count = std::sync::atomic::AtomicUsize::new(0);
-        let mut indexed: Vec<(usize, Pass2FileResult)> = Vec::with_capacity(files.len());
+    }
 
-        std::thread::scope(|scope| {
-            let mut handles = Vec::with_capacity(nthreads);
-            let queues_ref = &queues;
-            let wave_count_ref = &wave_count;
-            let shared_ref = &shared;
-            for (t, worker) in workers.into_iter().enumerate() {
-                let mut worker_db = worker.db;
-                handles.push(scope.spawn(move || {
-                    let mut out = Vec::new();
-                    loop {
-                        let mut next_idx = queues_ref[t].lock().unwrap().pop_front();
-                        if next_idx.is_none() {
-                            for k in 1..nthreads {
-                                let victim = (t + k) % nthreads;
-                                let stolen = queues_ref[victim].lock().unwrap().pop_back();
-                                if stolen.is_some() {
-                                    next_idx = stolen;
-                                    break;
-                                }
-                            }
-                        }
-                        let Some(i) = next_idx else {
-                            break;
-                        };
-                        let result = match catch_unwind(AssertUnwindSafe(|| {
-                            extract_one_file(&worker_db, &files[i], shared_ref)
-                        })) {
-                            Ok(r) => r,
-                            Err(payload) => {
-                                worker_db = worker_db.fresh_empty();
-                                Pass2FileResult::skipped(&files[i].rel, &panic_message(&payload))
-                            }
-                        };
-                        out.push((i, result));
-                        let done =
-                            wave_count_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                        if done.is_multiple_of(PASS2_WAVE_AST_CLEAR_INTERVAL) {
-                            worker_db.clear_parsed_modules_only();
-                        }
-                    }
-                    drop(worker_db);
-                    out
-                }));
-            }
-            for h in handles {
-                indexed.extend(h.join().expect("pass2 worker"));
-            }
-        });
-        base_db.clear_parsed_modules_only();
+    base_db.clear_parsed_modules_only();
+    if follow_targets.is_empty() || should_roll_wave_for_rss() {
         *base_db = base_db.fresh_empty();
         crate::memory::release_freed_memory();
-
-        indexed.sort_by_key(|(i, _)| *i);
-        indexed.into_iter().map(|(_, r)| r).collect()
-    };
-    merge_pass2_results(
-        facts,
-        def_map,
-        qual_map,
-        follow_targets,
-        task_targets,
-        base_fn_len,
-        results,
-    );
+    }
 }
 
 /// Test/debug-only: panic when analysing a magic filename or when
@@ -498,6 +445,8 @@ pub(crate) fn extract_one_file(
     visitor.first_party_only_defs = true;
     visitor.property_names = Some(shared.property_names);
     visitor.project_has_boto = shared.project_has_boto;
+    visitor.first_party_heads = Some(shared.first_party_heads);
+    visitor.first_party_modules = Some(shared.first_party_modules);
     super::collector::loop_guards::collect_idle_loop_helpers(
         parsed.suite(),
         &mut visitor.idle_loop_helpers,

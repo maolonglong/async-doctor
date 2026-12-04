@@ -57,13 +57,13 @@ struct FileRef {
     module: String,
 }
 
-pub(crate) fn extract_files(
+pub(crate) fn extract_files_with_drop(
     project_root: &SystemPath,
     files: Vec<PathBuf>,
     python: Option<&Path>,
     cache_dir: Option<&Path>,
     follow_budget: usize,
-) -> anyhow::Result<ProjectFacts> {
+) -> anyhow::Result<(ProjectFacts, Option<std::thread::JoinHandle<()>>)> {
     let mut facts = ProjectFacts {
         complete: true,
         ..ProjectFacts::default()
@@ -98,10 +98,13 @@ pub(crate) fn extract_files(
     let mut qual_map: HashMap<(String, String), FunctionId> = HashMap::new();
     let mut property_defs: HashSet<FunctionId> = HashSet::new();
 
+    let mut timing = crate::timing::PhaseTiming::from_env();
+    let t_open = std::time::Instant::now();
     let sys_python = python
         .map(crate::env_discovery::absolute_python_path)
         .transpose()?;
     let mut db = AsyncDoctorDb::open(project_root, sys_python.as_deref())?;
+    timing.span("extract.db_open", t_open);
     facts.environment = db.scan_environment().clone();
     let mut package_meta = PackageMetaMemo::for_site_packages(&facts.environment.site_packages);
     let followable_extra_roots: Vec<PathBuf> = db
@@ -109,6 +112,9 @@ pub(crate) fn extract_files(
         .iter()
         .map(|p| PathBuf::from(p.as_str()))
         .collect();
+    let first_party_heads =
+        build_first_party_heads(project_root.as_std_path(), db.extra_src_roots());
+    let first_party_modules = build_first_party_modules(&catalog);
 
     let batch_mode = pass2_batch_mode();
     let mut task_targets = TaskTargets::default();
@@ -116,18 +122,19 @@ pub(crate) fn extract_files(
     let mut project_has_boto = site_packages_has_boto(&facts.environment.site_packages);
 
     if matches!(batch_mode, Pass2BatchMode::None) {
+        let t_p1 = std::time::Instant::now();
         let pass1_specs: Vec<Pass2FileSpec> = catalog
             .iter()
             .map(|e| Pass2FileSpec {
                 system_path: e.system_path.clone(),
                 rel: e.rel.clone(),
                 module: e.module.clone(),
+                byte_len: 0,
             })
             .collect();
-        let (outcomes, workers) = run_pass1_parallel(&db, &pass1_specs);
+        let outcomes = run_pass1_parallel(&db, &pass1_specs);
         let mut kept_specs: Vec<Pass2FileSpec> = Vec::with_capacity(pass1_specs.len());
-        let mut catalog_to_kept: Vec<Option<usize>> = vec![None; pass1_specs.len()];
-        for (idx, (spec, outcome)) in pass1_specs.into_iter().zip(outcomes).enumerate() {
+        for (mut spec, outcome) in pass1_specs.into_iter().zip(outcomes) {
             match outcome {
                 Pass1FileOutcome::Skipped(msg) => {
                     facts.complete = false;
@@ -137,6 +144,7 @@ pub(crate) fn extract_files(
                     if data.mentions_boto {
                         project_has_boto = true;
                     }
+                    spec.byte_len = data.byte_len;
                     merge_pass1_file_data(
                         &spec.rel,
                         &spec.module,
@@ -146,22 +154,23 @@ pub(crate) fn extract_files(
                         &mut qual_map,
                         &mut property_defs,
                     );
-                    catalog_to_kept[idx] = Some(kept_specs.len());
                     kept_specs.push(spec);
                 }
             }
         }
+        timing.span("extract.pass1", t_p1);
 
+        let t_p2 = std::time::Instant::now();
         if !kept_specs.is_empty() {
             let property_names = build_property_names(&facts.functions, &property_defs);
             run_pass2_parallel_merging(
                 &mut db,
-                workers,
                 &kept_specs,
-                &catalog_to_kept,
                 &mut facts,
                 &mut def_map,
                 &mut qual_map,
+                &first_party_heads,
+                &first_party_modules,
                 &property_defs,
                 &property_names,
                 project_has_boto,
@@ -171,10 +180,10 @@ pub(crate) fn extract_files(
                 &mut task_targets,
             );
         } else {
-            drop(workers);
             db = db.fresh_empty();
             crate::memory::release_freed_memory();
         }
+        timing.span("extract.pass2", t_p2);
     } else {
         // Batched / locality mode: sequential Pass 1 + batched Pass 2.
         const PASS1_RESET_INTERVAL: usize = 512;
@@ -189,6 +198,7 @@ pub(crate) fn extract_files(
                 system_path: entry.system_path.clone(),
                 rel: entry.rel.clone(),
                 module: entry.module.clone(),
+                byte_len: 0,
             };
             match extract_pass1_one_file(&db, &spec) {
                 Pass1FileOutcome::Skipped(msg) => {
@@ -224,6 +234,8 @@ pub(crate) fn extract_files(
             &mut facts,
             &mut def_map,
             &mut qual_map,
+            &first_party_heads,
+            &first_party_modules,
             &property_defs,
             &property_names,
             project_has_boto,
@@ -242,6 +254,18 @@ pub(crate) fn extract_files(
         }
     }
 
+    // Overlap twin symbol discovery with `follow_third_party` (pure filesystem
+    // inspection; independent of `db` and `facts`).
+    let twin_root = project_root.as_std_path().to_path_buf();
+    let twin_python = python.map(Path::to_path_buf);
+    let twins_handle = std::thread::spawn(move || {
+        crate::twin_resolve::collect_resolved_twin_symbols_with_python(
+            &twin_root,
+            twin_python.as_deref(),
+        )
+    });
+
+    let t_follow = std::time::Instant::now();
     follow_third_party(
         &mut db,
         &mut facts,
@@ -253,17 +277,94 @@ pub(crate) fn extract_files(
         cache_dir,
         follow_budget,
     );
+    timing.span("extract.follow", t_follow);
+    let t_tail = std::time::Instant::now();
     let drop_db = std::thread::spawn(move || {
         drop(db);
     });
 
-    facts.resolved_symbols = crate::twin_resolve::collect_resolved_twin_symbols_with_python(
-        project_root.as_std_path(),
-        python,
-    );
+    facts.resolved_symbols = twins_handle.join().expect("twin symbol discovery worker");
+    timing.span("extract.twins", t_tail);
+    let t_stab = std::time::Instant::now();
     stabilize_facts(&mut facts);
-    let _ = drop_db.join();
+    timing.span("extract.stabilize", t_stab);
+    timing.finish("extract_detail");
+    Ok((facts, Some(drop_db)))
+}
+
+pub(crate) fn extract_files(
+    project_root: &SystemPath,
+    files: Vec<PathBuf>,
+    python: Option<&Path>,
+    cache_dir: Option<&Path>,
+    follow_budget: usize,
+) -> anyhow::Result<ProjectFacts> {
+    let (facts, drop_db) =
+        extract_files_with_drop(project_root, files, python, cache_dir, follow_budget)?;
+    if let Some(h) = drop_db {
+        let _ = h.join();
+    }
     Ok(facts)
+}
+
+fn build_first_party_heads(
+    project: &Path,
+    extra_src_roots: &[SystemPathBuf],
+) -> rustc_hash::FxHashSet<String> {
+    let mut heads = rustc_hash::FxHashSet::default();
+    let mut collect_dir = |dir: &Path| {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for ent in entries.flatten() {
+                let fname = ent.file_name();
+                let Some(name) = fname.to_str() else {
+                    continue;
+                };
+                if let Some(stem) = name.strip_suffix(".py") {
+                    if !stem.is_empty()
+                        && ent
+                            .file_type()
+                            .is_ok_and(|ft| ft.is_file() || ft.is_symlink())
+                    {
+                        heads.insert(stem.to_string());
+                    }
+                } else if ent.path().is_dir() {
+                    heads.insert(name.to_string());
+                }
+            }
+        }
+    };
+    collect_dir(project);
+    let src_dir = project.join("src");
+    if src_dir.is_dir() {
+        collect_dir(&src_dir);
+    }
+    for root in extra_src_roots {
+        collect_dir(Path::new(root.as_str()));
+    }
+    if project.join("__init__.py").is_file()
+        && let Some(name) = project.file_name().and_then(|s| s.to_str())
+    {
+        heads.insert(name.to_string());
+    }
+    heads
+}
+
+fn build_first_party_modules(catalog: &[FileRef]) -> rustc_hash::FxHashSet<String> {
+    let mut mods = rustc_hash::FxHashSet::default();
+    for entry in catalog {
+        if entry.module.is_empty() {
+            continue;
+        }
+        mods.insert(entry.module.clone());
+        let mut cur = entry.module.as_str();
+        while let Some((parent, _)) = cur.rsplit_once('.') {
+            if !mods.insert(parent.to_string()) {
+                break;
+            }
+            cur = parent;
+        }
+    }
+    mods
 }
 
 fn build_property_names(
@@ -303,6 +404,8 @@ fn run_pass2_batched(
     facts: &mut ProjectFacts,
     def_map: &mut HashMap<DefKey, FunctionId>,
     qual_map: &mut HashMap<(String, String), FunctionId>,
+    first_party_heads: &rustc_hash::FxHashSet<String>,
+    first_party_modules: &rustc_hash::FxHashSet<String>,
     property_defs: &HashSet<FunctionId>,
     property_names: &rustc_hash::FxHashSet<String>,
     project_has_boto: bool,
@@ -327,6 +430,8 @@ fn run_pass2_batched(
             functions: &facts.functions,
             def_map,
             qual_map,
+            first_party_heads,
+            first_party_modules,
             property_defs,
             property_names,
             project_has_boto,
@@ -344,6 +449,7 @@ fn run_pass2_batched(
                     system_path: entry.system_path.clone(),
                     rel: entry.rel.clone(),
                     module: entry.module.clone(),
+                    byte_len: 0,
                 };
                 let result =
                     match catch_unwind(AssertUnwindSafe(|| extract_one_file(db, &spec, &shared))) {
@@ -431,11 +537,7 @@ fn stabilize_facts(facts: &mut ProjectFacts) {
                 qa.as_str().cmp(qb.as_str())
             }
             (CalleeRef::ParamInvoke { index: ia }, CalleeRef::ParamInvoke { index: ib }) => {
-                if ia == ib {
-                    std::cmp::Ordering::Equal
-                } else {
-                    ia.to_string().cmp(&ib.to_string())
-                }
+                cmp_u32_decimal_lex(*ia, *ib)
             }
             (CalleeRef::Offload(ka), CalleeRef::Offload(kb)) => ka.as_str().cmp(kb.as_str()),
             (CalleeRef::Project(ida), CalleeRef::Project(idb)) => {
@@ -467,4 +569,31 @@ fn stabilize_facts(facts: &mut ProjectFacts) {
             .then_with(|| cmp_callee(&a.callee, &b.callee))
             .then_with(|| a.caller.0.cmp(&b.caller.0))
     });
+}
+
+#[inline]
+fn cmp_u32_decimal_lex(a: u32, b: u32) -> std::cmp::Ordering {
+    if a == b {
+        return std::cmp::Ordering::Equal;
+    }
+    let mut ba = [0u8; 10];
+    let mut bb = [0u8; 10];
+    let sa = fmt_u32(a, &mut ba);
+    let sb = fmt_u32(b, &mut bb);
+    sa.cmp(sb)
+}
+
+#[inline]
+fn fmt_u32(mut n: u32, buf: &mut [u8; 10]) -> &[u8] {
+    if n == 0 {
+        buf[9] = b'0';
+        return &buf[9..];
+    }
+    let mut i = 10;
+    while n > 0 {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+    }
+    &buf[i..]
 }

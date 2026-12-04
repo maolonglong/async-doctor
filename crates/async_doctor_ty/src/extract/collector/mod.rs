@@ -214,8 +214,34 @@ pub(crate) struct CallCollector<'a, 'db> {
     pub(super) file_project_rel_cache: RefCell<FxHashMap<File, Option<String>>>,
     /// Per-file memo: `File -> Option<dotted module name>`.
     pub(super) file_module_cache: RefCell<FxHashMap<File, Option<String>>>,
+    /// Per-file memo: class `Definition` -> whether `@dataclass`/`@attrs` enables `__post_init__`.
+    pub(super) post_init_cache:
+        RefCell<FxHashMap<ty_python_core::definition::Definition<'db>, bool>>,
+    /// Per-file memo: class `Definition` -> resolved constructor `FunctionId`s.
+    pub(super) ctor_cache:
+        RefCell<FxHashMap<ty_python_core::definition::Definition<'db>, Vec<FunctionId>>>,
+    /// Per-file memo: AST `&Expr` pointer -> `inferred_type(model)` result.
+    pub(super) inferred_type_cache:
+        RefCell<FxHashMap<usize, Option<ty_python_semantic::types::Type<'db>>>>,
+    /// Per-file memo: AST `&Expr` pointer -> `definitions_for_name`/`definitions_for_attribute`
+    /// (`ResolveAliases`) mapped to each target's `Option<Definition>`.
+    pub(super) resolved_defs_cache:
+        RefCell<FxHashMap<usize, Vec<Option<ty_python_core::definition::Definition<'db>>>>>,
+    /// Parameters of `current_fn` that are never written or shadowed in the function body.
+    pub(super) unmodified_params: FxHashSet<String>,
     /// Memoized `external_qualname` results for AST nodes in the current receiver-binding state.
     pub(super) ext_qual_cache: FxHashMap<(usize, bool), Option<String>>,
+    /// True if the current file's source mentions `boto` (fast pre-filter for boto synthesis).
+    pub(super) file_mentions_boto: bool,
+    /// Precomputed top-level first-party package/module names (avoids per-import `stat`).
+    pub(super) first_party_heads: Option<&'a FxHashSet<String>>,
+    /// Precomputed first-party dotted module names (avoids per-import Salsa resolution).
+    pub(super) first_party_modules: Option<&'a FxHashSet<String>>,
+    /// AST pointer of the most recent `ExprCall` proven non-coroutine during `handle_call`
+    /// (lets `Stmt::Expr` skip redundant `maybe_record_unawaited_coroutine` queries).
+    pub(super) last_non_coro_call_ptr: Option<usize>,
+    /// True if the call at `last_non_coro_call_ptr` was also proven not to be a dangling task.
+    pub(super) last_non_task_call_ptr: Option<usize>,
 }
 
 /// One enclosing `def` scope for nested-def offload-wrapper detection.
@@ -372,8 +398,146 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             unshared_local_locks: FxHashMap::default(),
             file_project_rel_cache: RefCell::new(FxHashMap::default()),
             file_module_cache: RefCell::new(FxHashMap::default()),
+            post_init_cache: RefCell::new(FxHashMap::default()),
+            ctor_cache: RefCell::new(FxHashMap::default()),
+            inferred_type_cache: RefCell::new(FxHashMap::default()),
+            resolved_defs_cache: RefCell::new(FxHashMap::default()),
+            unmodified_params: FxHashSet::default(),
             ext_qual_cache: FxHashMap::default(),
+            file_mentions_boto: memchr::memmem::find(ctx.source.as_str().as_bytes(), b"boto")
+                .is_some(),
+            first_party_heads: None,
+            first_party_modules: None,
+            last_non_coro_call_ptr: None,
+            last_non_task_call_ptr: None,
         }
+    }
+
+    #[inline]
+    pub(super) fn is_first_party_head(&self, head: &str) -> bool {
+        if let Some(heads) = self.first_party_heads {
+            heads.contains(head)
+        } else {
+            self.head_exists_as_first_party_fs(head)
+        }
+    }
+
+    /// Reset per-function visit state between followed functions in the same
+    /// third-party file while keeping per-file type/def/path caches warm.
+    pub(crate) fn reset_for_followed_fn(
+        &mut self,
+        id: FunctionId,
+        param_names: Vec<String>,
+        body: &[ast::Stmt],
+    ) {
+        self.current_fn = Some(id);
+        self.unmodified_params = visit::compute_unmodified_params(&param_names, body);
+        self.current_param_names = param_names;
+        self.class_stack.clear();
+        self.class_def_stack.clear();
+        self.fn_stack.clear();
+        self.dead_depth = 0;
+        self.loop_depth = 0;
+        self.branch_depth = 0;
+        self.cache_miss_depth = 0;
+        self.no_running_loop_depth = 0;
+        self.off_loop_thread_depth = 0;
+        self.try_saw_get_loop = false;
+        self.in_callee_position = false;
+        self.in_lambda = false;
+        self.skip_lambda_body = false;
+        self.consuming_generator = false;
+        self.in_eager_offload_arg = false;
+        self.pending_with_enter = false;
+        self.pending_is_awaited = false;
+        self.pending_is_bound_call = false;
+        self.pending_literals.clear();
+        self.pending_keyword_literals.clear();
+        self.active_param_guards.clear();
+        self.pending_callables.clear();
+        self.pending_externals.clear();
+        self.pending_constructed_receivers.clear();
+        self.pending_constructed_receiver = None;
+        self.pending_keyword_callables.clear();
+        self.narrowed_locals.clear();
+        self.local_lambdas.clear();
+        self.local_genexprs.clear();
+        self.expanding_genexprs.clear();
+        self.genexpr_expand_depth = 0;
+        self.expanded_genexpr_memo.clear();
+        self.genexpr_expand_visits = 0;
+        self.idle_loop_locals.clear();
+        self.unbounded_queues.clear();
+        self.boto_receivers.clear();
+        self.boto_session_receivers.clear();
+        self.aio_boto_receivers.clear();
+        self.running_loop_locals.clear();
+        self.event_loop_locals.clear();
+        self.buffer_locals.clear();
+        self.in_memory_archive_receivers.clear();
+        self.future_done_receivers.clear();
+        self.fn_scopes.clear();
+        self.local_ephemeral_clients.clear();
+        self.nonlocal_or_global_names.clear();
+        self.local_stateful_sessions.clear();
+        self.in_memory_sqlite_vars.clear();
+        self.nonblocking_socket_vars.clear();
+        self.pipe_fd_vars.clear();
+        self.nonblocking_fd_vars.clear();
+        self.local_partials.clear();
+        self.context_locals.clear();
+        self.unshared_local_locks.clear();
+        self.occurrence_counter.clear();
+        self.ext_qual_cache.clear();
+        self.last_non_coro_call_ptr = None;
+        self.last_non_task_call_ptr = None;
+    }
+
+    #[inline]
+    pub(super) fn inferred_type_cached(
+        &self,
+        expr: &Expr,
+    ) -> Option<ty_python_semantic::types::Type<'db>> {
+        let key = expr as *const Expr as usize;
+        if let Some(&cached) = self.inferred_type_cache.borrow().get(&key) {
+            return cached;
+        }
+        let ty = ty_python_semantic::HasType::inferred_type(expr, self.model);
+        self.inferred_type_cache.borrow_mut().insert(key, ty);
+        ty
+    }
+
+    /// Cached `definitions_for_name` (`ResolveAliases`) / `definitions_for_attribute`
+    /// for AST-borrowed `&Expr` nodes. Never pass stack-allocated synthetic nodes.
+    pub(super) fn resolved_defs_cached(
+        &self,
+        expr: &Expr,
+    ) -> Vec<Option<ty_python_core::definition::Definition<'db>>> {
+        if !matches!(expr, Expr::Name(_) | Expr::Attribute(_)) {
+            return Vec::new();
+        }
+        let key = expr as *const Expr as usize;
+        if let Some(cached) = self.resolved_defs_cache.borrow().get(&key) {
+            return cached.clone();
+        }
+        let resolved = match expr {
+            Expr::Name(name) => ty_python_semantic::definitions_for_name(
+                self.model,
+                name.id.as_str(),
+                name.into(),
+                ty_python_semantic::ImportAliasResolution::ResolveAliases,
+            ),
+            Expr::Attribute(attr) => {
+                ty_python_semantic::definitions_for_attribute(self.model, attr)
+            }
+            _ => Vec::new(),
+        };
+        let defs: Vec<Option<ty_python_core::definition::Definition<'db>>> =
+            resolved.into_iter().map(|r| r.definition()).collect();
+        self.resolved_defs_cache
+            .borrow_mut()
+            .insert(key, defs.clone());
+        defs
     }
 
     #[inline]

@@ -133,6 +133,9 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     }
 
     fn di_marker_kind(&mut self, call: &ast::ExprCall) -> Option<DiMarkerKind> {
+        if !self.call_func_may_belong_to_roots(&call.func, &["fastapi", "litestar"]) {
+            return None;
+        }
         if let Some(q) = self.external_qualname(&call.func) {
             return match q.as_str() {
                 "fastapi.Depends"

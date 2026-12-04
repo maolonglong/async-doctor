@@ -10,3 +10,4 @@ authors.workspace = true
 
 [dependencies]
 async_doctor_core = { workspace = true }
+rustc-hash = { workspace = true }

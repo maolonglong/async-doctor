@@ -32,6 +32,12 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             .current_param_names
             .iter()
             .position(|p| p == name.id.as_str())?;
+        // Fast path: if this parameter is never written or shadowed in the
+        // enclosing function body (including comprehensions), any reference to
+        // it reaches the parameter definition without needing Salsa use-def queries.
+        if self.unmodified_params.contains(name.id.as_str()) {
+            return Some(LiteralArg::Param(index as u32));
+        }
         let def = self.local_definition_at_use(name)?;
         matches!(
             def.kind(self.model.db()),
@@ -93,6 +99,12 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     }
 
     pub(crate) fn is_copy_context_or_context_ctor(&mut self, call: &ast::ExprCall) -> bool {
+        if !call.arguments.args.is_empty() || !call.arguments.keywords.is_empty() {
+            return false;
+        }
+        if !self.call_func_may_belong_to_roots(&call.func, &["contextvars", "_contextvars"]) {
+            return false;
+        }
         let candidate = if let Some(q) = self.external_qualname(&call.func) {
             matches!(
                 q.as_str(),
@@ -149,6 +161,12 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     }
 
     pub(crate) fn is_partial_call_ctx(&mut self, call: &ast::ExprCall) -> bool {
+        if call.arguments.args.is_empty() {
+            return false;
+        }
+        if !self.call_func_may_belong_to_roots(&call.func, &["functools", "_functools"]) {
+            return false;
+        }
         let candidate = if let Some(q) = self.external_qualname(&call.func) {
             matches!(q.as_str(), "functools.partial" | "_functools.partial")
         } else {
@@ -242,6 +260,16 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         if !matches!(target, Expr::Name(_) | Expr::Attribute(_)) {
             return None;
         }
+        // Fast path: `self` inside a method where `self` is never rebound is an
+        // instance receiver, never a project function or class constructor.
+        if let Expr::Name(name) = target
+            && name.id.as_str() == "self"
+            && self.current_param_names.first().map(String::as_str) == Some("self")
+            && !self.class_stack.is_empty()
+            && self.unmodified_params.contains("self")
+        {
+            return None;
+        }
         // Single-pass resolution for argument expressions: most arguments are
         // data variables (`int`/`str`/instances), not functions or classes.
         // Avoid calling `definitions_for_*` and `inferred_type` twice (once in
@@ -259,26 +287,12 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 .next();
         }
 
-        let resolved = match target {
-            Expr::Name(name) => ty_python_semantic::definitions_for_name(
-                self.model,
-                name.id.as_str(),
-                name.into(),
-                ty_python_semantic::ImportAliasResolution::ResolveAliases,
-            ),
-            Expr::Attribute(attr) => {
-                ty_python_semantic::definitions_for_attribute(self.model, attr)
-            }
-            _ => Vec::new(),
-        };
+        let resolved = self.resolved_defs_cached(target);
 
         let mut fids: Vec<FunctionId> = Vec::new();
         let mut class_def = None;
         let db = self.model.db();
-        for r in &resolved {
-            let Some(def) = r.definition() else {
-                continue;
-            };
+        for def in resolved.iter().copied().flatten() {
             match def.kind(db) {
                 ty_python_core::definition::DefinitionKind::Function(_) => {
                     if let Some(fid) = self.def_from_definition(def)
@@ -347,7 +361,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             return Some(fid);
         }
 
-        let ty = ty_python_semantic::HasType::inferred_type(target, self.model)?;
+        let ty = self.inferred_type_cached(target)?;
         match ty {
             ty_python_semantic::types::Type::ClassLiteral(_)
             | ty_python_semantic::types::Type::SubclassOf(_)
@@ -398,7 +412,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         let Some(caller) = self.current_fn else {
             return;
         };
-        if self.dead_depth > 0 {
+        if self.dead_depth > 0 || self.property_defs.is_empty() {
             return;
         }
         if self

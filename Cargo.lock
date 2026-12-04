@@ -127,6 +127,7 @@ name = "async_doctor_core"
 version = "0.1.7"
 dependencies = [
  "hex",
+ "rustc-hash",
  "serde",
  "sha2",
 ]
@@ -136,6 +137,7 @@ name = "async_doctor_rules"
 version = "0.1.7"
 dependencies = [
  "async_doctor_core",
+ "rustc-hash",
 ]
 
 [[package]]

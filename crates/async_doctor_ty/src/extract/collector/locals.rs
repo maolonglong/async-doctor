@@ -190,7 +190,10 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             | Expr::SetComp(_)
             | Expr::DictComp(_)
             | Expr::Compare(_)
-            | Expr::UnaryOp(_) => {
+            | Expr::UnaryOp(_)
+            | Expr::BinOp(_)
+            | Expr::Subscript(_)
+            | Expr::Slice(_) => {
                 if !self.local_lambdas.is_empty() {
                     self.local_lambdas.remove(name);
                 }
@@ -222,7 +225,11 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 self.note_socket_binding(name, other);
                 self.note_fd_binding(name, other);
                 self.note_context_binding(name, other);
-                self.note_partial_binding(name, other);
+                // `local_partials` is cleared on entering every `FunctionDef` and
+                // never inherited from module scope.
+                if self.current_fn.is_some() {
+                    self.note_partial_binding(name, other);
+                }
             }
         }
     }
@@ -315,6 +322,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         // tags on the offload site must not make lambda sinks look conditional.
         let prev = self.current_fn;
         let prev_params = std::mem::take(&mut self.current_param_names);
+        let prev_unmodified = std::mem::take(&mut self.unmodified_params);
         let prev_in = self.in_lambda;
         let prev_done = std::mem::take(&mut self.future_done_receivers);
         let depths = self.take_enclosing_depths();
@@ -326,6 +334,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         self.in_lambda = prev_in;
         self.current_fn = prev;
         self.current_param_names = prev_params;
+        self.unmodified_params = prev_unmodified;
         self.future_done_receivers = prev_done;
         self.active_param_guards = prev_guards;
         self.restore_enclosing_depths(depths);

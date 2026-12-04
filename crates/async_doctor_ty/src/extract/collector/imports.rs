@@ -15,10 +15,19 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         }
         for alias in &stmt.names {
             let module = alias.name.as_str();
+            let head = head_module(module);
+            if self.is_first_party_head(head) {
+                if self.first_party_modules.is_some_and(|m| m.contains(module)) {
+                    continue;
+                }
+            } else if fast_is_known_stdlib_module(module) {
+                self.note_resolved_third_party_if_applicable(head);
+                continue;
+            }
             if self.model.resolve_module(Some(module), 0).is_none() {
                 self.classify_failed_import(alias.range(), module, /*relative=*/ false);
             } else {
-                self.note_resolved_third_party_if_applicable(head_module(module));
+                self.note_resolved_third_party_if_applicable(head);
             }
         }
     }
@@ -29,6 +38,28 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         }
         let module = stmt.module.as_ref().map(|m| m.as_str());
         let level = stmt.level;
+        if level == 0 {
+            if let Some(m) = module {
+                let head = head_module(m);
+                if self.is_first_party_head(head) {
+                    if self
+                        .first_party_modules
+                        .is_some_and(|mods| mods.contains(m))
+                    {
+                        return;
+                    }
+                } else if fast_is_known_stdlib_module(m) {
+                    self.note_resolved_third_party_if_applicable(head);
+                    return;
+                }
+            }
+        } else {
+            if self.relative_import_in_first_party_modules(level, module)
+                || self.relative_import_exists_on_disk(level, module)
+            {
+                return;
+            }
+        }
         if self.model.resolve_module(module, level).is_some() {
             if level == 0
                 && let Some(m) = module
@@ -37,14 +68,38 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             }
             return;
         }
-        // When scanning a package dir itself, ty often fails relative imports
-        // even though the target file exists. Check the filesystem against the
-        // importing file's package path before emitting unresolved-import.
-        if level > 0 && self.relative_import_exists_on_disk(level, module) {
-            return;
-        }
         let key = import_from_module_key(module, level);
         self.classify_failed_import(stmt.range(), &key, level > 0);
+    }
+
+    fn relative_import_in_first_party_modules(&self, level: u32, module: Option<&str>) -> bool {
+        let Some(mods) = self.first_party_modules else {
+            return false;
+        };
+        let is_pkg_init = self.ctx.rel.ends_with("/__init__.py") || self.ctx.rel == "__init__.py";
+        let mut parts: Vec<&str> = if self.ctx.module.is_empty() {
+            Vec::new()
+        } else {
+            self.ctx.module.split('.').collect()
+        };
+        let drop_count = if is_pkg_init {
+            (level as usize).saturating_sub(1)
+        } else {
+            level as usize
+        };
+        if drop_count > parts.len() {
+            return false;
+        }
+        parts.truncate(parts.len() - drop_count);
+        if let Some(m) = module
+            && !m.is_empty()
+        {
+            parts.extend(m.split('.'));
+        }
+        if parts.is_empty() {
+            return false;
+        }
+        mods.contains(&parts.join("."))
     }
 
     /// `from .…` / `from ..…` target present on disk relative to this file.
@@ -70,14 +125,14 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     ) {
         let head = head_module(module);
         // Relative imports are always a first-party concern.
-        if relative || self.head_exists_as_first_party(head) {
+        if relative || self.is_first_party_head(head) {
             self.push_unresolved_import(range, module);
         } else if !head.is_empty() {
             self.note_missing_third_party(head);
         }
     }
 
-    fn head_exists_as_first_party(&self, head: &str) -> bool {
+    pub(super) fn head_exists_as_first_party_fs(&self, head: &str) -> bool {
         let project = Path::new(self.ctx.db.project_root().as_str());
         if first_party_head_at(project, head) {
             return true;
@@ -111,7 +166,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     }
 
     fn note_resolved_third_party_if_applicable(&mut self, head: &str) {
-        if head.is_empty() || self.head_exists_as_first_party(head) {
+        if head.is_empty() || self.is_first_party_head(head) {
             return;
         }
         if self
@@ -218,4 +273,110 @@ pub(crate) fn note_if_import(collector: &mut CallCollector<'_, '_>, stmt: &Stmt)
         Stmt::ImportFrom(i) => collector.note_import_from_stmt(i),
         _ => {}
     }
+}
+
+fn fast_is_known_stdlib_module(module: &str) -> bool {
+    if !module.contains('.') {
+        return matches!(
+            module,
+            "__future__"
+                | "abc"
+                | "argparse"
+                | "asyncio"
+                | "base64"
+                | "bisect"
+                | "builtins"
+                | "calendar"
+                | "codecs"
+                | "collections"
+                | "concurrent"
+                | "contextlib"
+                | "contextvars"
+                | "copy"
+                | "csv"
+                | "dataclasses"
+                | "datetime"
+                | "decimal"
+                | "difflib"
+                | "enum"
+                | "errno"
+                | "fnmatch"
+                | "fractions"
+                | "functools"
+                | "gc"
+                | "glob"
+                | "hashlib"
+                | "heapq"
+                | "html"
+                | "http"
+                | "importlib"
+                | "inspect"
+                | "io"
+                | "ipaddress"
+                | "itertools"
+                | "json"
+                | "logging"
+                | "math"
+                | "multiprocessing"
+                | "operator"
+                | "os"
+                | "pathlib"
+                | "platform"
+                | "pprint"
+                | "queue"
+                | "random"
+                | "re"
+                | "secrets"
+                | "select"
+                | "shlex"
+                | "shutil"
+                | "signal"
+                | "socket"
+                | "sqlite3"
+                | "ssl"
+                | "statistics"
+                | "string"
+                | "struct"
+                | "subprocess"
+                | "sys"
+                | "tarfile"
+                | "tempfile"
+                | "textwrap"
+                | "threading"
+                | "time"
+                | "traceback"
+                | "types"
+                | "typing"
+                | "unicodedata"
+                | "unittest"
+                | "urllib"
+                | "uuid"
+                | "warnings"
+                | "weakref"
+                | "zipfile"
+        );
+    }
+    matches!(
+        module,
+        "collections.abc"
+            | "concurrent.futures"
+            | "email.message"
+            | "email.mime"
+            | "email.utils"
+            | "http.client"
+            | "http.cookies"
+            | "http.server"
+            | "importlib.abc"
+            | "importlib.machinery"
+            | "importlib.metadata"
+            | "importlib.resources"
+            | "importlib.util"
+            | "logging.config"
+            | "logging.handlers"
+            | "os.path"
+            | "unittest.mock"
+            | "urllib.error"
+            | "urllib.parse"
+            | "urllib.request"
+    )
 }

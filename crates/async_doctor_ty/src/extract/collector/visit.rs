@@ -23,6 +23,7 @@ impl<'a, 'db> Visitor<'a> for CallCollector<'a, 'db> {
                 let fid = self.qual_get(&(self.ctx.module.clone(), qualname));
                 let prev = self.current_fn;
                 let prev_params = std::mem::take(&mut self.current_param_names);
+                let prev_unmodified_params = std::mem::take(&mut self.unmodified_params);
                 let prev_lambdas = std::mem::take(&mut self.local_lambdas);
                 let prev_genexprs = std::mem::take(&mut self.local_genexprs);
                 let prev_exhausted = std::mem::take(&mut self.exhausted_generators);
@@ -59,6 +60,8 @@ impl<'a, 'db> Visitor<'a> for CallCollector<'a, 'db> {
                 self.current_param_names = fid
                     .map(|id| self.function(id).param_names.clone())
                     .unwrap_or_default();
+                self.unmodified_params =
+                    compute_unmodified_params(&self.current_param_names, &func.body);
                 // Parameters shadow module-level unbounded queue / boto bindings.
                 for p in &self.current_param_names {
                     if !self.unbounded_queues.is_empty() {
@@ -126,6 +129,7 @@ impl<'a, 'db> Visitor<'a> for CallCollector<'a, 'db> {
                 self.fn_stack.pop();
                 self.current_fn = prev;
                 self.current_param_names = prev_params;
+                self.unmodified_params = prev_unmodified_params;
                 self.local_lambdas = prev_lambdas;
                 self.local_genexprs = prev_genexprs;
                 self.exhausted_generators = prev_exhausted;
@@ -172,7 +176,12 @@ impl<'a, 'db> Visitor<'a> for CallCollector<'a, 'db> {
                 self.class_stack.pop();
             }
             Stmt::Assign(assign) => {
-                self.note_local_assign(assign);
+                // Class-body attributes are not lexical locals visible to methods in Python.
+                if self.dead_depth == 0
+                    && (self.current_fn.is_some() || self.class_stack.is_empty())
+                {
+                    self.note_local_assign(assign);
+                }
                 walk_stmt(self, stmt);
             }
             Stmt::AnnAssign(ann) => {
@@ -189,7 +198,10 @@ impl<'a, 'db> Visitor<'a> for CallCollector<'a, 'db> {
                     }
                     return;
                 }
-                if let (Expr::Name(n), Some(value)) = (ann.target.as_ref(), ann.value.as_ref()) {
+                if self.dead_depth == 0
+                    && (self.current_fn.is_some() || self.class_stack.is_empty())
+                    && let (Expr::Name(n), Some(value)) = (ann.target.as_ref(), ann.value.as_ref())
+                {
                     self.note_local_binding(n.id.as_str(), value);
                 }
                 walk_stmt(self, stmt);
@@ -227,9 +239,19 @@ impl<'a, 'db> Visitor<'a> for CallCollector<'a, 'db> {
                 walk_stmt(self, stmt);
             }
             Stmt::Expr(expr_stmt) => {
+                self.last_non_coro_call_ptr = None;
+                self.last_non_task_call_ptr = None;
                 walk_stmt(self, stmt);
-                self.maybe_record_dangling_task(expr_stmt);
-                self.maybe_record_unawaited_coroutine(expr_stmt);
+                let call_ptr = match expr_stmt.value.as_ref() {
+                    Expr::Call(call) => Some(std::ptr::from_ref(call) as usize),
+                    _ => None,
+                };
+                if call_ptr.is_none() || self.last_non_task_call_ptr != call_ptr {
+                    self.maybe_record_dangling_task(expr_stmt);
+                }
+                if call_ptr.is_none() || self.last_non_coro_call_ptr != call_ptr {
+                    self.maybe_record_unawaited_coroutine(expr_stmt);
+                }
             }
             other => walk_stmt(self, other),
         }
@@ -338,6 +360,155 @@ impl<'a, 'db> Visitor<'a> for CallCollector<'a, 'db> {
             _ => walk_expr(self, expr),
         }
     }
+}
+
+/// Parameters in `params` that are never rebound, deleted, or shadowed inside
+/// `body` (including comprehension targets, nested defs, imports, walrus ops).
+pub(super) fn compute_unmodified_params(
+    params: &[String],
+    body: &[Stmt],
+) -> rustc_hash::FxHashSet<String> {
+    if params.is_empty() {
+        return rustc_hash::FxHashSet::default();
+    }
+    struct ParamWriteScan<'p> {
+        remaining: rustc_hash::FxHashSet<&'p str>,
+    }
+    impl<'p> ParamWriteScan<'p> {
+        fn mark_written(&mut self, name: &str) {
+            self.remaining.remove(name);
+        }
+        fn scan_target(&mut self, expr: &Expr) {
+            match expr {
+                Expr::Name(n) => self.mark_written(n.id.as_str()),
+                Expr::Tuple(t) => {
+                    for e in &t.elts {
+                        self.scan_target(e);
+                    }
+                }
+                Expr::List(l) => {
+                    for e in &l.elts {
+                        self.scan_target(e);
+                    }
+                }
+                Expr::Starred(s) => self.scan_target(&s.value),
+                _ => {}
+            }
+        }
+    }
+    impl<'a> Visitor<'a> for ParamWriteScan<'_> {
+        fn visit_stmt(&mut self, stmt: &'a Stmt) {
+            if self.remaining.is_empty() {
+                return;
+            }
+            match stmt {
+                Stmt::FunctionDef(f) => {
+                    self.mark_written(f.name.as_str());
+                    for d in &f.decorator_list {
+                        self.visit_expr(&d.expression);
+                    }
+                    self.visit_parameters(&f.parameters);
+                    // Nested def body has its own scope, except `nonlocal` writes
+                    // or same-name shadowing would not affect outer scope; conservatively
+                    // scan nested body too so any `nonlocal` / `:=` is caught.
+                    self.visit_body(&f.body);
+                }
+                Stmt::ClassDef(c) => {
+                    self.mark_written(c.name.as_str());
+                    walk_stmt(self, stmt);
+                }
+                Stmt::Import(i) => {
+                    for alias in &i.names {
+                        let name = alias.asname.as_ref().map_or_else(
+                            || alias.name.as_str().split('.').next().unwrap_or_default(),
+                            |n| n.as_str(),
+                        );
+                        self.mark_written(name);
+                    }
+                }
+                Stmt::ImportFrom(i) => {
+                    for alias in &i.names {
+                        let name = alias.asname.as_ref().unwrap_or(&alias.name);
+                        self.mark_written(name.as_str());
+                    }
+                }
+                Stmt::Delete(d) => {
+                    for t in &d.targets {
+                        self.scan_target(t);
+                    }
+                    walk_stmt(self, stmt);
+                }
+                Stmt::Global(g) => {
+                    for n in &g.names {
+                        self.mark_written(n.as_str());
+                    }
+                }
+                Stmt::Nonlocal(nl) => {
+                    for n in &nl.names {
+                        self.mark_written(n.as_str());
+                    }
+                }
+                _ => walk_stmt(self, stmt),
+            }
+        }
+        fn visit_except_handler(&mut self, handler: &'a ast::ExceptHandler) {
+            let ast::ExceptHandler::ExceptHandler(h) = handler;
+            if let Some(name) = &h.name {
+                self.mark_written(name.as_str());
+            }
+            ruff_python_ast::visitor::walk_except_handler(self, handler);
+        }
+        fn visit_pattern(&mut self, pattern: &'a ast::Pattern) {
+            match pattern {
+                ast::Pattern::MatchAs(p) => {
+                    if let Some(n) = &p.name {
+                        self.mark_written(n.as_str());
+                    }
+                }
+                ast::Pattern::MatchStar(p) => {
+                    if let Some(n) = &p.name {
+                        self.mark_written(n.as_str());
+                    }
+                }
+                ast::Pattern::MatchMapping(p) => {
+                    if let Some(n) = &p.rest {
+                        self.mark_written(n.as_str());
+                    }
+                }
+                _ => {}
+            }
+            ruff_python_ast::visitor::walk_pattern(self, pattern);
+        }
+        fn visit_expr(&mut self, expr: &'a Expr) {
+            if self.remaining.is_empty() {
+                return;
+            }
+            if let Expr::Name(n) = expr
+                && !matches!(n.ctx, ast::ExprContext::Load)
+            {
+                self.mark_written(n.id.as_str());
+            }
+            if let Expr::Lambda(lam) = expr
+                && let Some(p) = &lam.parameters
+            {
+                for param in p.iter_non_variadic_params() {
+                    self.mark_written(param.parameter.name.as_str());
+                }
+                if let Some(va) = &p.vararg {
+                    self.mark_written(va.name.as_str());
+                }
+                if let Some(kw) = &p.kwarg {
+                    self.mark_written(kw.name.as_str());
+                }
+            }
+            walk_expr(self, expr);
+        }
+    }
+    let mut scan = ParamWriteScan {
+        remaining: params.iter().map(String::as_str).collect(),
+    };
+    scan.visit_body(body);
+    scan.remaining.into_iter().map(str::to_string).collect()
 }
 
 /// Names `return`ed by a def body — recursive into if/for/while/with/try/match

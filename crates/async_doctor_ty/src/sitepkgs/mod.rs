@@ -10,13 +10,11 @@ pub(crate) use batch::{DeferredCallablePatch, materialize_cached_functions_with_
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use ruff_db::system::SystemPathBuf;
 
-use crate::cache::{
-    fingerprint_from_record_bytes, package_content_fingerprint, path_str_is_third_party_python,
-};
+use crate::cache::{package_content_fingerprint, path_str_is_third_party_python};
 
 /// A third-party `.py` definition we may extract on demand.
 #[derive(Debug, Clone)]
@@ -32,15 +30,40 @@ pub struct FollowTarget {
 
 type PackageMetaTriple = (String, String, String);
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
+struct DistEntry {
+    name: String,
+    version: String,
+    dist_info: PathBuf,
+    fingerprint: OnceLock<String>,
+}
+
+impl DistEntry {
+    fn triple(&self) -> PackageMetaTriple {
+        let fp = self
+            .fingerprint
+            .get_or_init(|| package_content_fingerprint(&self.dist_info));
+        (self.name.clone(), self.version.clone(), fp.clone())
+    }
+}
+
+#[derive(Debug)]
 struct SiteRootIndex {
-    dists: Vec<PackageMetaTriple>,
+    dists: Vec<DistEntry>,
     /// Exact relative file path (e.g. `six.py`, `google/cloud/storage/client.py`) -> dist index.
     by_file: HashMap<String, usize>,
     /// Relative directory prefix -> `Some(dist_idx)` when unique, `None` when shared (PEP 420 namespace).
     by_dir: HashMap<String, Option<usize>>,
     /// Normalized distribution name -> dist index (fallback when RECORD omits files).
     by_norm_dist: HashMap<String, usize>,
+}
+
+struct RawDistMeta {
+    dist_info: PathBuf,
+    name: String,
+    version: String,
+    record_bytes: Option<Vec<u8>>,
+    top_level: Option<String>,
 }
 
 impl SiteRootIndex {
@@ -66,19 +89,43 @@ impl SiteRootIndex {
             .collect();
         dist_dirs.sort();
 
-        for dist_info in dist_dirs {
-            let Ok(meta_text) = fs::read_to_string(dist_info.join("METADATA")) else {
-                continue;
-            };
-            let Some((name, ver)) = parse_dist_info_metadata(&meta_text) else {
-                continue;
-            };
-            let record_bytes = fs::read(dist_info.join("RECORD")).ok();
-            let fp = if let Some(bytes) = &record_bytes {
-                fingerprint_from_record_bytes(&dist_info, bytes)
-            } else {
-                package_content_fingerprint(&dist_info)
-            };
+        // Read METADATA / RECORD / top_level.txt in parallel across dist-info
+        // directories; defer content-fingerprint hashing lazily per accessed package.
+        let nthreads = std::thread::available_parallelism()
+            .map(|n| n.get().min(12))
+            .unwrap_or(1)
+            .min(dist_dirs.len())
+            .max(1);
+        let parsed: Vec<Option<RawDistMeta>> = if nthreads <= 1 || dist_dirs.len() < 16 {
+            dist_dirs.into_iter().map(read_one_dist_meta).collect()
+        } else {
+            let chunk_size = dist_dirs.len().div_ceil(nthreads);
+            let mut results: Vec<Vec<Option<RawDistMeta>>> = Vec::with_capacity(nthreads);
+            std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(nthreads);
+                for chunk in dist_dirs.chunks(chunk_size) {
+                    handles.push(scope.spawn(move || {
+                        chunk
+                            .iter()
+                            .map(|p| read_one_dist_meta(p.clone()))
+                            .collect::<Vec<_>>()
+                    }));
+                }
+                for h in handles {
+                    results.push(h.join().expect("site-packages meta worker"));
+                }
+            });
+            results.into_iter().flatten().collect()
+        };
+
+        for raw in parsed.into_iter().flatten() {
+            let RawDistMeta {
+                dist_info,
+                name,
+                version,
+                record_bytes,
+                top_level,
+            } = raw;
             let dist_idx = index.dists.len();
             index
                 .by_norm_dist
@@ -92,7 +139,12 @@ impl SiteRootIndex {
                     .entry(normalize_dist_name(dist_stem))
                     .or_insert(dist_idx);
             }
-            index.dists.push((name, ver, fp));
+            index.dists.push(DistEntry {
+                name,
+                version,
+                dist_info,
+                fingerprint: OnceLock::new(),
+            });
 
             if let Some(bytes) = &record_bytes
                 && let Ok(record_text) = std::str::from_utf8(bytes)
@@ -126,7 +178,7 @@ impl SiteRootIndex {
                 }
             }
 
-            if let Ok(top_text) = fs::read_to_string(dist_info.join("top_level.txt")) {
+            if let Some(top_text) = top_level {
                 for line in top_text.lines() {
                     let top = line.trim().trim_matches('/');
                     if top.is_empty() {
@@ -154,9 +206,9 @@ impl SiteRootIndex {
         }
     }
 
-    fn lookup(&self, rest: &str) -> Option<&PackageMetaTriple> {
+    fn lookup(&self, rest: &str) -> Option<PackageMetaTriple> {
         if let Some(&idx) = self.by_file.get(rest) {
-            return Some(&self.dists[idx]);
+            return Some(self.dists[idx].triple());
         }
         let mut cur = rest;
         while let Some((parent, _)) = cur.rsplit_once('/') {
@@ -164,7 +216,7 @@ impl SiteRootIndex {
                 break;
             }
             match self.by_dir.get(parent) {
-                Some(Some(idx)) => return Some(&self.dists[*idx]),
+                Some(Some(idx)) => return Some(self.dists[*idx].triple()),
                 Some(None) => {
                     // Ambiguous namespace directory (e.g. `google`): do not match by top-level stem.
                     return None;
@@ -181,21 +233,46 @@ impl SiteRootIndex {
             return None;
         }
         let idx = *self.by_norm_dist.get(&normalize_dist_name(stem))?;
-        Some(&self.dists[idx])
+        Some(self.dists[idx].triple())
     }
 }
 
-/// Per-scan memo and pre-built site-packages index for package meta lookups.
+fn read_one_dist_meta(dist_info: PathBuf) -> Option<RawDistMeta> {
+    let meta_text = fs::read_to_string(dist_info.join("METADATA")).ok()?;
+    let (name, version) = parse_dist_info_metadata(&meta_text)?;
+    let record_bytes = fs::read(dist_info.join("RECORD")).ok();
+    let top_level = fs::read_to_string(dist_info.join("top_level.txt")).ok();
+    Some(RawDistMeta {
+        dist_info,
+        name,
+        version,
+        record_bytes,
+        top_level,
+    })
+}
+
+#[derive(Debug)]
+struct LazySiteRoot {
+    path: PathBuf,
+    index: OnceLock<SiteRootIndex>,
+}
+
+impl LazySiteRoot {
+    fn get(&self) -> &SiteRootIndex {
+        self.index.get_or_init(|| SiteRootIndex::build(&self.path))
+    }
+}
+
+/// Per-scan memo and lazy pre-shared site-packages index for package meta lookups.
 ///
-/// Pre-indexing active `site-packages` directories once per scan avoids
+/// Indexing active `site-packages` directories once on first lookup avoids
 /// repeated `read_dir` and `RECORD` reads across Pass-2 worker threads while
-/// accurately resolving PEP 420 namespace packages (`google.*`), renamed wheels
-/// (`PyYAML` -> `yaml`), and single-file modules (`six.py`). Owned per scan —
-/// never process-global — so concurrent scans cannot clobber state.
+/// skipping work entirely for scans that never follow third-party code. Owned
+/// per scan — never process-global — so concurrent scans cannot clobber state.
 #[derive(Debug, Default, Clone)]
 pub struct PackageMetaMemo {
-    preindexed: Arc<HashMap<String, SiteRootIndex>>,
-    dynamic_roots: HashMap<String, SiteRootIndex>,
+    preindexed: Arc<HashMap<String, LazySiteRoot>>,
+    dynamic_roots: HashMap<String, Arc<SiteRootIndex>>,
     fallback_map: HashMap<(String, String), Option<PackageMetaTriple>>,
     #[cfg(test)]
     queried_keys: std::collections::HashSet<(String, String)>,
@@ -207,17 +284,22 @@ impl PackageMetaMemo {
         Self::default()
     }
 
-    /// Pre-index known `site-packages` / `dist-packages` roots once so Pass-2
-    /// workers can fork read-only snapshots via [`Self::fork`] with zero syscalls.
+    /// Register known `site-packages` / `dist-packages` roots so Pass-2 workers
+    /// share a single lazily-built `SiteRootIndex` per root via [`Self::fork`].
     pub fn for_site_packages(roots: &[String]) -> Self {
         let mut map = HashMap::with_capacity(roots.len());
         for raw in roots {
             let norm = raw.replace('\\', "/");
             let trimmed = norm.trim_end_matches('/').to_string();
-            let path = Path::new(raw);
+            let path = PathBuf::from(raw);
             if path.is_dir() {
-                let idx = SiteRootIndex::build(path);
-                map.insert(trimmed, idx);
+                map.insert(
+                    trimmed,
+                    LazySiteRoot {
+                        path,
+                        index: OnceLock::new(),
+                    },
+                );
             }
         }
         Self {
@@ -229,7 +311,7 @@ impl PackageMetaMemo {
         }
     }
 
-    /// Cheap worker-local handle sharing the pre-built `SiteRootIndex` map.
+    /// Cheap worker-local handle sharing the lazy `SiteRootIndex` map.
     pub fn fork(&self) -> Self {
         Self {
             preindexed: Arc::clone(&self.preindexed),
@@ -254,15 +336,15 @@ impl PackageMetaMemo {
             self.queried_keys.insert((root_str.to_string(), top_key));
         }
 
-        if let Some(idx) = self.preindexed.get(root_str) {
-            if let Some(hit) = idx.lookup(rest) {
-                return Some(hit.clone());
+        if let Some(lazy) = self.preindexed.get(root_str) {
+            if let Some(hit) = lazy.get().lookup(rest) {
+                return Some(hit);
             }
             return self.fallback_unpackaged(Path::new(root_str), root_str, rest);
         }
 
         if !self.dynamic_roots.contains_key(root_str) {
-            let built = SiteRootIndex::build(Path::new(root_str));
+            let built = Arc::new(SiteRootIndex::build(Path::new(root_str)));
             self.dynamic_roots.insert(root_str.to_string(), built);
         }
         if let Some(hit) = self
@@ -270,7 +352,7 @@ impl PackageMetaMemo {
             .get(root_str)
             .and_then(|idx| idx.lookup(rest))
         {
-            return Some(hit.clone());
+            return Some(hit);
         }
         self.fallback_unpackaged(Path::new(root_str), root_str, rest)
     }

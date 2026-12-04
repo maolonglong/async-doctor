@@ -1,6 +1,8 @@
 //! Shared sync-caller graph analysis and `.venv` async-twin resolution helpers.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
+
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::graph::{CalleeRef, FunctionId, ProjectFacts};
 use crate::report::{Finding, SinkSiteSummary};
@@ -9,9 +11,9 @@ use super::{AsyncTwinHit, SinkTable};
 
 /// Precomputed reachability and reverse-caller index for sync-caller checks.
 pub(super) struct SyncCallerIndex {
-    edges_by_caller: HashMap<FunctionId, Vec<usize>>,
-    callers_of: HashMap<FunctionId, Vec<usize>>,
-    sync_only_callers: HashSet<FunctionId>,
+    edges_by_caller: Vec<Vec<usize>>,
+    callers_of: Vec<Vec<usize>>,
+    sync_only_callers: Vec<bool>,
 }
 
 impl SyncCallerIndex {
@@ -27,7 +29,7 @@ impl SyncCallerIndex {
         }
     }
 
-    pub(super) fn edges_by_caller(&self) -> &HashMap<FunctionId, Vec<usize>> {
+    pub(super) fn edges_by_caller(&self) -> &[Vec<usize>] {
         &self.edges_by_caller
     }
 
@@ -52,14 +54,14 @@ impl SyncCallerIndex {
         target_id: FunctionId,
         ignore_edge_idx: Option<usize>,
     ) -> (u32, Option<String>) {
-        let mut sync_sites: BTreeMap<FunctionId, (&str, u32)> = BTreeMap::new();
-        let mut visited: HashSet<FunctionId> = HashSet::new();
+        let mut sync_sites: FxHashMap<FunctionId, (&str, u32)> = FxHashMap::default();
+        let mut visited: FxHashSet<FunctionId> = FxHashSet::default();
         let mut queue: VecDeque<FunctionId> = VecDeque::new();
         visited.insert(target_id);
         queue.push_back(target_id);
 
         while let Some(cur) = queue.pop_front() {
-            let Some(edge_idxs) = self.callers_of.get(&cur) else {
+            let Some(edge_idxs) = self.callers_of.get(cur.index()) else {
                 continue;
             };
             for &idx in edge_idxs {
@@ -71,7 +73,12 @@ impl SyncCallerIndex {
                     continue;
                 }
                 let caller_id = edge.caller;
-                if self.sync_only_callers.contains(&caller_id) {
+                if self
+                    .sync_only_callers
+                    .get(caller_id.index())
+                    .copied()
+                    .unwrap_or(false)
+                {
                     let loc = (edge.file.as_str(), edge.line);
                     sync_sites
                         .entry(caller_id)
@@ -109,7 +116,7 @@ impl SyncCallerIndex {
             return Vec::new();
         }
 
-        let mut edges_by_loc: HashMap<(&str, u32), Vec<usize>> = HashMap::new();
+        let mut edges_by_loc: FxHashMap<(&str, u32), Vec<usize>> = FxHashMap::default();
         for (idx, edge) in facts.edges.iter().enumerate() {
             if !edge.is_offload_wrapper {
                 edges_by_loc
@@ -149,7 +156,7 @@ fn is_sync_project_helper(facts: &ProjectFacts, fid: FunctionId) -> bool {
 
 fn resolve_site_sync_helper(
     facts: &ProjectFacts,
-    edges_by_loc: &HashMap<(&str, u32), Vec<usize>>,
+    edges_by_loc: &FxHashMap<(&str, u32), Vec<usize>>,
     site: &SinkSiteSummary,
     deepest_hop: Option<&(String, u32)>,
 ) -> Option<FunctionId> {
@@ -246,31 +253,39 @@ pub(super) fn twin_lookup_key(
     None
 }
 
-fn build_edges_by_caller(facts: &ProjectFacts) -> HashMap<FunctionId, Vec<usize>> {
-    let mut index: HashMap<FunctionId, Vec<usize>> = HashMap::new();
+fn build_edges_by_caller(facts: &ProjectFacts) -> Vec<Vec<usize>> {
+    let mut index = vec![Vec::new(); facts.functions.len()];
     for (idx, edge) in facts.edges.iter().enumerate() {
         if edge.is_offload_wrapper {
             continue;
         }
-        index.entry(edge.caller).or_default().push(idx);
+        if let Some(slot) = index.get_mut(edge.caller.index()) {
+            slot.push(idx);
+        }
     }
     index
 }
 
-fn build_callee_index(facts: &ProjectFacts) -> HashMap<FunctionId, Vec<usize>> {
-    let mut index: HashMap<FunctionId, Vec<usize>> = HashMap::new();
+fn build_callee_index(facts: &ProjectFacts) -> Vec<Vec<usize>> {
+    let mut index = vec![Vec::new(); facts.functions.len()];
     for (idx, edge) in facts.edges.iter().enumerate() {
         if edge.is_offload_wrapper {
             continue;
         }
-        if let CalleeRef::Project(fid) = edge.callee {
-            index.entry(fid).or_default().push(idx);
+        if let CalleeRef::Project(fid) = edge.callee
+            && let Some(slot) = index.get_mut(fid.index())
+        {
+            slot.push(idx);
         }
         for fid in edge.positional_callables.iter().flatten() {
-            index.entry(*fid).or_default().push(idx);
+            if let Some(slot) = index.get_mut(fid.index()) {
+                slot.push(idx);
+            }
         }
         for (_, fid) in &edge.keyword_callables {
-            index.entry(*fid).or_default().push(idx);
+            if let Some(slot) = index.get_mut(fid.index()) {
+                slot.push(idx);
+            }
         }
     }
     index
@@ -278,24 +293,30 @@ fn build_callee_index(facts: &ProjectFacts) -> HashMap<FunctionId, Vec<usize>> {
 
 fn functions_reachable_from_async_entries(
     facts: &ProjectFacts,
-    edges_by_caller: &HashMap<FunctionId, Vec<usize>>,
-) -> HashSet<FunctionId> {
-    let mut reach = HashSet::new();
+    edges_by_caller: &[Vec<usize>],
+) -> Vec<bool> {
+    let mut reach = vec![false; facts.functions.len()];
     let mut queue = VecDeque::new();
     for f in &facts.functions {
-        if f.is_async && !f.is_sync_route && !f.is_third_party && reach.insert(f.id) {
-            queue.push_back(f.id);
+        if f.is_async && !f.is_sync_route && !f.is_third_party {
+            let idx = f.id.index();
+            if idx < reach.len() && !reach[idx] {
+                reach[idx] = true;
+                queue.push_back(f.id);
+            }
         }
     }
     while let Some(id) = queue.pop_front() {
-        let Some(edges) = edges_by_caller.get(&id) else {
+        let Some(edges) = edges_by_caller.get(id.index()) else {
             continue;
         };
         for &eidx in edges {
             let CalleeRef::Project(callee) = facts.edges[eidx].callee else {
                 continue;
             };
-            if reach.insert(callee) {
+            let cidx = callee.index();
+            if cidx < reach.len() && !reach[cidx] {
+                reach[cidx] = true;
                 queue.push_back(callee);
             }
         }
@@ -303,17 +324,15 @@ fn functions_reachable_from_async_entries(
     reach
 }
 
-fn sync_non_async_reachable_callers(
-    facts: &ProjectFacts,
-    async_reachable: &HashSet<FunctionId>,
-) -> HashSet<FunctionId> {
-    let mut out = HashSet::new();
+fn sync_non_async_reachable_callers(facts: &ProjectFacts, async_reachable: &[bool]) -> Vec<bool> {
+    let mut out = vec![false; facts.functions.len()];
     for f in &facts.functions {
         if f.is_async || f.is_third_party {
             continue;
         }
-        if !async_reachable.contains(&f.id) {
-            out.insert(f.id);
+        let idx = f.id.index();
+        if !async_reachable.get(idx).copied().unwrap_or(false) && idx < out.len() {
+            out[idx] = true;
         }
     }
     out

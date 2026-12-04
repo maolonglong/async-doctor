@@ -3,9 +3,6 @@
 use async_doctor_rules::aws_op_method_name;
 use ruff_python_ast::Expr;
 use ty_python_semantic::types::{Type, TypeDefinition};
-use ty_python_semantic::{
-    HasType, ImportAliasResolution, definitions_for_attribute, definitions_for_name,
-};
 
 use super::CallCollector;
 use crate::extract::helpers::{
@@ -28,7 +25,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 }
             }
         }
-        let ty = expr.inferred_type(self.model)?;
+        let ty = self.inferred_type_cached(expr)?;
         let env = self.model.program_environment();
         let mut name = self.type_to_instance_qualname(ty, &env)?;
         if let Expr::Name(n) = expr
@@ -62,8 +59,8 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     /// mixin sink; prefer unresolved/candidate).
     pub(crate) fn type_to_instance_qualname(
         &self,
-        ty: Type<'_>,
-        env: &ty_python_semantic::ProgramEnvironment<'_>,
+        ty: Type<'db>,
+        env: &ty_python_semantic::ProgramEnvironment<'db>,
     ) -> Option<String> {
         if let Some(union) = ty.as_union() {
             let mut names: Vec<String> = Vec::new();
@@ -179,7 +176,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 return Some(format!("{recv}.{}", attr.attr.as_str()));
             }
             // Union receivers (Pipeline | ClusterPipeline, Redis | RedisCluster).
-            let val_ty = attr.value.inferred_type(self.model);
+            let val_ty = self.inferred_type_cached(&attr.value);
             if let Some(ty) = val_ty {
                 let env = self.model.program_environment();
                 if ty.as_union().is_some() {
@@ -277,21 +274,10 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         }
 
         // Prefer definitions_for_* → file_to_module + name + enclosing class.
-        let resolved = match func {
-            Expr::Name(name) => definitions_for_name(
-                self.model,
-                name.id.as_str(),
-                name.into(),
-                ImportAliasResolution::ResolveAliases,
-            ),
-            Expr::Attribute(attr) => definitions_for_attribute(self.model, attr),
-            _ => Vec::new(),
-        };
+        let resolved = self.resolved_defs_cached(func);
 
-        for r in &resolved {
-            if let Some(def) = r.definition()
-                && let Some(q) = self.qualname_from_def(def)
-            {
+        for def in resolved.into_iter().flatten() {
+            if let Some(q) = self.qualname_from_def(def) {
                 // Bare redis mixin defs (no Attribute receiver context) are not
                 // sync-IO evidence — Pipeline buffering shares those mixins.
                 if is_redis_commands_mixin(&q) {
@@ -305,7 +291,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             return Some(q);
         }
 
-        let ty = func.inferred_type(self.model)?;
+        let ty = self.inferred_type_cached(func)?;
         let env = self.model.program_environment();
         match ty.definition(self.model.db(), &env)? {
             TypeDefinition::Function(def) => {
@@ -324,6 +310,93 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 Some(format!("{module}.{name}"))
             }
             _ => None,
+        }
+    }
+
+    /// Cheap pre-filter using `definitions_for_name` ONLY (never `inferred_type` /
+    /// `infer_complete_scope_types`). Returns `false` when `func` is provably
+    /// bound to a definition outside `allowed_roots` (top-level module names).
+    pub(crate) fn call_func_may_belong_to_roots(
+        &self,
+        func: &Expr,
+        allowed_roots: &[&str],
+    ) -> bool {
+        let matches_root = |module: &str| {
+            let root = module.split('.').next().unwrap_or(module);
+            allowed_roots.iter().any(|&a| root == a || module == a)
+        };
+        match func {
+            Expr::Name(_) => {
+                let resolved = self.resolved_defs_cached(func);
+                if resolved.is_empty() {
+                    return true;
+                }
+                let db = self.model.db();
+                let mut saw_concrete = false;
+                for def in resolved.into_iter().flatten() {
+                    match def.kind(db) {
+                        ty_python_core::definition::DefinitionKind::Function(_)
+                        | ty_python_core::definition::DefinitionKind::Class(_) => {
+                            let Some(module) = self.module_of_def(def) else {
+                                return true;
+                            };
+                            if matches_root(&module) {
+                                return true;
+                            }
+                            saw_concrete = true;
+                        }
+                        _ => return true,
+                    }
+                }
+                !saw_concrete
+            }
+            Expr::Attribute(attr) => {
+                // Only inspect the root `Name` via `definitions_for_name` — NEVER
+                // call `definitions_for_attribute` here (that invokes `inferred_type`
+                // on `attr.value` and triggers `infer_complete_scope_types`).
+                let Expr::Name(_) = attr.value.as_ref() else {
+                    return true;
+                };
+                let resolved = self.resolved_defs_cached(&attr.value);
+                if resolved.is_empty() {
+                    return true;
+                }
+                let db = self.model.db();
+                let mut saw_concrete = false;
+                for def in resolved.into_iter().flatten() {
+                    match def.kind(db) {
+                        ty_python_core::definition::DefinitionKind::Class(_)
+                        | ty_python_core::definition::DefinitionKind::Function(_) => {
+                            let Some(module) = self.module_of_def(def) else {
+                                return true;
+                            };
+                            if matches_root(&module) {
+                                return true;
+                            }
+                            saw_concrete = true;
+                        }
+                        ty_python_core::definition::DefinitionKind::Import(imp) => {
+                            let parsed =
+                                ruff_db::parsed::parsed_module(db, def.python_file(db)).load(db);
+                            let alias = imp.alias(&parsed);
+                            let mod_name = alias.name.as_str();
+                            if matches_root(mod_name) {
+                                return true;
+                            }
+                            // Only trust non-first-party modules directly (a first-party
+                            // module could re-export a stdlib symbol like `io.BytesIO`).
+                            let head = mod_name.split('.').next().unwrap_or(mod_name);
+                            if self.is_first_party_head(head) {
+                                return true;
+                            }
+                            saw_concrete = true;
+                        }
+                        _ => return true,
+                    }
+                }
+                !saw_concrete
+            }
+            _ => true,
         }
     }
 }

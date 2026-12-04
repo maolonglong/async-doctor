@@ -8,9 +8,6 @@ use ruff_db::system::SystemPathBuf;
 use ruff_python_ast::{self as ast, Expr, Stmt};
 use ty_python_core::definition::DefinitionKind;
 use ty_python_semantic::types::TypeDefinition;
-use ty_python_semantic::{
-    HasType, ImportAliasResolution, definitions_for_attribute, definitions_for_name,
-};
 
 use super::CallCollector;
 use crate::extract::ctx::scope_qualname;
@@ -157,20 +154,13 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         if self.follow_targets.contains_key(qualname) {
             return;
         }
-        let resolved = match func {
-            Expr::Name(name) => definitions_for_name(
-                self.model,
-                name.id.as_str(),
-                name.into(),
-                ImportAliasResolution::ResolveAliases,
-            ),
-            Expr::Attribute(attr) => definitions_for_attribute(self.model, attr),
-            _ => Vec::new(),
-        };
-        let mut defs: Vec<ty_python_core::definition::Definition<'db>> =
-            resolved.iter().filter_map(|r| r.definition()).collect();
+        let mut defs: Vec<ty_python_core::definition::Definition<'db>> = self
+            .resolved_defs_cached(func)
+            .into_iter()
+            .flatten()
+            .collect();
         if defs.is_empty()
-            && let Some(ty) = func.inferred_type(self.model)
+            && let Some(ty) = self.inferred_type_cached(func)
         {
             let env = self.model.program_environment();
             if let Some(TypeDefinition::Function(def)) = ty.definition(self.model.db(), &env) {

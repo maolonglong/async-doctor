@@ -15,16 +15,20 @@ pub use aws::{
 pub(super) use kv::is_redis_pipeline_buffering;
 
 pub(super) fn match_family(q: &str) -> Option<SinkHit> {
-    if let Some(hit) = http_ai::match_http_ai_family(q) {
-        return Some(hit);
+    let head = q.split('.').next().unwrap_or(q);
+    match head {
+        "requests" | "httpx" | "urllib3" | "kafka" | "confluent_kafka" | "elasticsearch"
+        | "grpc" | "openai" | "anthropic" | "groq" | "ollama" | "qdrant_client" => {
+            http_ai::match_http_ai_family(q)
+        }
+        "redis" | "valkey" => kv::match_kv_family(q).unwrap_or(None),
+        "psycopg2" | "psycopg" | "pymysql" | "pymongo" | "sqlalchemy" | "sqlmodel" => {
+            sql_doc::match_sql_or_doc_family(q)
+        }
+        "boto3" | "botocore" => aws::match_aws_family(q),
+        _ if q.ends_with("Engine.begin") => sql_doc::match_sql_or_doc_family(q),
+        _ => None,
     }
-    if let Some(res) = kv::match_kv_family(q) {
-        return res;
-    }
-    if let Some(hit) = sql_doc::match_sql_or_doc_family(q) {
-        return Some(hit);
-    }
-    aws::match_aws_family(q)
 }
 
 pub(super) fn intern_qualname(s: &str) -> &'static str {

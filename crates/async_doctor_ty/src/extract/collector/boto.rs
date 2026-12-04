@@ -51,8 +51,72 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 }
                 return;
             }
-            Expr::Call(_) | Expr::Attribute(_) => {}
+            Expr::Call(_) => {}
+            Expr::Attribute(a) => {
+                // A plain attribute read (no call in the chain) cannot bind a boto
+                // client/session unless we already track a boto receiver, the file
+                // mentions `boto`, or the attribute is named `Session`.
+                if self.boto_receivers.is_empty()
+                    && self.boto_session_receivers.is_empty()
+                    && self.aio_boto_receivers.is_empty()
+                    && !self.file_mentions_boto
+                    && a.attr.as_str() != "Session"
+                    && !expr_has_call(&a.value)
+                {
+                    clear_all(self);
+                    return;
+                }
+            }
             _ => {
+                clear_all(self);
+                return;
+            }
+        }
+
+        // Fast path for non-boto files with no active boto receivers:
+        // a call `f(...)` can only bind boto/aioboto if `f`'s external qualname
+        // resolves to a boto/aioboto package (or a nested call in the chain does).
+        // Avoid calling `external_qualname` repeatedly across 3 separate checks
+        // and avoid walking down non-Call attribute chains like `self.foo()`.
+        if let Expr::Call(c) = value
+            && !self.file_mentions_boto
+            && self.boto_receivers.is_empty()
+            && self.boto_session_receivers.is_empty()
+            && self.aio_boto_receivers.is_empty()
+            && !expr_has_call(&c.func)
+        {
+            // Avoid triggering `inferred_type` / `infer_complete_scope_types` on
+            // non-boto calls (especially module-level assignments).
+            let attr_is_factory_name = matches!(
+                c.func.as_ref(),
+                Expr::Attribute(a) if matches!(a.attr.as_str(), "client" | "resource" | "Session")
+            );
+            if !attr_is_factory_name
+                && !self.call_func_may_belong_to_roots(
+                    &c.func,
+                    &[
+                        "boto3",
+                        "botocore",
+                        "aioboto3",
+                        "aiobotocore",
+                        "mypy_boto3",
+                        "types_boto3",
+                    ],
+                )
+            {
+                clear_all(self);
+                return;
+            }
+            if let Some(q) = self.external_qualname(&c.func) {
+                let norm = async_doctor_rules::normalize_stubs_package_root(&q);
+                let maybe_boto = norm.starts_with("boto3.")
+                    || norm.starts_with("botocore.")
+                    || is_aioboto_package_qual(&q);
+                if !maybe_boto {
+                    clear_all(self);
+                    return;
+                }
+            } else {
                 clear_all(self);
                 return;
             }
@@ -283,6 +347,14 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             Expr::Call(c) => self.expr_is_aioboto_context(&c.func),
             _ => false,
         }
+    }
+}
+
+fn expr_has_call(expr: &Expr) -> bool {
+    match expr {
+        Expr::Call(_) => true,
+        Expr::Attribute(a) => expr_has_call(&a.value),
+        _ => false,
     }
 }
 

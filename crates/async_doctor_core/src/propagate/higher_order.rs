@@ -44,12 +44,12 @@ fn materialize_higher_order_in_place(out: &mut ProjectFacts) {
 
     // `module.qualname` → id index for resolving `DecoratorRef::External`
     // quals to followed / project functions.
-    let qual_index: std::collections::HashMap<String, crate::graph::FunctionId> =
+    let qual_index: rustc_hash::FxHashMap<String, crate::graph::FunctionId> =
         out.functions.iter().map(|f| (ref_key(f), f.id)).collect();
     let ref_is_offload_wrapper =
         |r: &crate::graph::DecoratorRef,
          funcs: &[crate::graph::FunctionFact],
-         idx: &std::collections::HashMap<String, crate::graph::FunctionId>| {
+         idx: &rustc_hash::FxHashMap<String, crate::graph::FunctionId>| {
             match r {
                 crate::graph::DecoratorRef::Function(id) => funcs[id.index()].is_offload_wrapper,
                 crate::graph::DecoratorRef::External(q) => idx
@@ -194,9 +194,22 @@ fn materialize_higher_order_in_place(out: &mut ProjectFacts) {
 
     // Index edges after retaining wrapper bodies, before assigning call-context
     // indices to higher-order edges. Original edge indices stay unchanged.
+    let mut param_edges_by_caller: Vec<Vec<usize>> = vec![Vec::new(); out.functions.len()];
+    let mut has_any_param_invoke = false;
+    for (i, edge) in out.edges.iter().enumerate() {
+        if matches!(edge.callee, CalleeRef::ParamInvoke { .. }) {
+            param_edges_by_caller[edge.caller.index()].push(i);
+            has_any_param_invoke = true;
+        }
+    }
+    if !has_any_param_invoke {
+        return;
+    }
     let mut by_caller: Vec<Vec<usize>> = vec![Vec::new(); out.functions.len()];
     for (i, edge) in out.edges.iter().enumerate() {
-        by_caller[edge.caller.index()].push(i);
+        if !param_edges_by_caller[edge.caller.index()].is_empty() {
+            by_caller[edge.caller.index()].push(i);
+        }
     }
 
     // Resolve ParamInvoke via caller's positional_callables / keyword_callables.
@@ -209,9 +222,12 @@ fn materialize_higher_order_in_place(out: &mut ProjectFacts) {
         let CalleeRef::Project(callee_id) = out.edges[ei].callee else {
             continue;
         };
-        let Some(param_edge_idxs) = by_caller.get(callee_id.index()) else {
+        let Some(param_edge_idxs) = param_edges_by_caller.get(callee_id.index()) else {
             continue;
         };
+        if param_edge_idxs.is_empty() {
+            continue;
+        }
         for &pei in param_edge_idxs {
             let CalleeRef::ParamInvoke { index } = out.edges[pei].callee else {
                 continue;

@@ -241,37 +241,36 @@ pub(super) fn extract_third_party_file_group_isolated(
         );
         let property_defs: HashSet<FunctionId> = HashSet::new();
         let mut visited_ranges: HashMap<FunctionId, (usize, usize)> = HashMap::new();
+        let mut task_targets = TaskTargets::default();
+        let mut visitor = CallCollector::new(
+            &ctx,
+            &model,
+            &mut local_facts,
+            &mut local_def_map,
+            Some(base_def_map),
+            &mut local_qual_map,
+            Some(base_qual_map),
+            &property_defs,
+            &mut task_targets,
+            &mut local_follow_targets,
+            &mut package_meta,
+            followable_extra_roots,
+            false,
+            &module_constants,
+        );
+        visitor.functions_base = Some(base_functions);
+        visitor.idle_loop_helpers = idle_loop_helpers;
 
         for (ext_qual, target, id, maybe_func) in planned {
             if let Some(func) = maybe_func {
-                let edge_start = local_facts.edges.len();
-                let param_names_for_visit = local_facts.functions[id.index() - base_len]
+                let edge_start = visitor.facts.edges.len();
+                let param_names_for_visit = visitor.facts.functions[id.index() - base_len]
                     .param_names
                     .clone();
-                let mut task_targets = TaskTargets::default();
-                let mut visitor = CallCollector::new(
-                    &ctx,
-                    &model,
-                    &mut local_facts,
-                    &mut local_def_map,
-                    Some(base_def_map),
-                    &mut local_qual_map,
-                    Some(base_qual_map),
-                    &property_defs,
-                    &mut task_targets,
-                    &mut local_follow_targets,
-                    &mut package_meta,
-                    followable_extra_roots,
-                    false,
-                    &module_constants,
-                );
-                visitor.functions_base = Some(base_functions);
-                visitor.idle_loop_helpers.clone_from(&idle_loop_helpers);
-                visitor.current_fn = Some(id);
-                visitor.current_param_names = param_names_for_visit;
+                visitor.reset_for_followed_fn(id, param_names_for_visit, &func.body);
                 visitor.note_decorator_refs(id, func);
                 visitor.visit_body_seq(&func.body);
-                let edge_end = local_facts.edges.len();
+                let edge_end = visitor.facts.edges.len();
                 visited_ranges.insert(id, (edge_start, edge_end));
                 items.push(ExtractedGroupFn {
                     qualname: ext_qual,
@@ -461,34 +460,33 @@ pub(super) fn extract_third_party_file_group(
         );
         let property_defs: HashSet<FunctionId> = HashSet::new();
         let mut visited_ranges: HashMap<FunctionId, (usize, usize)> = HashMap::new();
+        let mut task_targets = TaskTargets::default();
+        let mut visitor = CallCollector::new(
+            &ctx,
+            &model,
+            facts,
+            def_map,
+            None,
+            qual_map,
+            None,
+            &property_defs,
+            &mut task_targets,
+            follow_targets,
+            package_meta,
+            followable_extra_roots,
+            false,
+            &module_constants,
+        );
+        visitor.idle_loop_helpers = idle_loop_helpers;
 
         for (ext_qual, target, id, maybe_func) in planned {
             if let Some(func) = maybe_func {
-                let edge_start = facts.edges.len();
-                let param_names_for_visit = facts.functions[id.index()].param_names.clone();
-                let mut task_targets = TaskTargets::default();
-                let mut visitor = CallCollector::new(
-                    &ctx,
-                    &model,
-                    facts,
-                    def_map,
-                    None,
-                    qual_map,
-                    None,
-                    &property_defs,
-                    &mut task_targets,
-                    follow_targets,
-                    package_meta,
-                    followable_extra_roots,
-                    false,
-                    &module_constants,
-                );
-                visitor.idle_loop_helpers.clone_from(&idle_loop_helpers);
-                visitor.current_fn = Some(id);
-                visitor.current_param_names = param_names_for_visit;
+                let edge_start = visitor.facts.edges.len();
+                let param_names_for_visit = visitor.facts.functions[id.index()].param_names.clone();
+                visitor.reset_for_followed_fn(id, param_names_for_visit, &func.body);
                 visitor.note_decorator_refs(id, func);
                 visitor.visit_body_seq(&func.body);
-                let edge_end = facts.edges.len();
+                let edge_end = visitor.facts.edges.len();
                 visited_ranges.insert(id, (edge_start, edge_end));
                 out.push(ExtractedGroupFn {
                     qualname: ext_qual,

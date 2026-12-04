@@ -21,7 +21,7 @@ use crate::sitepkgs::{
 };
 
 use super::ctx::DefKey;
-use super::pass2::pass_thread_count;
+use super::pass2::{pass_thread_count, should_roll_wave_for_rss};
 use extract_fn::{
     IsolatedFollowGroup, extract_third_party_file_group, extract_third_party_file_group_isolated,
 };
@@ -62,7 +62,7 @@ pub(crate) fn extend_edges_by_caller(
 /// Default budget for following calls into third-party code after the first wave.
 pub(crate) const DEFAULT_FOLLOW_BUDGET: usize = 256;
 
-const FOLLOW_DB_RESET_INTERVAL: usize = 64;
+const FOLLOW_DB_RESET_INTERVAL: usize = 512;
 
 /// After first-party extraction, follow External callees into site-packages `.py` sources.
 #[allow(clippy::too_many_arguments)]
@@ -417,7 +417,7 @@ fn run_file_groups(
         return 0;
     }
     if groups.len() == 1 {
-        if *uncached_since_reset >= FOLLOW_DB_RESET_INTERVAL {
+        if *uncached_since_reset >= FOLLOW_DB_RESET_INTERVAL || should_roll_wave_for_rss() {
             db.clear_parsed_modules_only();
             *db = db.fresh_empty();
             crate::memory::release_freed_memory();
@@ -461,7 +461,7 @@ fn run_file_groups(
 
     let mut total_extracted = 0usize;
     for chunk in groups.chunks(FOLLOW_DB_RESET_INTERVAL) {
-        if *uncached_since_reset >= FOLLOW_DB_RESET_INTERVAL {
+        if *uncached_since_reset >= FOLLOW_DB_RESET_INTERVAL || should_roll_wave_for_rss() {
             db.clear_parsed_modules_only();
             *db = db.fresh_empty();
             crate::memory::release_freed_memory();

@@ -37,9 +37,26 @@ pub fn finding_id(parts: FindingIdParts<'_>) -> String {
         hasher.update(name.as_bytes());
     }
     hasher.update(b"\0");
-    hasher.update(parts.occurrence.to_string().as_bytes());
+    let mut num_buf = [0u8; 10];
+    let num_bytes = format_u32_decimal(parts.occurrence, &mut num_buf);
+    hasher.update(num_bytes);
     let digest = hasher.finalize();
     hex::encode(&digest[..16])
+}
+
+#[inline]
+fn format_u32_decimal(mut n: u32, buf: &mut [u8; 10]) -> &[u8] {
+    if n == 0 {
+        buf[9] = b'0';
+        return &buf[9..];
+    }
+    let mut i = 10;
+    while n > 0 {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+    }
+    &buf[i..]
 }
 
 pub fn fix_group_id(rule: &str, sink: &str) -> String {

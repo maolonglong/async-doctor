@@ -15,10 +15,8 @@ use ty_python_core::ast_ids::HasScopedUseId;
 use ty_python_core::definition::{Definition, DefinitionKind};
 use ty_python_core::scope::NodeWithScopeKind;
 use ty_python_core::use_def_map;
+use ty_python_semantic::definitions_for_attribute;
 use ty_python_semantic::types::{Type, TypeDefinition};
-use ty_python_semantic::{
-    HasType, ImportAliasResolution, definitions_for_attribute, definitions_for_name,
-};
 
 fn is_get_event_loop_qual(qualname: &str) -> bool {
     matches!(
@@ -48,6 +46,24 @@ fn is_nested_event_loop_qual_ty(qualname: &str) -> bool {
     ) || qualname.ends_with(".run_until_complete")
         || qualname.ends_with(".run_forever")
         || (qualname.starts_with("asyncio.") && qualname.ends_with(".Runner.run"))
+}
+
+/// True when `qualname` can seed a sink or special finding in `async_doctor_core`.
+pub(super) fn external_is_sink_or_special(qualname: &str) -> bool {
+    if is_nested_event_loop_qual_ty(qualname)
+        || qualname.starts_with("eager-offload-call:")
+        || qualname.starts_with("ephemeral-async-client:")
+        || qualname.starts_with("shared-async-session:")
+        || qualname.starts_with("offload-stateful-session:")
+        || qualname.starts_with("useless-local-async-lock:")
+    {
+        return true;
+    }
+    static SINKS: OnceLock<BuiltinSinkTable> = OnceLock::new();
+    SINKS
+        .get_or_init(BuiltinSinkTable::new)
+        .lookup(qualname)
+        .is_some()
 }
 
 /// Occurrence counter key for an external callee.
@@ -196,7 +212,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
 
     /// True when `func` binds parameter 0 (`self` or `cls`) implicitly at the call site.
     pub(crate) fn expr_is_bound_method_call(&self, func: &Expr, fid: FunctionId) -> bool {
-        if let Some(ty) = func.inferred_type(self.model) {
+        if let Some(ty) = self.inferred_type_cached(func) {
             if matches!(ty, Type::BoundMethod(_) | Type::BoundSuper(_)) {
                 return true;
             }
@@ -213,7 +229,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 Some("self" | "cls")
             );
         }
-        if let Some(ty) = attr.value.inferred_type(self.model) {
+        if let Some(ty) = self.inferred_type_cached(&attr.value) {
             if matches!(ty, Type::ClassLiteral(_)) {
                 return self.function(fid).param_names.first().map(String::as_str) == Some("cls");
             }
@@ -233,7 +249,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
 
     /// True when a non-project call expression binds parameter 0 (`self`/`cls`) implicitly.
     pub(crate) fn expr_is_external_bound_call(&self, func: &Expr) -> bool {
-        if let Some(ty) = func.inferred_type(self.model) {
+        if let Some(ty) = self.inferred_type_cached(func) {
             if matches!(ty, Type::BoundMethod(_) | Type::BoundSuper(_)) {
                 return true;
             }
@@ -247,7 +263,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         if self.expr_is_super_call(&attr.value) {
             return true;
         }
-        if let Some(ty) = attr.value.inferred_type(self.model) {
+        if let Some(ty) = self.inferred_type_cached(&attr.value) {
             if matches!(ty, Type::ClassLiteral(_)) {
                 return false;
             }
@@ -271,20 +287,14 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         if !self.resolve_project_constructors(func).is_empty() {
             return Some(false);
         }
-        let resolved = match func {
-            Expr::Name(name) => definitions_for_name(
-                self.model,
-                name.id.as_str(),
-                name.into(),
-                ImportAliasResolution::ResolveAliases,
-            ),
-            Expr::Attribute(attr) => definitions_for_attribute(self.model, attr),
-            _ => Vec::new(),
-        };
-        for r in &resolved {
-            let Some(def) = r.definition() else {
-                continue;
-            };
+        self.resolve_external_callee_is_coroutine(func)
+    }
+
+    /// Same as [`Self::resolve_callee_is_coroutine`] when the caller has already
+    /// ruled out project functions and project constructors.
+    pub(crate) fn resolve_external_callee_is_coroutine(&self, func: &Expr) -> Option<bool> {
+        let resolved = self.resolved_defs_cached(func);
+        for def in resolved.into_iter().flatten() {
             let kind = def.kind(self.model.db());
             let DefinitionKind::Function(fdef) = kind else {
                 continue;
@@ -295,7 +305,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             return Some(node.is_async && !body_has_yield(&node.body));
         }
         // Type-based FunctionLiteral / BoundMethod → definition.
-        let ty = func.inferred_type(self.model)?;
+        let ty = self.inferred_type_cached(func)?;
         let env = self.model.program_environment();
         let typedef = ty.definition(self.model.db(), &env)?;
         let TypeDefinition::Function(def) = typedef else {
@@ -338,7 +348,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     }
 
     pub(crate) fn resolve_dunder(&self, expr: &Expr, dunder: &str) -> Option<CalleeRef> {
-        let ty = expr.inferred_type(self.model)?;
+        let ty = self.inferred_type_cached(expr)?;
         if ty.as_union().is_none()
             && !matches!(
                 ty,
@@ -437,24 +447,11 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     }
 
     pub(crate) fn resolve_project_function(&self, func: &Expr) -> Option<FunctionId> {
-        let resolved = match func {
-            Expr::Name(name) => definitions_for_name(
-                self.model,
-                name.id.as_str(),
-                name.into(),
-                ImportAliasResolution::ResolveAliases,
-            ),
-            Expr::Attribute(attr) => definitions_for_attribute(self.model, attr),
-            _ => {
-                // Fall through to type-based definition.
-                Vec::new()
-            }
-        };
+        let resolved = self.resolved_defs_cached(func);
 
         let mut fids: Vec<FunctionId> = Vec::new();
-        for r in &resolved {
-            if let Some(def) = r.definition()
-                && let Some(fid) = self.def_from_definition(def)
+        for def in resolved.into_iter().flatten() {
+            if let Some(fid) = self.def_from_definition(def)
                 && !fids.contains(&fid)
             {
                 fids.push(fid);
@@ -499,7 +496,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         }
 
         // Type-based: FunctionLiteral / BoundMethod → definition.
-        let ty = func.inferred_type(self.model)?;
+        let ty = self.inferred_type_cached(func)?;
         let env = self.model.program_environment();
         let typedef = ty.definition(self.model.db(), &env)?;
         if let TypeDefinition::Function(def) = typedef {

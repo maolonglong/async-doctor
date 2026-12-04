@@ -4,10 +4,14 @@ mod merge;
 
 pub(super) use merge::{merge_file_io_findings, merge_same_line_ctor_call_findings};
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
+
+use rustc_hash::{FxHashMap, FxHashSet};
 
 pub(super) type ItemSpanMap = BTreeMap<String, Vec<(String, u32, u32)>>;
-pub(super) type ClassInitIndex = HashMap<(String, String), Vec<(String, u32, u32)>>;
+pub(super) type ClassInitIndex<'a> = FxHashMap<(&'a str, &'a str), Vec<(String, u32, u32)>>;
+pub(super) type EmittedSitesMap = FxHashMap<String, (FunctionId, String, u32)>;
+pub(super) type EmittedSet = FxHashSet<String>;
 
 use crate::graph::{
     CallEdge, CalleeRef, ConditionTag, DecoratorRef, FunctionId, LiteralArg, ParamGuard,
@@ -26,8 +30,8 @@ pub(super) fn unique_site_finding_id(
     mut parts: FindingIdParts<'_>,
     entry_id: FunctionId,
     site: (&str, u32),
-    emitted_sites: &mut HashMap<String, (FunctionId, String, u32)>,
-    emitted: &mut HashSet<String>,
+    emitted_sites: &mut EmittedSitesMap,
+    emitted: &mut EmittedSet,
 ) -> Option<String> {
     loop {
         let id = finding_id(parts);
@@ -277,8 +281,8 @@ pub(super) fn shortest_paths_to_async_entries(
     // so callbacks bind to the exact call site that passed them.
     type State = (FunctionId, RequiredPred);
     // via[parent_state] = (child_state_toward_seed, edge_idx)
-    let mut via: HashMap<State, (State, usize)> = HashMap::new();
-    let mut visited: HashSet<State> = HashSet::new();
+    let mut via: FxHashMap<State, (State, usize)> = FxHashMap::default();
+    let mut visited: FxHashSet<State> = FxHashSet::default();
     let mut queue: VecDeque<State> = VecDeque::new();
     let seed_state: State = (seed_caller, RequiredPred::Any);
     queue.push_back(seed_state);
@@ -372,16 +376,18 @@ pub(super) fn is_memoized(facts: &ProjectFacts, fid: FunctionId) -> bool {
     })
 }
 
-pub(super) fn build_class_inits(facts: &ProjectFacts) -> ClassInitIndex {
-    let mut out: ClassInitIndex = HashMap::new();
+pub(super) fn build_class_inits<'a>(facts: &'a ProjectFacts) -> ClassInitIndex<'a> {
+    let mut out: ClassInitIndex<'a> = FxHashMap::default();
     for f in &facts.functions {
         if f.is_third_party || f.file.is_empty() {
             continue;
         }
         if let Some(class_qual) = f.qualname.strip_suffix(".__init__") {
-            out.entry((f.file.clone(), class_qual.to_string()))
-                .or_default()
-                .push((f.file.clone(), f.line, f.end_line.max(f.line)));
+            out.entry((f.file.as_str(), class_qual)).or_default().push((
+                f.file.clone(),
+                f.line,
+                f.end_line.max(f.line),
+            ));
         }
     }
     out
@@ -389,7 +395,7 @@ pub(super) fn build_class_inits(facts: &ProjectFacts) -> ClassInitIndex {
 
 fn push_function_spans(
     facts: &ProjectFacts,
-    class_inits: &ClassInitIndex,
+    class_inits: &ClassInitIndex<'_>,
     fid: FunctionId,
     out: &mut Vec<(String, u32, u32)>,
 ) {
@@ -399,7 +405,7 @@ fn push_function_spans(
     }
     out.push((f.file.clone(), f.line, f.end_line.max(f.line)));
     if let Some((class_qual, _method)) = f.qualname.rsplit_once('.')
-        && let Some(inits) = class_inits.get(&(f.file.clone(), class_qual.to_string()))
+        && let Some(inits) = class_inits.get(&(f.file.as_str(), class_qual))
     {
         out.extend(inits.iter().cloned());
     }
@@ -407,7 +413,7 @@ fn push_function_spans(
 
 pub(super) fn collect_item_spans(
     facts: &ProjectFacts,
-    class_inits: &ClassInitIndex,
+    class_inits: &ClassInitIndex<'_>,
     path: &PathToEntry,
     terminal_edge: &CallEdge,
 ) -> Vec<(String, u32, u32)> {

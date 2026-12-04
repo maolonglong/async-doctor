@@ -16,9 +16,7 @@ use ruff_db::parsed::parsed_module;
 use ruff_python_ast::{self as ast, Expr};
 use ty_python_core::definition::{Definition, DefinitionKind};
 use ty_python_semantic::types::{Type, TypeDefinition};
-use ty_python_semantic::{
-    HasType, ImportAliasResolution, definitions_for_attribute, definitions_for_name,
-};
+use ty_python_semantic::{ImportAliasResolution, definitions_for_name};
 
 use super::CallCollector;
 
@@ -45,12 +43,21 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         &self,
         target: ClassTarget<'db>,
     ) -> Vec<FunctionId> {
-        let has_post_init = self.target_has_post_init_semantics(target);
+        if let ClassTarget::Def(def) = target {
+            if let Some(cached) = self.ctor_cache.borrow().get(&def) {
+                return cached.clone();
+            }
+            if self.first_party_only_defs {
+                let db = self.model.db();
+                let file = def.file(db);
+                if self.def_file_project_rel(file).is_none() {
+                    self.ctor_cache.borrow_mut().insert(def, Vec::new());
+                    return Vec::new();
+                }
+            }
+        }
         let mut out = Vec::new();
         for &method in CONSTRUCTOR_METHODS {
-            if method == "__post_init__" && !has_post_init {
-                continue;
-            }
             let mut visited = HashSet::new();
             let fids = match target {
                 ClassTarget::Def(def) => {
@@ -60,11 +67,20 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                     self.lookup_method_in_enclosing_class(method, true, &mut visited)
                 }
             };
+            if fids.is_empty() {
+                continue;
+            }
+            if method == "__post_init__" && !self.target_has_post_init_semantics(target) {
+                continue;
+            }
             for fid in fids {
                 if !out.contains(&fid) {
                     out.push(fid);
                 }
             }
+        }
+        if let ClassTarget::Def(def) = target {
+            self.ctor_cache.borrow_mut().insert(def, out.clone());
         }
         out
     }
@@ -129,7 +145,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         // `definitions_for_attribute` returns the `Function` definition, handled
         // in `resolve_project_function`; if `recv` is a module and `definitions_for_attribute`
         // missed it, check `qual_map` for `(module, method)`.
-        if let Some(ty) = recv.inferred_type(self.model) {
+        if let Some(ty) = self.inferred_type_cached(recv) {
             let env = self.model.program_environment();
             if let Some(TypeDefinition::Module(module)) = ty.definition(self.model.db(), &env) {
                 let mod_name = module.name(self.model.db()).as_str().to_string();
@@ -298,20 +314,9 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             return Some(ClassTarget::Enclosing);
         }
 
-        let resolved = match expr {
-            Expr::Name(name) => definitions_for_name(
-                self.model,
-                name.id.as_str(),
-                name.into(),
-                ImportAliasResolution::ResolveAliases,
-            ),
-            Expr::Attribute(attr) => definitions_for_attribute(self.model, attr),
-            _ => Vec::new(),
-        };
-        for r in &resolved {
-            if let Some(def) = r.definition()
-                && matches!(def.kind(self.model.db()), DefinitionKind::Class(_))
-            {
+        let resolved = self.resolved_defs_cached(expr);
+        for def in resolved.into_iter().flatten() {
+            if matches!(def.kind(self.model.db()), DefinitionKind::Class(_)) {
                 return Some(ClassTarget::Def(def));
             }
         }
@@ -319,7 +324,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         // Type-based fallback: only when `expr` is a class object itself
         // (`ClassLiteral`, `SubclassOf`, `GenericAlias`), never a `NominalInstance`
         // (`w = Worker(); w()`).
-        let ty = expr.inferred_type(self.model)?;
+        let ty = self.inferred_type_cached(expr)?;
         if !matches!(
             ty,
             Type::ClassLiteral(_) | Type::SubclassOf(_) | Type::GenericAlias(_)
@@ -339,7 +344,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         if let Some(ClassTarget::Def(def)) = self.resolve_class_target(recv) {
             return Some(def);
         }
-        let ty = recv.inferred_type(self.model)?;
+        let ty = self.inferred_type_cached(recv)?;
         let env = self.model.program_environment();
         match ty.definition(self.model.db(), &env)? {
             TypeDefinition::StaticClass(def) | TypeDefinition::DynamicClass(def) => Some(def),
