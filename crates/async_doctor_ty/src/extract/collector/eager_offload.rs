@@ -59,6 +59,8 @@ fn is_known_non_callable_instance_qual(qualname: &str) -> bool {
             | "re.Match"
             | "httpx.Response"
             | "httpx._models.Response"
+            | "httpx2.Response"
+            | "httpx2._models.Response"
             | "requests.models.Response"
             | "requests.Response"
             | "urllib3.response.HTTPResponse"

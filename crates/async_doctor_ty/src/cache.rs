@@ -64,7 +64,9 @@ use serde::{Deserialize, Serialize};
 /// elements inside container literals consume again.
 /// v32: mode-call invalidation walks class bodies (they execute at
 /// definition time); function bodies stay deferred.
-pub const CACHE_SCHEMA_VERSION: u32 = 32;
+/// v33: first-class `httpx2` sync sinks, async counterparts, async-twin
+/// mappings, and async protocol/ephemeral-client/eager-offload rules.
+pub const CACHE_SCHEMA_VERSION: u32 = 33;
 
 /// Tool version embedded in the cache path (from this crate's Cargo.toml).
 pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");

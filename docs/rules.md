@@ -49,16 +49,23 @@ Sync socket IO (`recv*`, `send*`, `sendfile`), blocking DNS (`getaddrinfo`),
 ## blocking-http
 
 Sync HTTP, RPC, messaging, and cloud/AI/vector SDKs (`urllib`, `http.client`,
-`requests`, sync `httpx` / `urllib3`, `boto3` / `botocore`, `openai`,
+`requests`, sync `httpx` / `httpx2` / `urllib3`, `boto3` / `botocore`, `openai`,
 `anthropic` / `AnthropicBedrock` / `AnthropicVertex`, `groq`, `ollama`,
 `qdrant_client`, `elasticsearch`, `kafka`, `confluent_kafka`, sync `grpc`).
 
 **Notes:**
 
-- Non-IO client methods do not report: `httpx.Client.build_request` only
-  builds a `Request` object, `httpx.Client.mount` registers transports, and
+- Non-IO client methods do not report: `httpx.Client.build_request` /
+  `httpx2.Client.build_request` only build a `Request` object,
+  `httpx.Client.mount` / `httpx2.Client.mount` register transports,
+  `httpx2.alias_httpx` / `httpx2.create_ssl_context` perform no network IO, and
   `requests.Session.mount` / `requests.Session.get_adapter` are
-  adapter-registry lookups.
+  adapter-registry lookups. Sync `httpx2.Client.{sse,websocket,query}`,
+  module-level `httpx2.{query,websocket}`, and
+  `httpx2.websockets.{connect_ws,WebSocketClient.connect,WebSocketSession.*}`
+  report under `blocking-http`; `httpx2.AsyncClient` and
+  `httpx2.websockets.{AsyncWebSocketClient,AsyncWebSocketSession,aconnect_ws}`
+  stay clean.
 - `openai` / `anthropic` (including Bedrock/Vertex) / `groq` `with_options` and
   `copy` return new clients — no request. `qdrant_client.models.*` and
   `ollama.Message` data models do not report. `grpc` credential constructors
@@ -225,6 +232,9 @@ wrappers) cuts a sync call whose unconditionally reached sinks all map to
 same-package async symbols available in the scanned environment
 (`httpx.AsyncClient` including module-level
 `httpx.get`/`post`/`put`/`patch`/`delete`/`head`/`options`/`request`/`stream`,
+`httpx2.AsyncClient` including module-level
+`httpx2.get`/`post`/`put`/`patch`/`delete`/`head`/`options`/`query`/`request`/`stream`/`websocket`
+and `httpx2.websockets.AsyncWebSocketClient` / `AsyncWebSocketSession`,
 `redis.asyncio` including `RedisCluster` and distributed locks,
 `valkey.asyncio.Valkey`, `openai.AsyncOpenAI`, `openai.AsyncAzureOpenAI`,
 `anthropic.AsyncAnthropic` / `AsyncAnthropicBedrock` / `AsyncAnthropicVertex`,
@@ -286,7 +296,9 @@ whose body executes during later async iteration, not during the offload.
 ## sync-with-async-cm
 
 A synchronous `with` statement enters an async-only context manager
-(`httpx.AsyncClient`, `aiohttp.ClientSession`, `asyncio.Lock` / `Semaphore` /
+(`httpx.AsyncClient`, `httpx2.AsyncClient` and its `stream`/`sse`/`websocket`
+context managers, `httpx2.websockets.AsyncWebSocketClient.connect` /
+`AsyncWebSocketSession` / `aconnect_ws`, `aiohttp.ClientSession`, `asyncio.Lock` / `Semaphore` /
 `Condition` / `TaskGroup` / `timeout`, `anyio.Lock` / `Semaphore` /
 `Condition` / `CapacityLimiter` / `create_task_group`,
 `sqlalchemy.ext.asyncio.AsyncSession` / `AsyncEngine.begin`,
@@ -304,7 +316,7 @@ change a containing function's API.
 
 A synchronous `for` loop or sync comprehension iterates over an async-only
 iterable (`async def` generator call, known async stream such as
-`httpx.Response.aiter_*`, `redis.asyncio.Redis.scan_iter`,
+`httpx.Response.aiter_*`, `httpx2.Response.aiter_*`, `redis.asyncio.Redis.scan_iter`,
 `redis.asyncio.PubSub.listen`, `aiohttp.StreamReader`, `asyncpg.Connection.cursor`,
 `AsyncResult`, or a base-free project class implementing `__aiter__` without
 `__iter__` or `__getitem__`). Sync iteration raises `TypeError` at runtime.
@@ -351,7 +363,8 @@ exception goes unobserved. Assigned, awaited, returned, passed-as-argument, or
 
 **Advice (performance)** — never fails the exit code.
 
-`httpx.AsyncClient(...)` or `aiohttp.ClientSession(...)` is constructed and
+`httpx.AsyncClient(...)`, `httpx2.AsyncClient(...)`, or
+`aiohttp.ClientSession(...)` is constructed and
 closed (`async with` or local `.aclose()` / `.close()`) per `Route` invocation
 or inside a loop, discarding connection pools and repeating DNS + TLS handshakes
 on every call. Lifespan entries, one-shot non-route scripts without loops, lazy

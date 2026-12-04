@@ -124,6 +124,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         let q = self.external_qualname(&call.func)?;
         match q.as_str() {
             "httpx.AsyncClient" | "httpx._client.AsyncClient" => Some("httpx.AsyncClient"),
+            "httpx2.AsyncClient" | "httpx2._client.AsyncClient" => Some("httpx2.AsyncClient"),
             "aiohttp.ClientSession" | "aiohttp.client.ClientSession" => {
                 Some("aiohttp.ClientSession")
             }

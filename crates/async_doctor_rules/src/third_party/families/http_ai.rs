@@ -55,6 +55,63 @@ pub(super) fn match_http_ai_family(q: &str) -> Option<SinkHit> {
         )));
     }
 
+    // httpx2 sync Client + module-level verbs/stream/query/websocket + sync websockets.
+    // `build_request` / `mount` do no IO; `alias_httpx` / `create_ssl_context` are excluded.
+    if q.starts_with("httpx2.Client.")
+        && !matches!(q, "httpx2.Client.build_request" | "httpx2.Client.mount")
+    {
+        return Some(hit(&BuiltinSink::finding(
+            "httpx2.Client.request",
+            RULE_BLOCKING_HTTP,
+        )));
+    }
+    if matches!(
+        q,
+        "httpx2.get"
+            | "httpx2.post"
+            | "httpx2.put"
+            | "httpx2.patch"
+            | "httpx2.delete"
+            | "httpx2.head"
+            | "httpx2.options"
+            | "httpx2.query"
+            | "httpx2.request"
+            | "httpx2.stream"
+            | "httpx2.websocket"
+    ) {
+        return Some(hit(&BuiltinSink::finding(
+            "httpx2.request",
+            RULE_BLOCKING_HTTP,
+        )));
+    }
+    if matches!(
+        q,
+        "httpx2.websockets.connect_ws" | "httpx2.websockets.WebSocketClient.connect"
+    ) {
+        return Some(hit(&BuiltinSink::finding(
+            "httpx2.websockets.connect_ws",
+            RULE_BLOCKING_HTTP,
+        )));
+    }
+    if matches!(
+        q,
+        "httpx2.websockets.WebSocketSession.ping"
+            | "httpx2.websockets.WebSocketSession.send"
+            | "httpx2.websockets.WebSocketSession.send_text"
+            | "httpx2.websockets.WebSocketSession.send_bytes"
+            | "httpx2.websockets.WebSocketSession.send_json"
+            | "httpx2.websockets.WebSocketSession.receive"
+            | "httpx2.websockets.WebSocketSession.receive_text"
+            | "httpx2.websockets.WebSocketSession.receive_bytes"
+            | "httpx2.websockets.WebSocketSession.receive_json"
+            | "httpx2.websockets.WebSocketSession.close"
+    ) {
+        return Some(hit(&BuiltinSink::finding(
+            "httpx2.websockets.WebSocketSession.receive",
+            RULE_BLOCKING_HTTP,
+        )));
+    }
+
     // urllib3 only — never map stdlib `urllib.request.urlopen` here.
     if q.starts_with("urllib3.")
         && (q == "urllib3.request"

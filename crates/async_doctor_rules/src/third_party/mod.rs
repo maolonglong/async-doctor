@@ -83,6 +83,19 @@ fn is_async_counterpart_raw(q: &str) -> bool {
                 || q.starts_with("httpx.AsyncClient.")
                 || q.split('.').any(|s| s == "AsyncClient");
         }
+        "httpx2" => {
+            return q == "httpx2.AsyncClient"
+                || q.starts_with("httpx2.AsyncClient.")
+                || q.split('.').any(|s| {
+                    matches!(
+                        s,
+                        "AsyncClient"
+                            | "AsyncWebSocketClient"
+                            | "AsyncWebSocketSession"
+                            | "aconnect_ws"
+                    )
+                });
+        }
         "aiohttp" | "asyncpg" | "motor" | "aiomysql" | "asyncmy" | "aiosqlite" | "aiokafka"
         | "aiosmtplib" | "aiofiles" => return true,
         "aioboto3" | "aiobotocore" => return is_aioboto_package_qual(q),
@@ -227,6 +240,11 @@ fn normalize_third_party(qualname: &str) -> Cow<'_, str> {
             ("urllib3.connectionpool.", "urllib3."),
         ],
         "httpx" => &[("httpx._client.", "httpx."), ("httpx._api.", "httpx.")],
+        "httpx2" => &[
+            ("httpx2._client.", "httpx2."),
+            ("httpx2._api.", "httpx2."),
+            ("httpx2.websockets._api.", "httpx2.websockets."),
+        ],
         "redis" => &[("redis.client.", "redis.")],
         "valkey" => &[("valkey.client.", "valkey.")],
         "sqlalchemy" => &[

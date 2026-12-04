@@ -76,7 +76,7 @@ the synchronous call returns.",
     RuleDoc {
         id: "blocking-http",
         title: "Blocking HTTP / RPC / cloud client",
-        summary: "Sync HTTP, RPC, messaging, and cloud/AI/vector SDKs (`urllib`, `http.client`, `requests`, sync `httpx`, `boto3`, `openai`, `anthropic`, `groq`, `ollama`, `qdrant_client`, `elasticsearch`, `kafka`, `confluent_kafka`, sync `grpc`) block the loop.",
+        summary: "Sync HTTP, RPC, messaging, and cloud/AI/vector SDKs (`urllib`, `http.client`, `requests`, sync `httpx` / `httpx2`, `boto3`, `openai`, `anthropic`, `groq`, `ollama`, `qdrant_client`, `elasticsearch`, `kafka`, `confluent_kafka`, sync `grpc`) block the loop.",
         body: "\
 Network and service round-trips are often tens to hundreds of milliseconds. Sync\n\
 HTTP clients, RPC stubs, and cloud/AI/search/vector/messaging SDKs hold the event\n\
@@ -198,7 +198,7 @@ not during offload.",
         title: "Sync with on an async-only context manager",
         summary: "Sync `with` enters an async-only context manager (`__aenter__` without `__enter__`).",
         body: "\
-Async-only context managers (`httpx.AsyncClient`, `aiohttp.ClientSession`,\n\
+Async-only context managers (`httpx.AsyncClient`, `httpx2.AsyncClient`, `aiohttp.ClientSession`,\n\
 `asyncio.Lock` / `Semaphore` / `TaskGroup` / `timeout`, `AsyncSession`, or classes\n\
 that implement `__aenter__` without `__enter__`) do not implement the synchronous\n\
 context protocol and raise `TypeError` at runtime when entered with `with`.\n\
@@ -216,7 +216,7 @@ A coroutine object is not a context manager; those sites report\n\
         summary: "Sync `for` or comprehension iterates over an async-only iterable (`__aiter__` without `__iter__`).",
         body: "\
 Async generators (`async def` with `yield`), async streams (`httpx.Response.aiter_*`,\n\
-`redis.asyncio.Redis.scan_iter`, `aiohttp.StreamReader`, `aiokafka.AIOKafkaConsumer`),\n\
+`httpx2.Response.aiter_*`, `redis.asyncio.Redis.scan_iter`, `aiohttp.StreamReader`, `aiokafka.AIOKafkaConsumer`),\n\
 and classes implementing `__aiter__` without `__iter__` or `__getitem__` cannot be\n\
 iterated synchronously and raise `TypeError` at runtime. Coroutine objects do\n\
 not implement either iteration protocol; those sites report `unawaited-coroutine`.",
@@ -268,14 +268,14 @@ fails the exit code.",
     RuleDoc {
         id: "ephemeral-async-client",
         title: "Per-request or per-iteration async HTTP client (advice)",
-        summary: "`httpx.AsyncClient` / `aiohttp.ClientSession` is created and torn down per route call or loop turn.",
+        summary: "`httpx.AsyncClient` / `httpx2.AsyncClient` / `aiohttp.ClientSession` is created and torn down per route call or loop turn.",
         body: "\
-Opening and closing a fresh `httpx.AsyncClient` or `aiohttp.ClientSession` on every\n\
-route invocation or loop iteration prevents reuse of that client's connection\n\
-pool across those calls. Repeated connections can add TCP/TLS handshake work and\n\
-port pressure under load. The scan does not measure connection reuse or\n\
-establish the appropriate client lifetime. This is performance advice and never\n\
-fails the exit code.",
+Opening and closing a fresh `httpx.AsyncClient`, `httpx2.AsyncClient`, or\n\
+`aiohttp.ClientSession` on every route invocation or loop iteration prevents reuse\n\
+of that client's connection pool across those calls. Repeated connections can add\n\
+TCP/TLS handshake work and port pressure under load. The scan does not measure\n\
+connection reuse or establish the appropriate client lifetime. This is performance\n\
+advice and never fails the exit code.",
         fix: "",
     },
     RuleDoc {

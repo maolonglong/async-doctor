@@ -17,6 +17,7 @@ mod follow_and_cache;
 mod guards_and_archives;
 mod helpers;
 mod higher_order_and_narrowing;
+mod httpx2;
 mod llm_advice_rules;
 mod offload;
 mod param_guards;

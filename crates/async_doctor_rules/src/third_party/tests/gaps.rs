@@ -448,3 +448,128 @@ fn anthropic_cloud_confluent_kafka_groq_ollama_and_qdrant_sinks_and_twins() {
         "qdrant_client.AsyncQdrantClient.search"
     ));
 }
+
+#[test]
+fn httpx2_sync_sinks_websockets_exclusions_and_twins() {
+    let t = BuiltinSinkTable::new();
+
+    for q in [
+        "httpx2.Client.get",
+        "httpx2.Client.post",
+        "httpx2.Client.request",
+        "httpx2.Client.send",
+        "httpx2.Client.stream",
+        "httpx2.Client.sse",
+        "httpx2.Client.websocket",
+        "httpx2.Client.query",
+        "httpx2.Client.close",
+        "httpx2._client.Client.get",
+        "httpx2._client.Client.sse",
+        "httpx2.get",
+        "httpx2.post",
+        "httpx2.put",
+        "httpx2.patch",
+        "httpx2.delete",
+        "httpx2.head",
+        "httpx2.options",
+        "httpx2.query",
+        "httpx2.request",
+        "httpx2.stream",
+        "httpx2.websocket",
+        "httpx2._api.query",
+        "httpx2._api.websocket",
+    ] {
+        let hit = t
+            .lookup(q)
+            .unwrap_or_else(|| panic!("expected sink for {q}"));
+        assert_eq!(hit.rule, RULE_BLOCKING_HTTP, "rule mismatch for {q}");
+        let twin = t
+            .async_twin(q)
+            .or_else(|| t.async_twin(hit.sink_qualname))
+            .unwrap_or_else(|| panic!("expected async twin for {q} -> {}", hit.sink_qualname));
+        assert_eq!(twin.symbol, "httpx2.AsyncClient");
+    }
+
+    for q in [
+        "httpx2.websockets.connect_ws",
+        "httpx2.websockets._api.connect_ws",
+        "httpx2.websockets.WebSocketClient.connect",
+        "httpx2.websockets._api.WebSocketClient.connect",
+    ] {
+        let hit = t
+            .lookup(q)
+            .unwrap_or_else(|| panic!("expected sink for {q}"));
+        assert_eq!(hit.rule, RULE_BLOCKING_HTTP);
+        let twin = t
+            .async_twin(q)
+            .or_else(|| t.async_twin(hit.sink_qualname))
+            .unwrap_or_else(|| panic!("expected async twin for {q}"));
+        assert_eq!(twin.symbol, "httpx2.websockets.AsyncWebSocketClient");
+    }
+
+    for q in [
+        "httpx2.websockets.WebSocketSession.ping",
+        "httpx2.websockets.WebSocketSession.send",
+        "httpx2.websockets.WebSocketSession.send_text",
+        "httpx2.websockets.WebSocketSession.send_bytes",
+        "httpx2.websockets.WebSocketSession.send_json",
+        "httpx2.websockets.WebSocketSession.receive",
+        "httpx2.websockets.WebSocketSession.receive_text",
+        "httpx2.websockets.WebSocketSession.receive_bytes",
+        "httpx2.websockets.WebSocketSession.receive_json",
+        "httpx2.websockets.WebSocketSession.close",
+        "httpx2.websockets._api.WebSocketSession.receive_text",
+    ] {
+        let hit = t
+            .lookup(q)
+            .unwrap_or_else(|| panic!("expected sink for {q}"));
+        assert_eq!(hit.rule, RULE_BLOCKING_HTTP);
+        let twin = t
+            .async_twin(q)
+            .or_else(|| t.async_twin(hit.sink_qualname))
+            .unwrap_or_else(|| panic!("expected async twin for {q}"));
+        assert_eq!(twin.symbol, "httpx2.websockets.AsyncWebSocketSession");
+    }
+
+    for clean in [
+        "httpx2.Client",
+        "httpx2.Client.build_request",
+        "httpx2._client.Client.build_request",
+        "httpx2.Client.mount",
+        "httpx2.alias_httpx",
+        "httpx2.create_ssl_context",
+        "httpx2.AsyncClient",
+        "httpx2.AsyncClient.get",
+        "httpx2.AsyncClient.query",
+        "httpx2.AsyncClient.sse",
+        "httpx2.AsyncClient.websocket",
+        "httpx2._client.AsyncClient.get",
+        "httpx2.websockets.AsyncWebSocketClient",
+        "httpx2.websockets.AsyncWebSocketClient.connect",
+        "httpx2.websockets._api.AsyncWebSocketClient.connect",
+        "httpx2.websockets.AsyncWebSocketSession.receive_text",
+        "httpx2.websockets._api.AsyncWebSocketSession.send_json",
+        "httpx2.websockets.aconnect_ws",
+        "httpx2.websockets._api.aconnect_ws",
+    ] {
+        assert!(t.lookup(clean).is_none(), "{clean} must never fire");
+    }
+
+    for async_q in [
+        "httpx2.AsyncClient",
+        "httpx2.AsyncClient.get",
+        "httpx2._client.AsyncClient.sse",
+        "httpx2.websockets.AsyncWebSocketClient.connect",
+        "httpx2.websockets.AsyncWebSocketSession.receive",
+        "httpx2.websockets.aconnect_ws",
+    ] {
+        assert!(
+            is_async_counterpart(async_q),
+            "{async_q} must be recognized as an async counterpart"
+        );
+    }
+    assert!(!is_async_counterpart("httpx2.Client.get"));
+    assert!(!is_async_counterpart(
+        "httpx2.websockets.WebSocketSession.receive"
+    ));
+}

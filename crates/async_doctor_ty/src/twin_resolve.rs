@@ -537,4 +537,50 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn detects_httpx2_async_client_and_websockets_in_real_layout() {
+        let dir =
+            std::env::temp_dir().join(format!("async-doctor-twin-httpx2-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let sp = dir
+            .join(".venv")
+            .join("lib")
+            .join("python3.12")
+            .join("site-packages");
+        let pkg = sp.join("httpx2");
+        fs::create_dir_all(pkg.join("websockets")).unwrap();
+        fs::write(pkg.join("__init__.py"), "from ._client import *\n").unwrap();
+        fs::write(
+            pkg.join("_client.py"),
+            "class Client: pass\nclass AsyncClient: pass\n",
+        )
+        .unwrap();
+        fs::write(
+            pkg.join("websockets").join("__init__.py"),
+            "from ._api import (\n    AsyncWebSocketClient,\n    AsyncWebSocketSession,\n    WebSocketClient,\n    WebSocketSession,\n)\n",
+        )
+        .unwrap();
+        fs::write(
+            pkg.join("websockets").join("_api.py"),
+            "class WebSocketClient: pass\nclass AsyncWebSocketClient: pass\nclass WebSocketSession: pass\nclass AsyncWebSocketSession: pass\n",
+        )
+        .unwrap();
+
+        let resolved = collect_resolved_twin_symbols(&dir);
+        assert!(
+            resolved.contains("httpx2.AsyncClient"),
+            "missing httpx2.AsyncClient: {resolved:?}"
+        );
+        assert!(
+            resolved.contains("httpx2.websockets.AsyncWebSocketClient"),
+            "missing httpx2.websockets.AsyncWebSocketClient: {resolved:?}"
+        );
+        assert!(
+            resolved.contains("httpx2.websockets.AsyncWebSocketSession"),
+            "missing httpx2.websockets.AsyncWebSocketSession: {resolved:?}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
