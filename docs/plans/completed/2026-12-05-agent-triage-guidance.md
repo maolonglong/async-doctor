@@ -19,8 +19,10 @@ react-doctor comparison that motivated it (G1–G5 below).
   `why --format json` rules (G3).
 - [x] 2026-12-05T07:45Z: M3: `async-doctor playbook` and the SKILL.md router
   rewrite (G4).
-- [ ] G5 (not started): `install-skill` targets beyond `.agents` / `.claude`;
-  each agent's skill discovery path must be verified first.
+- [x] 2026-12-05T07:55Z: G5: verified each vendor's skills docs. Claude Code
+  loads `.claude/skills`; Codex, Cursor, and OpenCode load `.agents/skills`.
+  The existing `install-skill` pair already covers all four, so no new install
+  target; documented the matrix in `docs/cli.md` (Agent install).
 
 ## Surprises & Discoveries
 
@@ -43,6 +45,9 @@ react-doctor comparison that motivated it (G1–G5 below).
   Rejected / Waived / Observation / Rationale: Withheld names the
   evidence-bounded "real problem, no established repair" case; Waived maps to
   the inline ignore; Rejected routes false positives upstream / Date: 2026-12-05.
+- Decision: no new `install-skill` targets and no `--global` flag / Rationale:
+  the two project paths already reach Claude Code, Codex, Cursor, and OpenCode;
+  user-level install has no requester yet (YAGNI) / Date: 2026-12-05.
 
 ## Context
 
@@ -79,3 +84,10 @@ react-doctor comparison that motivated it (G1–G5 below).
   `python3 scripts/check_docs.py` pass.
 
 ## Outcomes & Retrospective
+
+Shipped in three commits: `e298eaa` (`toolVersion`, `scope`, skipped
+`--changed` message), `100ff9d` (rule kinds, evidence boundaries, pre-edit
+checks, `explain` listing), `91181b0` (`async-doctor playbook`, SKILL.md
+router, decision record). G5 needed only documentation. Remaining debt copied
+to [quality.md](../../quality.md): wrapped `fix` text loses its continuation
+indent, and the playbook and skill routing are not agent-evaluated.

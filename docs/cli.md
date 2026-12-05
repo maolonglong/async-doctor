@@ -111,7 +111,19 @@ npx skills add maolonglong/async-doctor
 
 Writes `.agents/skills/async-doctor/SKILL.md` and links
 `.claude/skills/async-doctor` → `../../.agents/skills/async-doctor` (Unix). On
-Windows the Claude path is a directory copy of `SKILL.md`. If `SKILL.md`
+Windows the Claude path is a directory copy of `SKILL.md`.
+
+These two project paths cover the agents react-doctor's installer targets
+(checked against each vendor's skills docs on 2026-12-05):
+
+| Agent | Project skill paths it loads |
+| --- | --- |
+| Codex | `.agents/skills` (CWD up to the repo root) |
+| Cursor | `.agents/skills`, `.cursor/skills` (also `.claude/skills`) |
+| OpenCode | `.opencode/skills`, plus `.claude/skills` and `.agents/skills` |
+| Claude Code | `.claude/skills` only (hence the symlink) |
+
+If `SKILL.md`
 already exists and differs from the bundled copy, or if the Claude path exists
 and is not the expected link/copy, the command skips and prints a clear
 message; pass `--force` to overwrite the skill file and replace a stale
