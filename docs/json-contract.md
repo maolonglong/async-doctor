@@ -10,7 +10,9 @@ CLI flags: [cli.md](cli.md).
 | Field | Meaning |
 | --- | --- |
 | `schemaVersion` | integer; bump on breaking changes (currently **2**) |
+| `toolVersion` | async-doctor release that produced the report (same as `async-doctor --version`); use one version for a scan and its rescans |
 | `complete` | false on timeout / parse failure; attach `skipped` |
+| `scope` | `{ mode, status, base? }`. `mode`: `full` or `changed`. `status`: `analyzed`; `skipped` when `--changed` saw no Python or Python config/lock changes, so nothing was analyzed and empty arrays are **not** a clean result (`message` says so); `full-fallback` when `--changed` could not resolve a git base and reported the full project. `base` is the explicit ref or merge-base commit `--changed` diffed against |
 | `score` | deterministic `0..=100` health score (`100` when clean; `>= 85` ("Great") iff zero findings and zero unused suppressions; see **Health score** below) |
 | `environment` | interpreter/venv/site-packages used; `frameworks` when async frameworks/runtimes (FastAPI, Starlette, Django, aiohttp, anyio, Trio, … — not client libs like httpx/redis) are detected in `site-packages`; `unresolvedThirdPartyModules` (up to 10 sorted top-level missing third-party package names); `note` when degraded (ratio-aware when a venv is active). `environment.note`, `environment.frameworks`, and `environment.unresolvedThirdPartyModules` are omitted from JSON when empty (`skip_serializing_if`); `environment.followBudgetSkipped` counts third-party callees not followed because the follow budget was reached — omitted when 0, and it never flips `complete` |
 | `findings[]` / `candidates[]` / `advice[]` | always emitted (even empty); candidates have `reason` (e.g. `conditional`, `metadata`, `short-lock`, `cheap-path-op`, `unresolved`); advice is non-blocking (SARIF `note`) |

@@ -41,6 +41,8 @@ pub type ChangedFiles = HashMap<String, ChangedLines>;
 pub enum ChangedSet {
     /// Filter reporting to these repo-root-relative paths.
     Filter {
+        /// Explicit ref or merge-base commit the diff was taken against.
+        base: String,
         files: ChangedFiles,
         repo_root: PathBuf,
         note: Option<String>,
@@ -61,7 +63,8 @@ pub fn resolve_changed(scan_path: &Path, git_ref: Option<&str>) -> ChangedSet {
     };
 
     match changed_files(&repo_root, git_ref) {
-        Ok(files) => ChangedSet::Filter {
+        Ok((base, files)) => ChangedSet::Filter {
+            base,
             files,
             repo_root,
             note: None,
@@ -74,8 +77,11 @@ pub fn resolve_changed(scan_path: &Path, git_ref: Option<&str>) -> ChangedSet {
     }
 }
 
-/// Resolve changed paths and NEW-side line ranges relative to `repo_root`.
-pub fn changed_files(repo_root: &Path, git_ref: Option<&str>) -> anyhow::Result<ChangedFiles> {
+/// Resolve the diff base and changed paths / NEW-side line ranges relative to `repo_root`.
+pub fn changed_files(
+    repo_root: &Path,
+    git_ref: Option<&str>,
+) -> anyhow::Result<(String, ChangedFiles)> {
     git::collect_changed_files(repo_root, git_ref)
 }
 

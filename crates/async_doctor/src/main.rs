@@ -29,7 +29,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use anyhow::{Context, bail};
-use async_doctor_core::{AnalyzeOptions, EXIT_ERROR, EXIT_OK, Report};
+use async_doctor_core::{AnalyzeOptions, EXIT_ERROR, EXIT_OK, Report, ScanScope, ScopeStatus};
 use clap::Parser;
 
 use args::{Cli, Command, FailOn, Format};
@@ -143,8 +143,9 @@ fn run_scan(cli: Cli) -> anyhow::Result<ExitCode> {
         changed::resolve_changed(&path, git_ref)
     });
 
-    let short_circuit_clean = match &pre_changed {
+    let scope = match &pre_changed {
         Some(ChangedSet::Filter {
+            base,
             files,
             repo_root,
             note,
@@ -153,21 +154,32 @@ fn run_scan(cli: Cli) -> anyhow::Result<ExitCode> {
                 eprintln!("note: {note}");
             }
             repo_root_for_sarif = Some(repo_root.clone());
-            !changed::has_python_or_config_changes(files)
+            let status = if changed::has_python_or_config_changes(files) {
+                ScopeStatus::Analyzed
+            } else {
+                ScopeStatus::Skipped
+            };
+            ScanScope::changed(status, Some(base.clone()))
         }
         Some(ChangedSet::FullScan { note }) => {
             eprintln!("note: {note}");
-            false
+            ScanScope::changed(ScopeStatus::FullFallback, None)
         }
-        None => false,
+        None => ScanScope::default(),
     };
 
-    let (mut report, suppressed_by_ignore, elapsed) = if short_circuit_clean {
+    let (mut report, suppressed_by_ignore, elapsed) = if scope.status == ScopeStatus::Skipped {
         if let Some(py) = &scan_opts.python {
             std::fs::metadata(py)
                 .with_context(|| format!("invalid Python environment `{}`", py.display()))?;
         }
-        (Report::empty_complete(), 0u32, t_start.elapsed())
+        let mut report = Report::empty_complete();
+        report.message = Some(format!(
+            "Skipped: no Python or Python config/lock files changed since `{}`; \
+             nothing was analyzed. This is not a clean scan.",
+            scope.base.as_deref().unwrap_or("the base")
+        ));
+        (report, 0u32, t_start.elapsed())
     } else {
         let mut report = async_doctor_ty::scan_path_with_scan_options(&path, &scan_opts)
             .with_context(|| format!("failed to scan `{}`", path.display()))?;
@@ -201,6 +213,7 @@ fn run_scan(cli: Cli) -> anyhow::Result<ExitCode> {
         }
         (report, suppressed_by_ignore, elapsed)
     };
+    report.scope = scope;
 
     let writing_baseline = cli.write_baseline.is_some();
     if let Some(path) = &cli.write_baseline {

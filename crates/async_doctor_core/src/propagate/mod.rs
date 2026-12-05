@@ -126,7 +126,9 @@ fn analyze_materialized(
 
     let mut report = Report {
         schema_version: SCHEMA_VERSION,
+        tool_version: crate::report::TOOL_VERSION.to_string(),
         complete: facts.complete,
+        scope: crate::report::ScanScope::default(),
         score: 100,
         environment: facts.environment.clone(),
         findings: Vec::new(),

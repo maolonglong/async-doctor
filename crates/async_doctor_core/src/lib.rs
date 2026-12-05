@@ -19,7 +19,7 @@ pub use propagate::{
 };
 pub use report::{
     Advice, AdviceCategory, Candidate, ChainStep, EXIT_ERROR, EXIT_FINDINGS, EXIT_OK, Entry,
-    EntryLabel, Finding, Fix, Location, Report, SCHEMA_VERSION, SinkSiteSummary, UnresolvedPattern,
-    UnusedSuppression,
+    EntryLabel, Finding, Fix, Location, Report, SCHEMA_VERSION, ScanScope, ScopeMode, ScopeStatus,
+    SinkSiteSummary, TOOL_VERSION, UnresolvedPattern, UnusedSuppression,
 };
 pub use sink_sites::{group_choke_point, primary_sink_step, summarize as summarize_sink_sites};

@@ -1,10 +1,12 @@
 //! JSON/text report types (schemaVersion 2).
 
+mod scope;
 mod score;
 
 use serde::{Deserialize, Serialize};
 
 use crate::environment::ScanEnvironment;
+pub use scope::{ScanScope, ScopeMode, ScopeStatus};
 use score::default_score;
 
 /// JSON schema version. Bump only on breaking field changes.
@@ -14,6 +16,13 @@ use score::default_score;
 /// (never an absolute machine path). Location-less candidates may omit `why`
 /// (empty) because they have no `file:line` locator.
 pub const SCHEMA_VERSION: u32 = 2;
+
+/// async-doctor release that produced the report (`toolVersion` in JSON).
+pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn default_tool_version() -> String {
+    TOOL_VERSION.to_string()
+}
 
 /// Exit code: no findings.
 pub const EXIT_OK: i32 = 0;
@@ -268,7 +277,12 @@ pub struct SinkSiteSummary {
 #[serde(rename_all = "camelCase")]
 pub struct Report {
     pub schema_version: u32,
+    #[serde(default = "default_tool_version")]
+    pub tool_version: String,
     pub complete: bool,
+    /// Requested reporting scope and whether it was analyzed or skipped.
+    #[serde(default)]
+    pub scope: ScanScope,
     /// Deterministic 0–100 health score (`100` when clean; `< 85` when findings or unused suppressions remain).
     #[serde(default = "default_score")]
     pub score: u32,
@@ -344,7 +358,9 @@ impl Report {
     pub fn empty_complete() -> Self {
         Self {
             schema_version: SCHEMA_VERSION,
+            tool_version: default_tool_version(),
             complete: true,
+            scope: ScanScope::default(),
             score: 100,
             environment: ScanEnvironment::none(),
             findings: Vec::new(),

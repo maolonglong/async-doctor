@@ -13,10 +13,11 @@ use super::{ChangedFiles, ChangedLines};
 /// Resolve changed paths and NEW-side line ranges relative to `repo_root`.
 ///
 /// `git_ref` is `None` for the default (merge-base with the default branch).
+/// Returns the diffed base (explicit ref or merge-base commit) with the files.
 pub(super) fn collect_changed_files(
     repo_root: &Path,
     git_ref: Option<&str>,
-) -> anyhow::Result<ChangedFiles> {
+) -> anyhow::Result<(String, ChangedFiles)> {
     let repo_root = repo_root
         .canonicalize()
         .with_context(|| format!("canonicalize {}", repo_root.display()))?;
@@ -68,7 +69,7 @@ pub(super) fn collect_changed_files(
             files.insert(normalize_path(line), ChangedLines::Whole);
         }
     }
-    Ok(files)
+    Ok((base, files))
 }
 
 /// Parse a `git diff -U0` stream into per-file NEW-side ranges and merge into `files`.

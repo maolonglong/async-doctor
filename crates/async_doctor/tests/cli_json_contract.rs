@@ -23,7 +23,9 @@ fn bin() -> Command {
 /// Top-level keys that must always appear on `--format json` output.
 const REQUIRED_KEYS: &[&str] = &[
     "schemaVersion",
+    "toolVersion",
     "complete",
+    "scope",
     "score",
     "environment",
     "findings",
@@ -62,6 +64,12 @@ fn empty_project_json_emits_stable_keys() {
     );
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
     assert_eq!(v["schemaVersion"], 2);
+    // Agents pin the scanner from the report and confirm rescans match it.
+    assert_eq!(v["toolVersion"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        v["scope"],
+        serde_json::json!({"mode": "full", "status": "analyzed"})
+    );
     for key in REQUIRED_KEYS {
         assert!(
             v.get(key).is_some(),

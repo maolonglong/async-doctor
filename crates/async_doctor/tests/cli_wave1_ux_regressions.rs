@@ -365,6 +365,28 @@ fn changed_short_circuits_before_scan_when_zero_python_or_config_files_touched()
     );
     assert_eq!(v["fileCount"], 0);
     assert!(v["findings"].as_array().unwrap().is_empty());
+    // An agent must be able to tell the skipped run from a clean scan.
+    assert_eq!(v["scope"]["mode"], "changed", "{v}");
+    assert_eq!(v["scope"]["status"], "skipped", "{v}");
+    assert!(
+        v["scope"]["base"].as_str().is_some_and(|b| !b.is_empty()),
+        "{v}"
+    );
+    assert!(
+        v["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("not a clean scan")),
+        "{v}"
+    );
+    let text_out = bin()
+        .arg("--changed")
+        .arg(root)
+        .env_remove("GITHUB_BASE_REF")
+        .output()
+        .expect("run changed docs-only text");
+    let text = String::from_utf8_lossy(&text_out.stdout);
+    assert!(text.contains("Skipped:"), "{text}");
+    assert!(!text.contains("No findings"), "{text}");
 
     // Touch Python config file (`pyproject.toml`) -> must NOT short-circuit (`broken.py` is scanned -> `complete=false`).
     fs::write(
@@ -383,6 +405,7 @@ fn changed_short_circuits_before_scan_when_zero_python_or_config_files_touched()
         cv["complete"], false,
         "pyproject.toml change must run full scan rather than short-circuiting: {cv}"
     );
+    assert_eq!(cv["scope"]["status"], "analyzed", "{cv}");
 }
 
 #[test]

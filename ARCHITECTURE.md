@@ -54,6 +54,8 @@ Markdown / JSON / SARIF reporters (`text/`, `markdown.rs`, `sarif.rs`),
 `explain` / `why` (`help_cmd.rs`), `install-skill` (`skill_cmd.rs`), and
 `cache clean` / `cache dir` (`cache_cmd.rs`). Depends
 on `async_doctor_ty` for scanning and `async_doctor_core` for report types.
+`Report.scope` is set here after the scan (never from the whole-scan cache):
+`--changed` without Python changes yields `skipped`, not a clean report.
 Human reporters omit empty repair sections; SARIF messages use diagnostic
 chain evidence rather than repair hints. Non-MSVC builds use jemalloc
 (`tikv-jemallocator`) and register a `mallctl` all-arena purge/decay hook
