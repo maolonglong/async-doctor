@@ -20,6 +20,14 @@ use crate::text::{write_advice, write_candidate, write_finding};
 const WHY_GROUP_CAP_THRESHOLD: usize = 5;
 const WHY_GROUP_SHOWN: usize = 3;
 
+/// Triage workflow printed by `async-doctor playbook`; versioned with the scanner.
+const PLAYBOOK_MD: &str = include_str!("playbook.md");
+
+pub fn run_playbook() -> anyhow::Result<ExitCode> {
+    write!(std::io::stdout().lock(), "{PLAYBOOK_MD}")?;
+    Ok(ExitCode::from(EXIT_OK as u8))
+}
+
 pub fn run_explain(rule: Option<&str>) -> anyhow::Result<ExitCode> {
     let mut out = std::io::stdout().lock();
     let Some(rule) = rule else {

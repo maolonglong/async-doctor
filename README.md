@@ -39,6 +39,7 @@ async-doctor --format sarif . > async-doctor.sarif
 
 async-doctor explain blocking-sleep
 async-doctor why app.py:12 --path .
+async-doctor playbook
 async-doctor install-skill --path .
 
 # CI / agent loops (full analysis; filtered reporting):
@@ -186,6 +187,10 @@ async-doctor install-skill --path .
 # Or via Node skills CLI:
 npx skills add maolonglong/async-doctor
 ```
+
+The skill routes agents: `--changed` after each edit, `async-doctor playbook`
+for a full triage pass, and `explain` / `why` for one finding. The playbook and
+rule guidance ship inside the binary, so they always match the scanner version.
 
 For GitHub code scanning, see the SARIF workflow above.
 

@@ -10,6 +10,7 @@ page is the behavioural contract agents should preserve. JSON shape:
 async-doctor [OPTIONS] [PATH]                        # scan project dir or single .py file
 async-doctor explain [rule-id]                       # rule kind, evidence boundary, pre-edit checks; no id lists rules
 async-doctor why file:line --path DIR [--python PATH] [--format json] [--expand]
+async-doctor playbook                                # print the agent triage playbook bundled with this binary
 async-doctor install-skill [--force] --path DIR      # install .agents/skills/async-doctor + .claude/skills symlink
 async-doctor cache dir                               # print resolved on-disk cache directory
 async-doctor cache clean                             # remove all cached scan reports and package summaries

@@ -87,6 +87,7 @@ fn run() -> anyhow::Result<ExitCode> {
             include_non_production,
             show_unresolved,
         ),
+        Some(Command::Playbook) => help_cmd::run_playbook(),
         Some(Command::InstallSkill { path, force }) => skill_cmd::run_install_skill(&path, force),
         Some(Command::Cache { action }) => cache_cmd::run_cache(action),
         None => run_scan(cli),

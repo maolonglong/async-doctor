@@ -151,6 +151,8 @@ pub enum Command {
         #[arg(long)]
         show_unresolved: bool,
     },
+    /// Print the agent triage playbook bundled with this binary (Markdown).
+    Playbook,
     /// Install the bundled async-doctor agent skill (.agents/skills + .claude/skills symlink).
     InstallSkill {
         /// Target project directory (default: current directory).

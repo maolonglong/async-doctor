@@ -51,7 +51,8 @@ f-strings, is never a comment), consuming `Report.ignore_candidate_files`
 directly with no process-global state),
 git `--changed` / baseline filters (`changed.rs`, `baseline.rs`), text /
 Markdown / JSON / SARIF reporters (`text/`, `markdown.rs`, `sarif.rs`),
-`explain` / `why` (`help_cmd.rs`), `install-skill` (`skill_cmd.rs`), and
+`explain` / `why` / `playbook` (`help_cmd.rs`; the playbook text is
+`playbook.md`, bundled with `include_str!`), `install-skill` (`skill_cmd.rs`), and
 `cache clean` / `cache dir` (`cache_cmd.rs`). Depends
 on `async_doctor_ty` for scanning and `async_doctor_core` for report types.
 `Report.scope` is set here after the scan (never from the whole-scan cache):
@@ -263,7 +264,8 @@ the file-length ceiling.
 
 ### `skills/`
 
-User-facing product skill at `skills/async-doctor/SKILL.md` (`npx skills add`).
+User-facing product skill at `skills/async-doctor/SKILL.md` (`npx skills add`):
+a router to `--changed`, `async-doctor playbook`, `explain`, and `why`.
 Not a repo-dev skill; packaging excludes it from the wheel.
 
 ### `.agents/skills/`

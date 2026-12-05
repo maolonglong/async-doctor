@@ -442,8 +442,22 @@ fn packaging_hooks_action_release_gate_and_skill_decision_tree_invariants() {
     assert!(release.contains("scripts/check_docs.py"));
     assert!(release.contains("scripts/check_rust_file_length.sh"));
 
+    // SKILL.md routes; the evidence-bounded repair workflow lives in the
+    // playbook the binary prints, so it always matches the scanner version.
     let skill = fs::read_to_string(root.join("skills/async-doctor/SKILL.md")).expect("SKILL.md");
-    assert!(skill.contains("Decision Tree"));
-    assert!(skill.contains("sinkSites"));
-    assert!(skill.contains("session.execute"));
+    assert!(skill.contains("async-doctor playbook"));
+    assert!(skill.contains("scope.status"));
+    let out = bin().arg("playbook").output().expect("run playbook");
+    assert_eq!(out.status.code(), Some(0));
+    let playbook = String::from_utf8_lossy(&out.stdout);
+    assert!(playbook.starts_with("# async-doctor triage playbook"));
+    for required in [
+        "sinkSites",
+        "session.execute",
+        "toolVersion",
+        "**Withheld**",
+        "**Done when**",
+    ] {
+        assert!(playbook.contains(required), "playbook lacks {required}");
+    }
 }
