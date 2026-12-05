@@ -224,7 +224,9 @@ production entries awaiting non-production helpers still report findings.
 
 Static builtin sink table (`stdlib/` for stdlib/builtins rows + normalization,
 type-based third-party families in `third_party/`), structured async-twin table
-(`async_twin.rs`), and rule doc anchors into `docs/rules.md` (`docs.rs`). No
+(`async_twin.rs`), and rule docs (`docs/`: `RuleDoc` with its `RuleKind`
+evidence boundary and pre-edit `check`, table in `docs/table.rs`, anchors into
+`docs/rules.md`). No
 analysis logic. Builtin sinks supply no repair hint; rule explanations remain
 available independently of a repair. Structured twins describe resolved
 same-package availability, not semantically equivalent replacements.

@@ -1,59 +1,12 @@
-//! Long-form rule help for `async-doctor explain` and docs anchors.
-//!
-//! Absolute docs URLs point at the public GitHub tree so installed binaries
-//! still have a clickable link.
+//! The built-in [`RuleDoc`] table.
 
-/// Canonical rules document on GitHub (main branch).
-pub const DOCS_RULES_BASE: &str =
-    "https://github.com/maolonglong/async-doctor/blob/main/docs/rules.md";
-
-/// Stable documentation for one built-in rule.
-#[derive(Debug, Clone, Copy)]
-pub struct RuleDoc {
-    pub id: &'static str,
-    pub title: &'static str,
-    /// One-line summary for agents and compact CLI output.
-    pub summary: &'static str,
-    /// Diagnostic explanation and limits of the available evidence.
-    pub body: &'static str,
-    /// Proven local protocol correction, or empty when no edit is established.
-    pub fix: &'static str,
-}
-
-impl RuleDoc {
-    /// Markdown / URL fragment, e.g. `#blocking-sleep`.
-    pub fn docs_anchor(&self) -> String {
-        format!("#{}", self.id)
-    }
-
-    /// Absolute docs URL for agents and installed binaries.
-    pub fn docs_url(&self) -> String {
-        format!("{DOCS_RULES_BASE}{}", self.docs_anchor())
-    }
-
-    /// Full text printed by `async-doctor explain <rule-id>`.
-    /// Omits the repair section when [`Self::fix`] is empty.
-    pub fn explain_text(&self) -> String {
-        let correction = if self.fix.is_empty() {
-            String::new()
-        } else {
-            format!("\n\nHow to fix\n{}", self.fix)
-        };
-        format!(
-            "{id} — {title}\n\n{summary}\n\nWhy it matters\n{body}{correction}\n\nDocs: {url}\n",
-            id = self.id,
-            title = self.title,
-            summary = self.summary,
-            body = self.body,
-            url = self.docs_url(),
-        )
-    }
-}
+use super::{RuleDoc, RuleKind};
 
 /// Built-in rules that agents and `explain` can look up.
 pub static RULE_DOCS: &[RuleDoc] = &[
     RuleDoc {
         id: "blocking-sleep",
+        kind: RuleKind::Blocking,
         title: "Blocking sleep on the event loop",
         summary: "`time.sleep` (and similar) freezes every task sharing the loop.",
         body: "\
@@ -61,9 +14,13 @@ While `time.sleep` runs, the asyncio event loop cannot schedule other coroutines
 so other tasks sharing that thread are delayed for the duration of the sleep.\n\
 This can increase latency and cause timeouts in otherwise unrelated work.",
         fix: "",
+        check: "\
+- Why the sleep exists: backoff, rate limit, polling interval, or a deliberate stall.\n\
+- Which sync and async callers share the containing function (`sampleSyncCaller`, plus external and dynamic callers).",
     },
     RuleDoc {
         id: "blocking-socket",
+        kind: RuleKind::Blocking,
         title: "Blocking socket / DNS / SSL",
         summary: "Sync socket, DNS, `SSLContext.wrap_socket` / `SSLSocket`, or `smtplib` / `ftplib` stalls the loop.",
         body: "\
@@ -72,9 +29,13 @@ BSD sockets, blocking DNS, TLS handshakes/reads/writes, and sync `smtplib` /\n\
 event-loop thread, those waits prevent it from scheduling other tasks until\n\
 the synchronous call returns.",
         fix: "",
+        check: "\
+- Who creates and owns the socket / SSL object, and its timeout settings.\n\
+- Whether sync code or other threads share that object.",
     },
     RuleDoc {
         id: "blocking-http",
+        kind: RuleKind::Blocking,
         title: "Blocking HTTP / RPC / cloud client",
         summary: "Sync HTTP, RPC, messaging, and cloud/AI/vector SDKs (`urllib`, `http.client`, `requests`, sync `httpx` / `httpx2`, `boto3`, `openai`, `anthropic`, `groq`, `ollama`, `qdrant_client`, `elasticsearch`, `kafka`, `confluent_kafka`, sync `grpc`) block the loop.",
         body: "\
@@ -83,9 +44,14 @@ HTTP clients, RPC stubs, and cloud/AI/search/vector/messaging SDKs hold the even
 loop for the duration of a blocking wait when called on its thread. Other tasks\n\
 cannot make progress on that loop during the wait.",
         fix: "",
+        check: "\
+- The client object's lifetime (per call, module global, injected) and its timeout and retry settings.\n\
+- Which sync callers share the client or the containing function.\n\
+- What the installed SDK version documents about its async client, if it has one.",
     },
     RuleDoc {
         id: "blocking-subprocess",
+        kind: RuleKind::Blocking,
         title: "Blocking subprocess",
         summary: "`subprocess.run` / `Popen.wait` / `os.system` / `os.waitpid` block until exit.",
         body: "\
@@ -93,9 +59,13 @@ Waiting on a child process from the event-loop thread prevents other tasks from\
 running for the duration of that blocking wait. The delay depends on the child's\n\
 state and the operation being performed.",
         fix: "",
+        check: "\
+- Expected child duration and output volume.\n\
+- What cancelling the async entry should do to the child: kill, wait, or detach.",
     },
     RuleDoc {
         id: "blocking-file",
+        kind: RuleKind::Blocking,
         title: "Blocking file / path IO",
         summary: "`open`, `io` / `os` file IO, `pathlib.Path`, `importlib.resources`, `shutil`, walks, archives, and `input` block on IO.",
         body: "\
@@ -106,9 +76,13 @@ reads, `shutil` copies/archives, `glob`, `zipfile` / `tarfile`, and blocking\n\
 the event-loop thread, these operations delay every task sharing that loop\n\
 until the synchronous call returns.",
         fix: "",
+        check: "\
+- File size, filesystem (local, network, container overlay), and whether the IO runs once at startup or per request.\n\
+- Whether a file handle opened in one thread is used in another.",
     },
     RuleDoc {
         id: "blocking-lock",
+        kind: RuleKind::Blocking,
         title: "Blocking thread lock / queue / future",
         summary: "Threading locks, queues, `Future.result`/`exception`, and `Executor.map`/`wait`.",
         body: "\
@@ -119,9 +93,12 @@ on contention, queue state, and whether the awaited thread work is complete.\n\
 Completed Future reads and literal nonpositive-timeout polls do not wait for\n\
 completion; this does not make their receiver or argument evaluation safe.",
         fix: "",
+        check: "\
+- Which threads contend on the lock, queue, or future, and whether the awaited work can still be running when the loop reaches this call.",
     },
     RuleDoc {
         id: "blocking-db",
+        kind: RuleKind::Blocking,
         title: "Blocking database / cache driver",
         summary: "Sync SQL, document, and KV database drivers (`sqlite3`, `psycopg`, `pymysql`, `pymongo`, sync `redis` / `RedisCluster`, sync `valkey`, sync `sqlalchemy` / `sqlmodel`) block on queries.",
         body: "\
@@ -131,9 +108,14 @@ from running for its duration. Stateful sessions and connections also carry\n\
 transaction state and thread or task ownership constraints; the blocking\n\
 diagnosis does not establish a safe driver, ownership, or transaction change.",
         fix: "",
+        check: "\
+- The session / connection path from creation through commit or rollback and close.\n\
+- Transaction scope, thread or task affinity, and every caller that shares the handle.\n\
+- What the installed driver version documents about cross-thread use and its async API.",
     },
     RuleDoc {
         id: "blocking-cpu",
+        kind: RuleKind::Candidate,
         title: "Slow CPU-bound password KDF (candidate only)",
         summary: "Password KDFs (`bcrypt`, `argon2`, `hashlib.pbkdf2_hmac`, `hashlib.scrypt`) are intentionally slow; reported as candidates.",
         body: "\
@@ -143,9 +125,12 @@ parameters and call frequency vary by environment, async-doctor reports them\n\
 strictly as `slow-kdf` candidates — never findings, and never failing the exit\n\
 code by default.",
         fix: "",
+        check: "\
+- Configured cost parameters (rounds, memory) and how often the hot path calls it.",
     },
     RuleDoc {
         id: "unresolved-call",
+        kind: RuleKind::Candidate,
         title: "Unresolved call (candidate only)",
         summary: "Dynamic dispatch could not be proven; reported as a candidate.",
         body: "\
@@ -153,9 +138,13 @@ When the callee cannot be resolved statically, async-doctor does not invent a\n\
 finding. Candidates need human or agent judgment and never fail the exit code\n\
 by themselves.",
         fix: "",
+        check: "\
+- `environment.unresolvedThirdPartyModules`: rerun with the project venv active when packages are missing.\n\
+- The dispatch site: which concrete callee runs, read from the code.",
     },
     RuleDoc {
         id: "offload-has-async-twin",
+        kind: RuleKind::Advice,
         title: "Offload has an async twin (advice)",
         summary: "Offloaded sync client work has a same-package async twin available.",
         body: "\
@@ -166,9 +155,12 @@ its dependency requirements resolved. This records API availability, not\n\
 semantic equivalence or a recommendation to change clients or remove the\n\
 offload. It is advice only and never fails the exit code.",
         fix: "",
+        check: "\
+- The offload already keeps this work off the loop. Compare the async API's timeouts, retries, connection pooling, and error types before treating availability as a reason to change.",
     },
     RuleDoc {
         id: "nested-event-loop",
+        kind: RuleKind::Protocol,
         title: "Nested event loop",
         summary: "`asyncio.run` / `run_until_complete` / `anyio.run` / `trio.run` inside async code.",
         body: "\
@@ -180,9 +172,13 @@ Sites under a proven \"no running loop\" guard are dropped (not even candidates)
 `not loop.is_running()`, and similar helpers. Other conditional nested-loop sites\n\
 remain findings with normal branch conditions.",
         fix: "",
+        check: "\
+- Whether production reaches the function with a running loop, or only from a CLI, script, or worker thread.\n\
+- Who should own the event loop for this call.",
     },
     RuleDoc {
         id: "offload-coroutine",
+        kind: RuleKind::Protocol,
         title: "Offload of a coroutine function",
         summary: "Offload target creates a coroutine object instead of executing its body in the worker.",
         body: "\
@@ -192,9 +188,12 @@ object; the offload does not await it. Async-generator functions are excluded:\n
 they create async iterators whose bodies execute during later async iteration,\n\
 not during offload.",
         fix: "",
+        check: "\
+- Whether the target's work belongs on the loop (awaited) or in a sync function for the worker, across every caller of the target.",
     },
     RuleDoc {
         id: "sync-with-async-cm",
+        kind: RuleKind::Protocol,
         title: "Sync with on an async-only context manager",
         summary: "Sync `with` enters an async-only context manager (`__aenter__` without `__enter__`).",
         body: "\
@@ -209,9 +208,13 @@ A coroutine object is not a context manager; those sites report\n\
   to invoke its supported async context protocol. This addresses only the\n\
   protocol mismatch; it does not authorize converting the containing API or\n\
   establish the surrounding resource lifetime or control flow.",
+        check: "\
+- The object at the `with` is the async-only type named in the chain.\n\
+- The containing function is already `async def`; otherwise the local correction does not apply.",
     },
     RuleDoc {
         id: "sync-for-async-iterable",
+        kind: RuleKind::Protocol,
         title: "Sync iteration over an async-only iterable",
         summary: "Sync `for` or comprehension iterates over an async-only iterable (`__aiter__` without `__iter__`).",
         body: "\
@@ -225,9 +228,13 @@ not implement either iteration protocol; those sites report `unawaited-coroutine
   comprehension (`[... async for ... in ...]`) on the same object to invoke its\n\
   supported async iteration protocol. This addresses only the protocol mismatch;\n\
   it does not authorize converting the containing API or establish control flow.",
+        check: "\
+- The iterated object is the async-only type named in the chain.\n\
+- The containing function is already `async def`; otherwise the local correction does not apply.",
     },
     RuleDoc {
         id: "eager-offload-call",
+        kind: RuleKind::Protocol,
         title: "Eager call inside offload boundary",
         summary: "Offload receives `fn(...)` instead of `fn`, running `fn` on the loop and passing a non-callable result.",
         body: "\
@@ -237,9 +244,12 @@ to a worker thread. Writing `to_thread(fn(x))` runs `fn(x)` synchronously on the
 event loop and then passes its non-callable return value to the worker, raising\n\
 `TypeError` at runtime.",
         fix: "",
+        check: "\
+- Whether the call returns the callable intended for the worker (a factory), or the call itself was meant to run in the worker.",
     },
     RuleDoc {
         id: "unawaited-coroutine",
+        kind: RuleKind::Protocol,
         title: "Unawaited coroutine object",
         summary: "A coroutine is discarded or used directly as an iteration/context protocol without awaiting its result.",
         body: "\
@@ -251,9 +261,13 @@ Using that object directly in a loop, comprehension, or `with` raises `TypeError
 iterable or context manager. The diagnostic does not establish the intended\n\
 scheduling or resource lifetime.",
         fix: "",
+        check: "\
+- The discarded object is the coroutine from the resolved `async def`.\n\
+- From the callers: whether its work should be awaited, scheduled with an owner, or not started.",
     },
     RuleDoc {
         id: "dangling-task",
+        kind: RuleKind::Advice,
         title: "Fire-and-forget task without a stored reference (advice)",
         summary: "Bare `asyncio.create_task` / `ensure_future` discards the returned `Task`.",
         body: "\
@@ -264,9 +278,12 @@ can go unobserved. The discarded handle does not establish the intended\n\
 background-task ownership or lifetime. This is correctness advice and never\n\
 fails the exit code.",
         fix: "",
+        check: "\
+- Who should own the task's lifetime and exceptions (a `TaskGroup`, a stored set, the caller), and whether shutdown must wait for it.",
     },
     RuleDoc {
         id: "ephemeral-async-client",
+        kind: RuleKind::Advice,
         title: "Per-request or per-iteration async HTTP client (advice)",
         summary: "`httpx.AsyncClient` / `httpx2.AsyncClient` / `aiohttp.ClientSession` is created and torn down per route call or loop turn.",
         body: "\
@@ -277,9 +294,12 @@ TCP/TLS handshake work and port pressure under load. The scan does not measure\n
 connection reuse or establish the appropriate client lifetime. This is performance\n\
 advice and never fails the exit code.",
         fix: "",
+        check: "\
+- Whether a long-lived client already exists (app state, lifespan, dependency injection), and whether per-request settings (auth, base URL, proxies) require a fresh client.",
     },
     RuleDoc {
         id: "shared-async-session",
+        kind: RuleKind::Advice,
         title: "Concurrent sharing of a stateful async DB session (advice)",
         summary: "A single `AsyncSession` or async DB connection is passed to multiple concurrent tasks.",
         body: "\
@@ -289,9 +309,12 @@ connection and are not safe for concurrent use across `asyncio.gather` or\n\
 `TaskGroup` tasks (raising `InvalidRequestError` or corrupting protocol state at\n\
 runtime). This is correctness advice and never fails the exit code.",
         fix: "",
+        check: "\
+- That the same session object reaches concurrently running tasks, and its transaction scope.",
     },
     RuleDoc {
         id: "offload-stateful-session",
+        kind: RuleKind::Advice,
         title: "Offload of a bound stateful sync DB session or connection method (advice)",
         summary: "A bound method of `sqlalchemy.orm.Session`, `sqlmodel.Session`, or `sqlite3.Connection` / `Cursor` is dispatched directly to a worker thread.",
         body: "\
@@ -304,9 +327,12 @@ passes an existing handle across a thread boundary. That call does not establish
 the handle's origin thread, overlapping use, or intended transaction ownership.\n\
 This is correctness advice and never fails the exit code.",
         fix: "",
+        check: "\
+- Which thread created the session / connection, and what the installed driver documents about cross-thread use.",
     },
     RuleDoc {
         id: "useless-local-async-lock",
+        kind: RuleKind::Advice,
         title: "Unshared per-call async lock or semaphore (advice)",
         summary: "`asyncio.Lock` / `Semaphore` is freshly constructed per call inside `async def` without sharing across tasks or closures.",
         body: "\
@@ -318,123 +344,7 @@ call. No concurrent caller can contend on that instance, so mutual exclusion or\
 concurrency limiting is a no-op. Locks shared with nested closures or passed to\n\
 helper tasks are excluded. This is correctness advice and never fails the exit code.",
         fix: "",
+        check: "\
+- What the lock was meant to protect, and which concurrent callers must share one instance.",
     },
 ];
-
-/// Look up a rule by id (`blocking-sleep`) or docs anchor (`#blocking-sleep`).
-pub fn rule_doc(id_or_anchor: &str) -> Option<&'static RuleDoc> {
-    let id = id_or_anchor.strip_prefix('#').unwrap_or(id_or_anchor);
-    RULE_DOCS.iter().find(|r| r.id == id)
-}
-
-/// Docs anchor string for a rule id (always `#<id>`, even if unknown).
-pub fn docs_anchor_for(rule: &str) -> String {
-    match rule_doc(rule) {
-        Some(doc) => doc.docs_anchor(),
-        None => format!("#{rule}"),
-    }
-}
-
-/// Absolute docs URL for a rule id.
-pub fn docs_url_for(rule: &str) -> String {
-    match rule_doc(rule) {
-        Some(doc) => doc.docs_url(),
-        None => format!("{DOCS_RULES_BASE}#{rule}"),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_stdlib_rule_constant_has_docs() {
-        use crate::{
-            RULE_BLOCKING_CPU, RULE_BLOCKING_DB, RULE_BLOCKING_FILE, RULE_BLOCKING_HTTP,
-            RULE_BLOCKING_LOCK, RULE_BLOCKING_SLEEP, RULE_BLOCKING_SOCKET,
-            RULE_BLOCKING_SUBPROCESS, RULE_DANGLING_TASK, RULE_EAGER_OFFLOAD_CALL,
-            RULE_EPHEMERAL_ASYNC_CLIENT, RULE_NESTED_EVENT_LOOP, RULE_OFFLOAD_COROUTINE,
-            RULE_OFFLOAD_HAS_ASYNC_TWIN, RULE_OFFLOAD_STATEFUL_SESSION, RULE_SHARED_ASYNC_SESSION,
-            RULE_SYNC_FOR_ASYNC_ITERABLE, RULE_SYNC_WITH_ASYNC_CM, RULE_UNAWAITED_COROUTINE,
-            RULE_USELESS_LOCAL_ASYNC_LOCK, STDLIB_SINKS, THIRD_PARTY_SINKS,
-        };
-        for id in [
-            RULE_BLOCKING_SLEEP,
-            RULE_BLOCKING_SOCKET,
-            RULE_BLOCKING_HTTP,
-            RULE_BLOCKING_SUBPROCESS,
-            RULE_BLOCKING_FILE,
-            RULE_BLOCKING_LOCK,
-            RULE_BLOCKING_DB,
-            RULE_BLOCKING_CPU,
-            RULE_OFFLOAD_HAS_ASYNC_TWIN,
-            RULE_NESTED_EVENT_LOOP,
-            RULE_OFFLOAD_COROUTINE,
-            RULE_SYNC_WITH_ASYNC_CM,
-            RULE_SYNC_FOR_ASYNC_ITERABLE,
-            RULE_EAGER_OFFLOAD_CALL,
-            RULE_UNAWAITED_COROUTINE,
-            RULE_DANGLING_TASK,
-            RULE_EPHEMERAL_ASYNC_CLIENT,
-            RULE_SHARED_ASYNC_SESSION,
-            RULE_OFFLOAD_STATEFUL_SESSION,
-            RULE_USELESS_LOCAL_ASYNC_LOCK,
-        ] {
-            assert!(rule_doc(id).is_some(), "missing RuleDoc for {id}");
-        }
-        for sink in STDLIB_SINKS.iter().chain(THIRD_PARTY_SINKS.iter()) {
-            assert!(
-                rule_doc(sink.rule).is_some(),
-                "sink {} references undocumented rule {}",
-                sink.qualname,
-                sink.rule
-            );
-        }
-
-        let rules_md = include_str!("../../../docs/rules.md");
-        assert!(
-            rules_md.lines().count() <= 500,
-            "docs/rules.md must stay <= 500 lines"
-        );
-        for doc in RULE_DOCS {
-            let heading = format!("## {}", doc.id);
-            assert!(
-                rules_md.lines().any(|line| line.trim() == heading),
-                "docs/rules.md missing heading `{heading}`"
-            );
-        }
-    }
-
-    #[test]
-    fn explain_keeps_diagnosis_and_url_without_an_unsupported_fix() {
-        let text = rule_doc("blocking-sleep").unwrap().explain_text();
-        assert!(text.contains("time.sleep"));
-        assert!(text.contains("Why it matters"));
-        assert!(!text.contains("How to fix"));
-        assert!(text.contains("#blocking-sleep"));
-        assert!(
-            text.contains("https://github.com/maolonglong/async-doctor/blob/main/docs/rules.md")
-        );
-    }
-
-    #[test]
-    fn only_async_only_protocol_rules_offer_local_corrections() {
-        for doc in RULE_DOCS {
-            assert!(!doc.summary.is_empty(), "{} needs a summary", doc.id);
-            assert!(!doc.body.is_empty(), "{} needs an explanation", doc.id);
-            let text = doc.explain_text();
-            let protocol = match doc.id {
-                "sync-with-async-cm" => "async with",
-                "sync-for-async-iterable" => "async for",
-                _ => {
-                    assert!(doc.fix.is_empty(), "{} must not prescribe a repair", doc.id);
-                    assert!(!text.contains("How to fix"), "{}: {text}", doc.id);
-                    continue;
-                }
-            };
-            assert!(doc.fix.contains(protocol), "{}: {}", doc.id, doc.fix);
-            assert!(doc.fix.contains("same object"), "{}: {}", doc.id, doc.fix);
-            assert!(text.contains("How to fix"), "{}: {text}", doc.id);
-        }
-    }
-}

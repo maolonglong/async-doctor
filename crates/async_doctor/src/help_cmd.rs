@@ -20,12 +20,24 @@ use crate::text::{write_advice, write_candidate, write_finding};
 const WHY_GROUP_CAP_THRESHOLD: usize = 5;
 const WHY_GROUP_SHOWN: usize = 3;
 
-pub fn run_explain(rule: &str) -> anyhow::Result<ExitCode> {
+pub fn run_explain(rule: Option<&str>) -> anyhow::Result<ExitCode> {
+    let mut out = std::io::stdout().lock();
+    let Some(rule) = rule else {
+        for doc in async_doctor_rules::RULE_DOCS {
+            writeln!(
+                out,
+                "{:<26} {:<9} {}",
+                doc.id,
+                doc.kind.label(),
+                doc.summary
+            )?;
+        }
+        return Ok(ExitCode::from(EXIT_OK as u8));
+    };
     let Some(doc) = rule_doc(rule) else {
         let known: Vec<&str> = async_doctor_rules::RULE_DOCS.iter().map(|r| r.id).collect();
         bail!("unknown rule `{rule}`.\nKnown rules: {}", known.join(", "));
     };
-    let mut out = std::io::stdout().lock();
     write!(out, "{}", doc.explain_text())?;
     Ok(ExitCode::from(EXIT_OK as u8))
 }
@@ -95,9 +107,12 @@ pub fn run_why(
                 if let Some(doc) = rule_doc(id) {
                     json!({
                         "id": doc.id,
+                        "kind": doc.kind.label(),
                         "title": doc.title,
                         "summary": doc.summary,
                         "body": doc.body,
+                        "evidenceBoundary": doc.kind.evidence_boundary(),
+                        "check": doc.check,
                         "fix": if *has_correction { doc.fix } else { "" },
                         "docsAnchor": doc.docs_anchor(),
                         "docsUrl": doc.docs_url(),

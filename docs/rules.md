@@ -1,7 +1,11 @@
 # async-doctor rules
 
-Stable rule ids for findings, candidates, and advice. Use `async-doctor explain <rule-id>`
-for terminal rule help. Inline suppressions: `# async-doctor: ignore[<rule-id>]: <reason>`.
+Stable rule ids for findings, candidates, and advice. This page owns detection
+scope. `async-doctor explain <rule-id>` owns the agent-facing guidance: the
+rule's kind, what its diagnosis proves and does not prove, and the checks to
+make before editing (source: `crates/async_doctor_rules/src/docs/table.rs`).
+`async-doctor explain` lists every rule. Inline suppressions:
+`# async-doctor: ignore[<rule-id>]: <reason>`.
 
 **Diagnosis and repair:** a proven problem remains reportable without a
 prescribed repair. An empty `fix.hint` means no recommended edit, not an absent

@@ -26,7 +26,7 @@ CLI flags: [cli.md](cli.md).
 | `chain[]` | shortest evidence chain (`file`, `line`, `text`) |
 | `conditions[]` | prove-only tags (see below) |
 | `fix` | always-present object with string `hint` and stable `fixGroupId`; `hint: ""` means no recommended edit; grouping remains available even without a recommendation |
-| `why` | runnable `async-doctor why file:line --path <cwd-relative>` (locations with spaces are quoted); empty on location-less entries. Running `async-doctor why <file:line> --format json` emits `{ schemaVersion, location: { file, line }, findings, candidates, advice, rules }` after applying inline suppressions |
+| `why` | runnable `async-doctor why file:line --path <cwd-relative>` (locations with spaces are quoted); empty on location-less entries. Running `async-doctor why <file:line> --format json` emits `{ schemaVersion, location: { file, line }, findings, candidates, advice, rules }` after applying inline suppressions; each `rules[]` entry carries `id`, `kind` (`blocking` / `protocol` / `advice` / `candidate`), `title`, `summary`, `body`, `evidenceBoundary`, `check`, `fix`, `docsAnchor`, `docsUrl` |
 
 ## Diagnosis and repair hints
 

@@ -76,6 +76,43 @@ fn explain_accepts_hash_anchor() {
 }
 
 #[test]
+fn explain_states_evidence_boundary_and_pre_edit_checks() {
+    let out = bin()
+        .args(["explain", "blocking-db"])
+        .output()
+        .expect("run");
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("[blocking]"), "{stdout}");
+    assert!(stdout.contains("What this proves"), "{stdout}");
+    assert!(stdout.contains("Does not prove"), "{stdout}");
+    assert!(stdout.contains("Check before editing"), "{stdout}");
+    assert!(stdout.contains("commit or rollback"), "{stdout}");
+    assert!(!stdout.contains("How to fix"), "{stdout}");
+}
+
+#[test]
+fn explain_without_rule_lists_every_rule_with_its_kind() {
+    let out = bin().arg("explain").output().expect("run");
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(stdout.lines().count(), async_doctor_rules::RULE_DOCS.len());
+    for (id, kind) in [
+        ("blocking-sleep", "blocking"),
+        ("unawaited-coroutine", "protocol"),
+        ("dangling-task", "advice"),
+        ("unresolved-call", "candidate"),
+    ] {
+        assert!(
+            stdout
+                .lines()
+                .any(|l| l.split_whitespace().take(2).eq([id, kind])),
+            "{id} {kind}: {stdout}"
+        );
+    }
+}
+
+#[test]
 fn json_includes_docs_url_chain_resolution_and_runnable_why() {
     let dir = fixture("m1_multihop");
     let out = bin()
