@@ -23,7 +23,7 @@ time {
 printf '\n[setup] Preparing Rust from rust-toolchain.toml\n'
 time {
     if ! command -v rustup >/dev/null 2>&1; then
-        curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs |
+        curl --compressed --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs |
             sh -s -- -y --profile minimal --default-toolchain none
     fi
     if [[ -f "${CARGO_HOME:-$HOME/.cargo}/env" ]]; then
@@ -38,7 +38,7 @@ printf '\n[setup] Preparing cargo-nextest\n'
 time {
     if ! command -v cargo-nextest >/dev/null 2>&1; then
         # The official installer selects the host architecture and verifies SHA-256.
-        curl --proto '=https' --tlsv1.2 -fsSL https://get.nexte.st/install.sh | sh -s --
+        curl --compressed --proto '=https' --tlsv1.2 -fsSL https://get.nexte.st/install.sh | sh -s --
     fi
     cargo nextest --version
 }
@@ -46,7 +46,7 @@ time {
 printf '\n[setup] Preparing Python packaging tools\n'
 time {
     if ! command -v uv >/dev/null 2>&1; then
-        curl --proto '=https' --tlsv1.2 -fsSL https://astral.sh/uv/install.sh | sh
+        curl --compressed --proto '=https' --tlsv1.2 -fsSL https://astral.sh/uv/install.sh | sh
     fi
     maturin_requirement="$(python3 - <<'PY'
 import tomllib
