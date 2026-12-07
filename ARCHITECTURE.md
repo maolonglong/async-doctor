@@ -88,8 +88,9 @@ collection (`functions.rs`, `pass2.rs` via `ruff_python_parser`, falling back to
 Salsa on BOM, coding cookies, non-UTF-8, or syntax errors; records
 `FunctionFact.end_line`, project-wide boto pre-scan, and `@property` name
 index), pass-2 typed edges (`pass2.rs` / `pass2/` — default parallel path caps
-workers at 16 (`ASYNC_DOCTOR_THREADS` override), schedules largest files first
-via a lock-free work queue with atomic 500-file RSS checks, clears
+workers at 16 (`ASYNC_DOCTOR_THREADS` override), schedules the largest files
+first within each 2,500-file window of the path-sorted catalog, merges each
+500-file batch in catalog order before checking RSS, clears
 `ParsedModule` ASTs after per-file visits and at wave-level 200-file intervals
 without cross-worker eviction, runs in coordinated Salsa waves rolling at 2,500
 files or when process RSS reaches 1,400 MiB (`ASYNC_DOCTOR_RSS_LIMIT_MB`
@@ -305,12 +306,13 @@ surface as exit 2 from the CLI.
 
 Targets and measured corpora: `docs/benchmark.md`. Warm path relies on the
 whole-scan cache; package cache only skips third-party re-parse. The default
-parallel pass 2 (up to 12 threads; `ASYNC_DOCTOR_THREADS=N` override) bounds
-memory via explicit `ParsedModule::clear` calls, 500-file incremental merges,
-and coordinated Salsa waves that roll at 2,500 files or 1,400 MiB RSS
-(`ASYNC_DOCTOR_RSS_LIMIT_MB=N`, `0` disables the RSS trigger), dropping the
-completed wave's shared `Arc<Zalsa>` and purging jemalloc arenas before
-starting the next. Optional `ASYNC_DOCTOR_PASS2_BATCH=N` / `locality` overrides
+parallel pass 2 uses up to 16 threads (`ASYNC_DOCTOR_THREADS=N` override).
+It clears parsed ASTs during extraction and merges results every 500 files.
+When work remains, it drops the shared Salsa DB and purges jemalloc arenas
+after 2,500 files on that DB or at 1,400 MiB RSS. The timing of a reset does
+not affect merge order. `ASYNC_DOCTOR_RSS_LIMIT_MB=N` overrides the soft
+threshold and `0` disables the RSS trigger. Optional
+`ASYNC_DOCTOR_PASS2_BATCH=N` / `locality` overrides
 wave sizing with serial batched resets. `ASYNC_DOCTOR_TIMING=1` prints phase
 spans on stderr.
 

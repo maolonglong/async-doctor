@@ -39,8 +39,8 @@ targets and these tables.
 | **Recall + AST clear + waves** (current) | 8.40s | 0.38s | 1.11 GiB | 5227 | 7421 | yes |
 
 Warm ≪ cold via the whole-scan report cache (content-hash keyed; skipped on
-single-file targets). Default pass-2 caps workers at 12 (`ASYNC_DOCTOR_THREADS`
-override), processes 500-file checkpoints with incremental result merging,
+single-file targets). Default pass-2 caps workers at 16 (`ASYNC_DOCTOR_THREADS`
+override), merges each 500-file batch before checking RSS,
 clears `ParsedModule` ASTs after per-file visits and at wave-level 200-file
 intervals, rolls coordinated Salsa waves at 2,500 files or 1,400 MiB process
 RSS (`ASYNC_DOCTOR_RSS_LIMIT_MB` override; `0` disables the RSS trigger), drops
@@ -136,6 +136,31 @@ No other findings, candidate, or advice payloads changed. See the
 This was a correctness audit, not a performance comparison; the historical
 timing tables are unchanged. Large `litellm` / `open-webui` audits were not run.
 
+### Pass-2 scheduling on macOS
+
+Release builds of `3bb570b` and the windowed scheduler ran on an 18-core
+Apple M5 Pro with 48 GiB RAM. Each value is the median of three sequential
+cold scans per build with the run order reversed in the middle round. Each
+cold scan used a fresh `XDG_CACHE_HOME`, the same corpus venv, and the default
+worker and RSS limits. The OS file cache was left in place. macOS `/usr/bin/time -l`
+measured wall time, cumulative user plus system CPU time, and peak process RSS.
+File counts are from the JSON reports.
+
+| Corpus | Files | Wall time (s), before → after | CPU time (s), before → after | Peak RSS (GiB), before → after |
+| --- | ---: | ---: | ---: | ---: |
+| Internal monorepo | 4,615 | 12.58 → 12.36 | 95.69 → 89.73 | 2.81 → 2.38 |
+| LiteLLM | 2,399 | 3.48 → 3.91 | 28.11 → 28.15 | 1.50 → 1.41 |
+| Open WebUI | 290 | 1.83 → 1.56 | 7.76 → 7.57 | 1.15 → 1.15 |
+
+The new schedule cut median peak RSS by 15% on the monorepo. On LiteLLM
+it saved 6% peak RSS and added 0.43 s of wall time. Open WebUI fits in a
+single batch and showed little change in peak RSS. The three corpora above
+and the pinned HTTPX, Starlette, and FastAPI corpora produced byte-identical
+JSON across builds and on a subsequent whole-scan cache hit. All six reports
+were complete and untruncated. On the two larger corpora, eight-worker runs
+also matched the baseline both with the RSS trigger forced at every batch
+and with the trigger disabled.
+
 ## Reproduce
 
 ```bash
@@ -154,7 +179,7 @@ BENCH_ONLY=httpx,fastapi ./bench/run.sh   # subset
 BENCH_FORCE_INSTALL=1 ./bench/run.sh      # re-run uv installs
 BENCH_STRICT=1 ./bench/run.sh             # fail closed on validation/parity
 ASYNC_DOCTOR_TIMING=1 …                  # phase spans on stderr
-ASYNC_DOCTOR_THREADS=N …                 # override Pass-1/2/follow thread cap (default <=12)
+ASYNC_DOCTOR_THREADS=N …                 # override Pass-2/follow thread cap (default <=16)
 ASYNC_DOCTOR_RSS_LIMIT_MB=N …            # Pass-2 RSS wave roll threshold in MiB (default 1400, 0=off)
 ASYNC_DOCTOR_PASS2_BATCH=N|locality      # lower peak RSS (slower cold)
 ```

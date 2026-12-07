@@ -13,7 +13,7 @@ pub(crate) use merge::{BaseFnPatch, Pass2FileResult, merge_pass2_results};
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_doctor_core::{FunctionFact, FunctionId, ProjectFacts};
 use ruff_db::files::system_path_to_file;
@@ -32,7 +32,7 @@ use super::ctx::{DefKey, FileCtx, TaskTargets};
 use super::functions::{Pass1FileOutcome, collect_functions_standalone};
 use super::panic_util::panic_message;
 
-/// Cap default Pass-1 / Pass-2 worker count. Override via
+/// Cap the default Pass-2 and third-party follow worker count. Override via
 /// `ASYNC_DOCTOR_THREADS` for benchmarking.
 const DEFAULT_MAX_PASS_THREADS: usize = 16;
 
@@ -219,9 +219,7 @@ pub(crate) struct Pass2FileSpec {
     pub byte_len: usize,
 }
 
-/// Run Pass 2 in parallel using LPT (largest-file-first) lock-free scheduling,
-/// rolling coordinated Salsa waves when either `PASS2_WAVE_FILES` or the soft
-/// RSS ceiling is reached (without artificial mid-wave join barriers).
+/// Schedule nearby files together and merge fixed batches independently of Salsa resets.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_pass2_parallel_merging(
     base_db: &mut AsyncDoctorDb,
@@ -246,26 +244,21 @@ pub(crate) fn run_pass2_parallel_merging(
     }
     let nthreads = pass_thread_count(files.len());
 
-    // Schedule largest files first (LPT) so heavy files start at t=0 on
-    // separate cores instead of becoming tail stragglers.
-    let mut remaining: Vec<usize> = (0..files.len()).collect();
-    remaining.sort_by(|&a, &b| {
-        files[b]
-            .byte_len
-            .cmp(&files[a].byte_len)
-            .then_with(|| a.cmp(&b))
-    });
+    // The catalog is in path order. Bound largest-first scheduling to a wave-sized
+    // window so unrelated heavy modules from across the project do not all load at once.
+    let mut schedule: Vec<usize> = (0..files.len()).collect();
+    for window in schedule.chunks_mut(PASS2_WAVE_FILES) {
+        window.sort_unstable_by_key(|&i| (std::cmp::Reverse(files[i].byte_len), i));
+    }
 
-    let mut offset = 0usize;
-    while offset < remaining.len() {
-        let wave_end = (offset + PASS2_WAVE_FILES).min(remaining.len());
-        let wave = &remaining[offset..wave_end];
+    let mut wave_files = 0;
+    let mut batches = schedule.chunks(PASS2_RSS_CHECK_CHUNK);
+    while let Some(batch) = batches.next() {
         let base_fn_len = facts.functions.len();
         let cursor = AtomicUsize::new(0);
-        let completed = AtomicUsize::new(0);
-        let stop_wave = AtomicBool::new(false);
+        let completed = AtomicUsize::new(wave_files);
 
-        let (wave_results, wave_taken) = {
+        let batch_results = {
             let shared = Pass2Shared {
                 functions: &facts.functions,
                 def_map,
@@ -278,28 +271,22 @@ pub(crate) fn run_pass2_parallel_merging(
                 followable_extra_roots,
                 package_meta,
             };
-            let wave_db_ref = &*base_db;
             let cursor_ref = &cursor;
             let completed_ref = &completed;
-            let stop_ref = &stop_wave;
             let shared_ref = &shared;
-            let mut indexed: Vec<(usize, Pass2FileResult)> = Vec::with_capacity(wave.len());
+            let mut indexed: Vec<(usize, Pass2FileResult)> = Vec::with_capacity(batch.len());
 
             std::thread::scope(|scope| {
-                let mut handles = Vec::with_capacity(nthreads.min(wave.len()));
-                for _ in 0..nthreads.min(wave.len()) {
-                    let mut worker_db = wave_db_ref.clone();
+                let mut handles = Vec::with_capacity(nthreads.min(batch.len()));
+                for _ in 0..nthreads.min(batch.len()) {
+                    let mut worker_db = base_db.clone();
                     handles.push(scope.spawn(move || {
                         let mut out = Vec::new();
                         loop {
-                            if stop_ref.load(Ordering::Relaxed) {
-                                break;
-                            }
                             let pos = cursor_ref.fetch_add(1, Ordering::Relaxed);
-                            if pos >= wave.len() {
+                            let Some(&file_idx) = batch.get(pos) else {
                                 break;
-                            }
-                            let file_idx = wave[pos];
+                            };
                             let result = match catch_unwind(AssertUnwindSafe(|| {
                                 extract_one_file(&worker_db, &files[file_idx], shared_ref)
                             })) {
@@ -317,13 +304,7 @@ pub(crate) fn run_pass2_parallel_merging(
                             if done.is_multiple_of(PASS2_WAVE_AST_CLEAR_INTERVAL) {
                                 worker_db.clear_parsed_modules_only();
                             }
-                            if done.is_multiple_of(PASS2_RSS_CHECK_CHUNK)
-                                && should_roll_wave_for_rss()
-                            {
-                                stop_ref.store(true, Ordering::Relaxed);
-                            }
                         }
-                        drop(worker_db);
                         out
                     }));
                 }
@@ -331,12 +312,10 @@ pub(crate) fn run_pass2_parallel_merging(
                     indexed.extend(h.join().expect("pass2 wave worker"));
                 }
             });
-            let taken = cursor.load(Ordering::Relaxed).min(wave.len());
-            indexed.sort_by_key(|(i, _)| *i);
-            (
-                indexed.into_iter().map(|(_, r)| r).collect::<Vec<_>>(),
-                taken,
-            )
+            // Follow targets use first-writer precedence. Keep merge order independent
+            // of worker completion and the RSS-triggered lifetime of the Salsa DB.
+            indexed.sort_unstable_by_key(|(i, _)| *i);
+            indexed.into_iter().map(|(_, result)| result).collect()
         };
         merge_pass2_results(
             facts,
@@ -345,10 +324,11 @@ pub(crate) fn run_pass2_parallel_merging(
             follow_targets,
             task_targets,
             base_fn_len,
-            wave_results,
+            batch_results,
         );
-        offset += wave_taken;
-        if offset < remaining.len() {
+        wave_files += batch.len();
+        if batches.len() > 0 && (wave_files >= PASS2_WAVE_FILES || should_roll_wave_for_rss()) {
+            wave_files = 0;
             base_db.clear_parsed_modules_only();
             *base_db = base_db.fresh_empty();
             crate::memory::release_freed_memory();
