@@ -146,7 +146,7 @@ repos:
         name: async-doctor
         entry: async-doctor
         language: python
-        additional_dependencies: ["async-doctor==0.1.9"]
+        additional_dependencies: ["async-doctor==0.1.10"]
         types_or: [python, pyi]
         pass_filenames: false
         require_serial: true
@@ -158,7 +158,7 @@ toolchain pinned in [rust-toolchain.toml](rust-toolchain.toml):
 ```yaml
 repos:
   - repo: https://github.com/maolonglong/async-doctor
-    rev: v0.1.9
+    rev: v0.1.10
     hooks:
       - id: async-doctor
 ```
