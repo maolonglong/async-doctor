@@ -159,6 +159,7 @@ fn scan_cache_invalidates_on_pyi_add_and_edit() {
 }
 
 #[test]
+#[cfg(unix)]
 fn ephemeral_tool_runner_path_pythons_skipped_for_system_dist_packages() {
     use crate::scan_path;
     use async_doctor_core::AnalyzeOptions;

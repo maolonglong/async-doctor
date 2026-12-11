@@ -12,7 +12,8 @@ use crate::sitepkgs::PackageMetaMemo;
 
 #[test]
 fn cross_package_follow_target_preserved_when_sibling_package_not_loaded() {
-    let shared_venv = fresh_cache_dir("shared-venv-site");
+    let ws = fresh_cache_dir("shared-venv-site");
+    let shared_venv = ws.join(".venv");
     let sp = shared_venv.join("lib/python3.12/site-packages");
     fs::create_dir_all(sp.join("liba")).unwrap();
     fs::create_dir_all(sp.join("liba-1.0.0.dist-info")).unwrap();
@@ -57,20 +58,20 @@ fn cross_package_follow_target_preserved_when_sibling_package_not_loaded() {
     .unwrap();
     fs::write(shared_venv.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
 
-    let proj1 = temp_project(&[(
-        "app.py",
+    let proj1 = ws.join("proj1");
+    let proj2 = ws.join("proj2");
+    fs::create_dir_all(&proj1).unwrap();
+    fs::create_dir_all(&proj2).unwrap();
+    fs::write(
+        proj1.join("app.py"),
         "import liba\nasync def route():\n    liba.entry()\n",
-    )]);
-    let proj2 = temp_project(&[(
-        "app.py",
+    )
+    .unwrap();
+    fs::write(
+        proj2.join("app.py"),
         "import liba\nasync def route():\n    liba.other_clean()\n",
-    )]);
-    // Link `.venv` in both projects to the shared venv.
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(&shared_venv, proj1.join(".venv")).unwrap();
-        std::os::unix::fs::symlink(&shared_venv, proj2.join(".venv")).unwrap();
-    }
+    )
+    .unwrap();
 
     let cache = fresh_cache_dir("cross-pkg-preserve");
     // Step 1: proj1 populates liba + libb in PackageCache.
@@ -95,9 +96,7 @@ fn cross_package_follow_target_preserved_when_sibling_package_not_loaded() {
         r3.findings
     );
 
-    let _ = fs::remove_dir_all(&proj1);
-    let _ = fs::remove_dir_all(&proj2);
-    let _ = fs::remove_dir_all(&shared_venv);
+    let _ = fs::remove_dir_all(&ws);
     let _ = fs::remove_dir_all(&cache);
 }
 
@@ -163,7 +162,8 @@ fn budget_skipped_does_not_double_count_across_waves() {
 
 #[test]
 fn package_cache_preserves_bound_method_param_guard_on_warm_run() {
-    let shared_venv = fresh_cache_dir("bound-guard-venv");
+    let ws = fresh_cache_dir("bound-guard-venv");
+    let shared_venv = ws.join(".venv");
     let sp = shared_venv.join("lib/python3.12/site-packages");
     fs::create_dir_all(sp.join("guardedpkg")).unwrap();
     fs::create_dir_all(sp.join("guardedpkg-1.0.0.dist-info")).unwrap();
@@ -208,12 +208,13 @@ fn package_cache_preserves_bound_method_param_guard_on_warm_run() {
     )
     .unwrap();
 
-    let proj1 = temp_project(&[(
-        "app.py",
+    let proj1 = ws.join("proj1");
+    fs::create_dir_all(&proj1).unwrap();
+    fs::write(
+        proj1.join("app.py"),
         "from guardedpkg.api import safe_api, unsafe_api\nasync def s():\n    safe_api()\nasync def u():\n    unsafe_api()\n",
-    )]);
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(&shared_venv, proj1.join(".venv")).unwrap();
+    )
+    .unwrap();
 
     let cache = fresh_cache_dir("bound-guard-cache");
     let cold = scan_path_with_cache(&proj1, Some(&cache)).unwrap();
@@ -248,8 +249,7 @@ fn package_cache_preserves_bound_method_param_guard_on_warm_run() {
         warm.candidates
     );
 
-    let _ = fs::remove_dir_all(&proj1);
-    let _ = fs::remove_dir_all(&shared_venv);
+    let _ = fs::remove_dir_all(&ws);
     let _ = fs::remove_dir_all(&cache);
 }
 
@@ -440,7 +440,8 @@ fn scan_fingerprint_invalidates_on_outside_extra_path_and_pth_changes() {
 
 #[test]
 fn warm_package_cache_preserves_zero_edge_init_and_dist_packages_file_paths() {
-    let venv = fresh_cache_dir("zero-edge-file-venv");
+    let ws = fresh_cache_dir("zero-edge-file-venv");
+    let venv = ws.join(".venv");
     let sp = venv.join("lib/python3.12/site-packages");
     let dp = venv.join("lib/python3.12/dist-packages");
     fs::create_dir_all(sp.join("zeropkg")).unwrap();
@@ -481,19 +482,20 @@ fn warm_package_cache_preserves_zero_edge_init_and_dist_packages_file_paths() {
     )
     .unwrap();
 
-    let proj1 = temp_project(&[(
-        "app.py",
+    let proj1 = ws.join("proj1");
+    let proj2 = ws.join("proj2");
+    fs::create_dir_all(&proj1).unwrap();
+    fs::create_dir_all(&proj2).unwrap();
+    fs::write(
+        proj1.join("app.py"),
         "import zeropkg, distpkg\nasync def h():\n    zeropkg.noop()\n    distpkg.noop()\n",
-    )]);
-    let proj2 = temp_project(&[(
-        "app.py",
+    )
+    .unwrap();
+    fs::write(
+        proj2.join("app.py"),
         "# warm pkg cache\nimport zeropkg, distpkg\nasync def h2():\n    zeropkg.noop()\n    distpkg.noop()\n",
-    )]);
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(&venv, proj1.join(".venv")).unwrap();
-        std::os::unix::fs::symlink(&venv, proj2.join(".venv")).unwrap();
-    }
+    )
+    .unwrap();
 
     let cache = fresh_cache_dir("zero-edge-file-cache");
     let cold = crate::extract_path_with_cache(&proj1, Some(&cache)).unwrap();
@@ -520,15 +522,14 @@ fn warm_package_cache_preserves_zero_edge_init_and_dist_packages_file_paths() {
         );
     }
 
-    let _ = fs::remove_dir_all(&proj1);
-    let _ = fs::remove_dir_all(&proj2);
-    let _ = fs::remove_dir_all(&venv);
+    let _ = fs::remove_dir_all(&ws);
     let _ = fs::remove_dir_all(&cache);
 }
 
 #[test]
 fn warm_package_cache_resolves_cross_package_callbacks_independent_of_pkg_order() {
-    let venv = fresh_cache_dir("cb-order-venv");
+    let ws = fresh_cache_dir("cb-order-venv");
+    let venv = ws.join(".venv");
     let sp = venv.join("lib/python3.12/site-packages");
     for d in [
         "ahop",
@@ -603,28 +604,29 @@ fn warm_package_cache_resolves_cross_package_callbacks_independent_of_pkg_order(
     .unwrap();
 
     // Seed: Wave 0 extracts ahop.hop + libb.sync_pos + libb.sync_kw; Wave 1 extracts liba.trigger (seeing libb in def_map!).
-    let seed_proj = temp_project(&[(
-        "app.py",
+    let seed_proj = ws.join("seed_proj");
+    let warm_proj = ws.join("warm_proj");
+    fs::create_dir_all(&seed_proj).unwrap();
+    fs::create_dir_all(&warm_proj).unwrap();
+    fs::write(
+        seed_proj.join("app.py"),
         concat!(
             "import ahop, libb\n",
             "async def seed_b():\n    libb.sync_pos()\n    libb.sync_kw()\n",
             "async def seed_a():\n    ahop.hop()\n",
         ),
-    )]);
+    )
+    .unwrap();
     // Warm: Wave 0 materializes liba BEFORE libb (`"liba" < "libb"`).
-    let warm_proj = temp_project(&[(
-        "app.py",
+    fs::write(
+        warm_proj.join("app.py"),
         concat!(
             "import liba, libb\n",
             "async def route_a():\n    liba.trigger()\n",
             "async def route_b():\n    libb.sync_pos()\n    libb.sync_kw()\n",
         ),
-    )]);
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(&venv, seed_proj.join(".venv")).unwrap();
-        std::os::unix::fs::symlink(&venv, warm_proj.join(".venv")).unwrap();
-    }
+    )
+    .unwrap();
 
     let cache = fresh_cache_dir("cb-order-cache");
     let seeded = scan_path_with_cache(&seed_proj, Some(&cache)).unwrap();
@@ -664,8 +666,6 @@ fn warm_package_cache_resolves_cross_package_callbacks_independent_of_pkg_order(
         warm.candidates
     );
 
-    let _ = fs::remove_dir_all(&seed_proj);
-    let _ = fs::remove_dir_all(&warm_proj);
-    let _ = fs::remove_dir_all(&venv);
+    let _ = fs::remove_dir_all(&ws);
     let _ = fs::remove_dir_all(&cache);
 }

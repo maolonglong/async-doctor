@@ -145,9 +145,7 @@ fn sarif_output_validates_against_2_1_0_schema() {
 fn sarif_uris_are_repo_root_relative_when_scanning_subdir() {
     // Scan a subdirectory of this git repo; URIs must include the path from
     // the repo toplevel (not just the basename relative to the scan root).
-    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
+    let repo = dunce::canonicalize(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."))
         .expect("repo root");
     let scan = repo.join("fixtures/m1_multihop");
     let out = bin()
@@ -173,7 +171,11 @@ fn sarif_uris_are_repo_root_relative_when_scanning_subdir() {
     let src = doc["runs"][0]["originalUriBaseIds"]["%SRCROOT%"]["uri"]
         .as_str()
         .unwrap();
-    let repo_uri = format!("file://{}/", repo.to_string_lossy().replace('\\', "/"));
+    let mut repo_slash = repo.to_string_lossy().replace('\\', "/");
+    if !repo_slash.starts_with('/') {
+        repo_slash = format!("/{repo_slash}");
+    }
+    let repo_uri = format!("file://{repo_slash}/");
     assert_eq!(src, repo_uri, "%SRCROOT% should point at git toplevel");
 }
 
@@ -212,8 +214,17 @@ fn sarif_third_party_hops_use_real_absolute_file_uri() {
                 art.get("uriBaseId").is_none(),
                 "third-party hop must not use uriBaseId: {art}"
             );
-            // The path after file:// must exist on disk.
-            let path = uri.trim_start_matches("file://");
+            // The path after file:// must exist on disk (strip the leading `/`
+            // before a Windows drive letter such as `/D:/...`).
+            let raw_path = uri.trim_start_matches("file://");
+            let path = if cfg!(windows)
+                && raw_path.starts_with('/')
+                && raw_path.as_bytes().get(2) == Some(&b':')
+            {
+                &raw_path[1..]
+            } else {
+                raw_path
+            };
             assert!(
                 std::path::Path::new(path).is_file(),
                 "SARIF third-party uri must point at a real file: {uri}"

@@ -133,7 +133,9 @@ fn install_skill_writes_agents_skill_and_claude_symlink() {
 
     let canonical = dir.path().join(".agents/skills/async-doctor/SKILL.md");
     assert!(canonical.is_file(), "expected {}", canonical.display());
-    let content = std::fs::read_to_string(&canonical).expect("read SKILL.md");
+    let content = std::fs::read_to_string(&canonical)
+        .expect("read SKILL.md")
+        .replace("\r\n", "\n");
     assert!(content.starts_with("---\nname: async-doctor\n"));
 
     let claude_link = dir.path().join(".claude/skills/async-doctor");
@@ -213,7 +215,9 @@ fn install_skill_force_overwrites_divergent_skill() {
         "stderr={}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let content = std::fs::read_to_string(&skill_file).unwrap();
+    let content = std::fs::read_to_string(&skill_file)
+        .unwrap()
+        .replace("\r\n", "\n");
     assert!(
         content.starts_with("---\nname: async-doctor\n"),
         "--force must overwrite divergent SKILL.md"
@@ -254,8 +258,12 @@ fn install_skill_updates_managed_claude_directory_copy() {
         stdout.contains("updated Claude skill copy") || stdout.contains("installed skill:"),
         "expected managed-copy update message, got: {stdout}"
     );
-    let agents_content = std::fs::read_to_string(agents.join("SKILL.md")).unwrap();
-    let claude_content = std::fs::read_to_string(claude.join("SKILL.md")).unwrap();
+    let agents_content = std::fs::read_to_string(agents.join("SKILL.md"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    let claude_content = std::fs::read_to_string(claude.join("SKILL.md"))
+        .unwrap()
+        .replace("\r\n", "\n");
     assert!(
         agents_content.starts_with("---\nname: async-doctor\n"),
         "agents SKILL.md must be refreshed"

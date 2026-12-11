@@ -22,12 +22,8 @@ const SARIF_SCHEMA: &str = "https://raw.githubusercontent.com/oasis-tcs/sarif-sp
 /// `scan_root` is the directory finding paths are relative to.
 /// `src_root` is the repository root used for `%SRCROOT%` and URI rewriting.
 pub fn report_to_sarif(report: &Report, scan_root: &Path, src_root: &Path) -> Value {
-    let scan_root = scan_root
-        .canonicalize()
-        .unwrap_or_else(|_| scan_root.to_path_buf());
-    let src_root = src_root
-        .canonicalize()
-        .unwrap_or_else(|_| src_root.to_path_buf());
+    let scan_root = dunce::canonicalize(scan_root).unwrap_or_else(|_| scan_root.to_path_buf());
+    let src_root = dunce::canonicalize(src_root).unwrap_or_else(|_| src_root.to_path_buf());
     let site_roots = discover_site_packages_roots(&scan_root);
     let mut loc_cache: HashMap<(String, bool), Option<ArtifactUri>> = HashMap::new();
 
@@ -327,7 +323,7 @@ fn in_repo_location(
     } else {
         scan_root.join(path)
     };
-    let abs = abs.canonicalize().unwrap_or(abs);
+    let abs = dunce::canonicalize(&abs).unwrap_or(abs);
 
     match abs.strip_prefix(src_root) {
         Ok(rel) => {
@@ -356,13 +352,13 @@ fn resolve_third_party_abs(
     let norm = path.replace('\\', "/");
     if Path::new(&norm).is_absolute() {
         let p = PathBuf::from(&norm);
-        return p.is_file().then_some(p.canonicalize().unwrap_or(p));
+        return p.is_file().then(|| dunce::canonicalize(&p).unwrap_or(p));
     }
 
     // Fixture layout: <scan_root>/site-packages/...
     let direct = scan_root.join(&norm);
     if direct.is_file() {
-        return Some(direct.canonicalize().unwrap_or(direct));
+        return Some(dunce::canonicalize(&direct).unwrap_or(direct));
     }
 
     let rest = norm
@@ -371,7 +367,7 @@ fn resolve_third_party_abs(
     for root in site_roots {
         let candidate = root.join(rest);
         if candidate.is_file() {
-            return Some(candidate.canonicalize().unwrap_or(candidate));
+            return Some(dunce::canonicalize(&candidate).unwrap_or(candidate));
         }
     }
     None
@@ -383,7 +379,7 @@ fn discover_site_packages_roots(scan_root: &Path) -> Vec<PathBuf> {
     let mut seen = std::collections::HashSet::new();
     let mut push = |p: PathBuf| {
         if p.is_dir() {
-            let key = p.canonicalize().unwrap_or_else(|_| p.clone());
+            let key = dunce::canonicalize(&p).unwrap_or_else(|_| p.clone());
             if seen.insert(key.clone()) {
                 out.push(key);
             }
@@ -463,7 +459,7 @@ fn percent_encode_uri_path(path: &str) -> String {
 }
 
 fn file_uri_dir(path: &Path) -> String {
-    let abs = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let abs = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let mut s = abs.to_string_lossy().replace('\\', "/");
     if !s.starts_with('/') {
         s = format!("/{s}");
@@ -475,7 +471,7 @@ fn file_uri_dir(path: &Path) -> String {
 }
 
 fn file_uri_file(path: &Path) -> String {
-    let abs = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let abs = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let mut s = abs.to_string_lossy().replace('\\', "/");
     if !s.starts_with('/') {
         s = format!("/{s}");

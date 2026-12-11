@@ -1,0 +1,11 @@
+# Keep line endings consistent across Linux, macOS, and Windows checkouts so
+# embedded text (such as skills/async-doctor/SKILL.md) and test fixtures never
+# drift to CRLF.
+*.md text eol=lf
+*.rs text eol=lf
+*.py text eol=lf
+*.toml text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.sh text eol=lf
+*.json text eol=lf

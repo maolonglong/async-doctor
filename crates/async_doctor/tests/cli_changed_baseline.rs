@@ -590,7 +590,12 @@ fn changed_shallow_detached_without_base_falls_back_to_full_scan() {
     let dst_root = dst.path().join("clone");
     // file:// + --single-branch so depth is honored and origin/main is absent
     // (the GHA-shaped case: detached tip of feat only).
-    let src_uri = format!("file://{}", src_root.canonicalize().unwrap().display());
+    let src_canon = dunce::canonicalize(src_root).unwrap();
+    let mut src_slash = src_canon.to_string_lossy().replace('\\', "/");
+    if !src_slash.starts_with('/') {
+        src_slash = format!("/{src_slash}");
+    }
+    let src_uri = format!("file://{src_slash}");
     let st = Command::new("git")
         .args([
             "clone",

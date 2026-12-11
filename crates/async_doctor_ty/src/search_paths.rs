@@ -255,6 +255,7 @@ fn parse_py_string(bytes: &[u8], start: usize) -> Option<(String, usize)> {
         return None;
     }
     let mut i = start;
+    let mut is_raw = false;
     // Optional prefixes: r/u/b/f and combinations (setuptools may emit r'…').
     while i < bytes.len()
         && matches!(
@@ -262,6 +263,9 @@ fn parse_py_string(bytes: &[u8], start: usize) -> Option<(String, usize)> {
             b'r' | b'R' | b'u' | b'U' | b'b' | b'B' | b'f' | b'F'
         )
     {
+        if matches!(bytes[i], b'r' | b'R') {
+            is_raw = true;
+        }
         i += 1;
     }
     if i >= bytes.len() {
@@ -279,7 +283,14 @@ fn parse_py_string(bytes: &[u8], start: usize) -> Option<(String, usize)> {
             return Some((out, i + 1));
         }
         if c == b'\\' && i + 1 < bytes.len() {
-            out.push(bytes[i + 1] as char);
+            if is_raw {
+                // Python raw strings preserve backslashes literally (e.g. Windows
+                // `r'C:\Users\dev\pkg'`), including `\'` / `\"` pairs.
+                out.push('\\');
+                out.push(bytes[i + 1] as char);
+            } else {
+                out.push(bytes[i + 1] as char);
+            }
             i += 2;
             continue;
         }
@@ -309,6 +320,16 @@ mod tests {
         let src = "MAPPING = {'libcore': r'/tmp/ed/libcore'}\n";
         let got = parse_editable_mapping(src);
         assert_eq!(got, vec![("libcore".into(), "/tmp/ed/libcore".into())]);
+    }
+
+    #[test]
+    fn parse_mapping_windows_raw_backslashes() {
+        let src = "MAPPING = {'libcore': r'C:\\Users\\dev\\ed\\libcore'}\n";
+        let got = parse_editable_mapping(src);
+        assert_eq!(
+            got,
+            vec![("libcore".into(), "C:\\Users\\dev\\ed\\libcore".into())]
+        );
     }
 
     #[test]
