@@ -2,6 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::rule::RuleId;
+
 use super::Report;
 
 pub(super) fn default_score() -> u32 {
@@ -9,19 +11,7 @@ pub(super) fn default_score() -> u32 {
 }
 
 fn rule_severity_weight(rule: &str) -> f64 {
-    match rule {
-        "nested-event-loop"
-        | "sync-with-async-cm"
-        | "sync-for-async-iterable"
-        | "eager-offload-call"
-        | "unawaited-coroutine"
-        | "offload-coroutine" => 1.5,
-        "blocking-sleep" | "blocking-subprocess" => 1.35,
-        "blocking-http" | "blocking-db" | "blocking-socket" => 1.2,
-        "blocking-lock" => 1.1,
-        "blocking-file" => 0.85,
-        _ => 1.0,
-    }
+    RuleId::parse(rule).map_or(1.0, RuleId::severity_weight)
 }
 
 impl Report {

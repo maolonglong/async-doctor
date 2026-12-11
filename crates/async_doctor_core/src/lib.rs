@@ -5,6 +5,7 @@ mod graph;
 mod id;
 mod propagate;
 mod report;
+mod rule;
 mod sink_sites;
 
 pub use environment::{EnvironmentKind, ScanEnvironment};
@@ -22,4 +23,5 @@ pub use report::{
     EntryLabel, Finding, Fix, Location, Report, SCHEMA_VERSION, ScanScope, ScopeMode, ScopeStatus,
     SinkSiteSummary, TOOL_VERSION, UnresolvedPattern, UnusedSuppression,
 };
+pub use rule::RuleId;
 pub use sink_sites::{group_choke_point, primary_sink_step, summarize as summarize_sink_sites};

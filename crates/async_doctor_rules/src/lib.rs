@@ -18,29 +18,31 @@ pub use third_party::{
     is_sync_boto_package_qual, normalize_stubs_package_root,
 };
 
-pub const RULE_OFFLOAD_HAS_ASYNC_TWIN: &str = "offload-has-async-twin";
-pub const RULE_NESTED_EVENT_LOOP: &str = "nested-event-loop";
-pub const RULE_OFFLOAD_COROUTINE: &str = "offload-coroutine";
-pub const RULE_SYNC_WITH_ASYNC_CM: &str = "sync-with-async-cm";
-pub const RULE_SYNC_FOR_ASYNC_ITERABLE: &str = "sync-for-async-iterable";
-pub const RULE_EAGER_OFFLOAD_CALL: &str = "eager-offload-call";
-pub const RULE_UNAWAITED_COROUTINE: &str = "unawaited-coroutine";
-pub const RULE_DANGLING_TASK: &str = "dangling-task";
-pub const RULE_EPHEMERAL_ASYNC_CLIENT: &str = "ephemeral-async-client";
-pub const RULE_SHARED_ASYNC_SESSION: &str = "shared-async-session";
-pub const RULE_OFFLOAD_STATEFUL_SESSION: &str = "offload-stateful-session";
-pub const RULE_USELESS_LOCAL_ASYNC_LOCK: &str = "useless-local-async-lock";
+pub use async_doctor_core::RuleId;
+
+pub const RULE_OFFLOAD_HAS_ASYNC_TWIN: &str = RuleId::OffloadHasAsyncTwin.as_str();
+pub const RULE_NESTED_EVENT_LOOP: &str = RuleId::NestedEventLoop.as_str();
+pub const RULE_OFFLOAD_COROUTINE: &str = RuleId::OffloadCoroutine.as_str();
+pub const RULE_SYNC_WITH_ASYNC_CM: &str = RuleId::SyncWithAsyncCm.as_str();
+pub const RULE_SYNC_FOR_ASYNC_ITERABLE: &str = RuleId::SyncForAsyncIterable.as_str();
+pub const RULE_EAGER_OFFLOAD_CALL: &str = RuleId::EagerOffloadCall.as_str();
+pub const RULE_UNAWAITED_COROUTINE: &str = RuleId::UnawaitedCoroutine.as_str();
+pub const RULE_DANGLING_TASK: &str = RuleId::DanglingTask.as_str();
+pub const RULE_EPHEMERAL_ASYNC_CLIENT: &str = RuleId::EphemeralAsyncClient.as_str();
+pub const RULE_SHARED_ASYNC_SESSION: &str = RuleId::SharedAsyncSession.as_str();
+pub const RULE_OFFLOAD_STATEFUL_SESSION: &str = RuleId::OffloadStatefulSession.as_str();
+pub const RULE_USELESS_LOCAL_ASYNC_LOCK: &str = RuleId::UselessLocalAsyncLock.as_str();
 
 use async_doctor_core::SinkHit;
 
-pub const RULE_BLOCKING_SLEEP: &str = "blocking-sleep";
-pub const RULE_BLOCKING_SOCKET: &str = "blocking-socket";
-pub const RULE_BLOCKING_HTTP: &str = "blocking-http";
-pub const RULE_BLOCKING_SUBPROCESS: &str = "blocking-subprocess";
-pub const RULE_BLOCKING_FILE: &str = "blocking-file";
-pub const RULE_BLOCKING_LOCK: &str = "blocking-lock";
-pub const RULE_BLOCKING_DB: &str = "blocking-db";
-pub const RULE_BLOCKING_CPU: &str = "blocking-cpu";
+pub const RULE_BLOCKING_SLEEP: &str = RuleId::BlockingSleep.as_str();
+pub const RULE_BLOCKING_SOCKET: &str = RuleId::BlockingSocket.as_str();
+pub const RULE_BLOCKING_HTTP: &str = RuleId::BlockingHttp.as_str();
+pub const RULE_BLOCKING_SUBPROCESS: &str = RuleId::BlockingSubprocess.as_str();
+pub const RULE_BLOCKING_FILE: &str = RuleId::BlockingFile.as_str();
+pub const RULE_BLOCKING_LOCK: &str = RuleId::BlockingLock.as_str();
+pub const RULE_BLOCKING_DB: &str = RuleId::BlockingDb.as_str();
+pub const RULE_BLOCKING_CPU: &str = RuleId::BlockingCpu.as_str();
 
 /// One built-in sink primitive and its diagnostic classification.
 ///

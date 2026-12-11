@@ -15,6 +15,7 @@ use std::collections::HashSet;
 use crate::graph::{AnalyzeOptions, CalleeRef, ProjectFacts, is_non_production_entry_path};
 use crate::id::{FindingIdParts, finding_id, fix_group_id};
 use crate::report::{Candidate, ChainStep, Entry, Fix, Report, SCHEMA_VERSION, UnresolvedPattern};
+use crate::rule::RuleId;
 
 use advice::collect_offload_twin_advice;
 use findings::collect_seed_diagnostics;
@@ -187,8 +188,9 @@ fn analyze_materialized(
     report.hidden_unresolved_candidates = seed_diag.hidden_unresolved_candidates;
 
     // Failed first-party imports: once per (file, module) — already deduped.
+    let unresolved_import_rule = RuleId::UnresolvedImport.as_str();
     for imp in &facts.unresolved_imports {
-        let pattern = format!("unresolved-import:{}", imp.module);
+        let pattern = format!("{unresolved_import_rule}:{}", imp.module);
         let agg = seed_diag.unresolved_agg.entry(pattern.clone()).or_default();
         agg.0 += 1;
         if !options.show_unresolved {
@@ -197,7 +199,7 @@ fn analyze_materialized(
         }
         let sink_key = pattern.clone();
         let id = finding_id(FindingIdParts {
-            rule: "unresolved-import",
+            rule: unresolved_import_rule,
             entry_qualname: &format!("{}:{}", imp.file, imp.module),
             sink_qualname: &sink_key,
             chain_qualnames: &[&sink_key],
@@ -208,7 +210,7 @@ fn analyze_materialized(
         }
         seed_diag.raw_candidates.push(Candidate {
             id,
-            rule: "unresolved-import".to_string(),
+            rule: unresolved_import_rule.to_string(),
             entry: Entry {
                 file: imp.file.clone(),
                 line: imp.line,
@@ -225,7 +227,7 @@ fn analyze_materialized(
             reason: format!("unresolved import `{}`", imp.module),
             fix: Fix {
                 hint: String::new(),
-                fix_group_id: fix_group_id("unresolved-import", &sink_key),
+                fix_group_id: fix_group_id(unresolved_import_rule, &sink_key),
             },
             why: format!("async-doctor why {}:{}", imp.file, imp.line),
             docs_anchor: "#unresolved-call".into(),
@@ -256,7 +258,7 @@ fn analyze_materialized(
         agg.0 = n_tp;
         let sink_key = "unresolved-import:third-party-not-installed";
         let id = finding_id(FindingIdParts {
-            rule: "unresolved-import",
+            rule: unresolved_import_rule,
             entry_qualname: "third-party-not-installed",
             sink_qualname: sink_key,
             chain_qualnames: &[sink_key],
@@ -265,7 +267,7 @@ fn analyze_materialized(
         if seed_diag.emitted.insert(id.clone()) {
             report.location_less_candidates.push(Candidate {
                 id,
-                rule: "unresolved-import".to_string(),
+                rule: unresolved_import_rule.to_string(),
                 entry: Entry {
                     file: String::new(),
                     line: 0,
@@ -277,7 +279,7 @@ fn analyze_materialized(
                 reason: pattern,
                 fix: Fix {
                     hint: String::new(),
-                    fix_group_id: fix_group_id("unresolved-import", sink_key),
+                    fix_group_id: fix_group_id(unresolved_import_rule, sink_key),
                 },
                 why: String::new(),
                 docs_anchor: "#unresolved-call".into(),

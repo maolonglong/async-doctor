@@ -4,6 +4,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::ItemSpanMap;
 use crate::report::{ChainStep, Finding};
+use crate::rule::RuleId;
 
 fn absorb_spans(item_spans: &mut ItemSpanMap, dst_id: &str, src_id: &str) {
     if let Some(src_spans) = item_spans.remove(src_id) {
@@ -28,7 +29,7 @@ pub(in crate::propagate) fn merge_file_io_findings(
         let chained_open_rw =
             sink_text.trim_start().starts_with("open(") && is_file_rw_text(sink_text);
         if is_open_call_text(sink_text) && !chained_open_rw
-            || f.fix.fix_group_id.contains("open") && f.rule == "blocking-file"
+            || f.fix.fix_group_id.contains("open") && f.rule == RuleId::BlockingFile.as_str()
         {
             // Prefer matching by last chain hop looking like open(
             if is_open_call_text(sink_text) && !chained_open_rw {
@@ -36,7 +37,7 @@ pub(in crate::propagate) fn merge_file_io_findings(
                 continue;
             }
         }
-        if f.rule == "blocking-file" && is_file_rw_text(sink_text) {
+        if f.rule == RuleId::BlockingFile.as_str() && is_file_rw_text(sink_text) {
             others.push(f);
             continue;
         }
@@ -74,7 +75,7 @@ pub(in crate::propagate) fn merge_file_io_findings(
     }
     let mut absorbed: FxHashSet<usize> = FxHashSet::default();
     for (i, rw) in others.iter().enumerate() {
-        if rw.rule != "blocking-file"
+        if rw.rule != RuleId::BlockingFile.as_str()
             || !is_file_rw_text(rw.chain.last().map(|c| c.text.as_str()).unwrap_or(""))
         {
             continue;
