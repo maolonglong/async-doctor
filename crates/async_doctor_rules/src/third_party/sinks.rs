@@ -110,6 +110,7 @@ pub static THIRD_PARTY_SINKS: &[BuiltinSink] = &[
     ),
     BuiltinSink::finding("sqlalchemy.orm.Query.__iter__", RULE_BLOCKING_DB),
     BuiltinSink::finding("sqlalchemy.engine.Engine.connect", RULE_BLOCKING_DB),
+    BuiltinSink::finding("sqlalchemy.engine.Engine.dispose", RULE_BLOCKING_DB),
     BuiltinSink::finding_with_only("sqlalchemy.engine.Engine.begin", RULE_BLOCKING_DB),
     BuiltinSink::finding("sqlalchemy.engine.Connection.execute", RULE_BLOCKING_DB),
     BuiltinSink::finding("sqlmodel.Session.exec", RULE_BLOCKING_DB),

@@ -407,8 +407,17 @@ fn non_io_client_methods_never_fire() {
     let t = BuiltinSinkTable::new();
     for q in [
         "httpx.Client.build_request",
+        "httpx.Client.__init__",
+        "httpx.Client.__enter__",
+        "httpx.Client.__exit__",
+        "httpx2.Client.__init__",
+        "httpx2.Client.__enter__",
+        "httpx2.Client.__exit__",
         "requests.Session.mount",
         "requests.Session.get_adapter",
+        "requests.Session.__init__",
+        "requests.Session.__enter__",
+        "requests.Session.__exit__",
     ] {
         assert!(t.lookup(q).is_none(), "{q} must not be a sink");
     }

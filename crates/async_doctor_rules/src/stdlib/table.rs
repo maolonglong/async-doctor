@@ -24,6 +24,11 @@ impl StdlibSinkTable {
             ("_io.", "io."),
             ("_sqlite3.", "sqlite3."),
             ("_socket.socket.", "socket.socket."),
+            ("_socket.", "socket."),
+            ("posix.", "os."),
+            ("nt.", "os."),
+            ("_bz2.", "bz2."),
+            ("_lzma.", "lzma."),
             ("_ssl._SSLContext.", "ssl.SSLContext."),
             ("_ssl.", "ssl."),
             ("_zoneinfo.", "zoneinfo."),
@@ -37,6 +42,15 @@ impl StdlibSinkTable {
             ("pathlib._local.", "pathlib."),
             ("pathlib.PosixPath.", "pathlib.Path."),
             ("pathlib.WindowsPath.", "pathlib.Path."),
+            (
+                "importlib_metadata.PathDistribution.",
+                "importlib.metadata.Distribution.",
+            ),
+            ("importlib_metadata.", "importlib.metadata."),
+            (
+                "importlib.metadata.PathDistribution.",
+                "importlib.metadata.Distribution.",
+            ),
             (
                 "importlib_resources.abc.Traversable.",
                 "importlib.resources.abc.Traversable.",
@@ -119,12 +133,17 @@ impl SinkTable for StdlibSinkTable {
             "_io"
                 | "_sqlite3"
                 | "_socket"
+                | "posix"
+                | "nt"
+                | "_bz2"
+                | "_lzma"
                 | "_ssl"
                 | "_zoneinfo"
                 | "zoneinfo"
                 | "_hashlib"
                 | "_thread"
                 | "pathlib"
+                | "importlib_metadata"
                 | "importlib_resources"
                 | "importlib"
                 | "sqlite3"
@@ -164,6 +183,7 @@ fn stdlib_sink_map() -> &'static FxHashMap<&'static str, SinkHit> {
             ("socket.sendfile", "socket.socket.sendfile"),
             ("SSLContext.wrap_socket", "ssl.SSLContext.wrap_socket"),
             ("SSLSocket.do_handshake", "ssl.SSLSocket.do_handshake"),
+            ("OpenerDirector.open", "urllib.request.OpenerDirector.open"),
             (
                 "HTTPConnection.connect",
                 "http.client.HTTPConnection.connect",
@@ -201,6 +221,7 @@ fn stdlib_sink_map() -> &'static FxHashMap<&'static str, SinkHit> {
                 "concurrent.futures.Future.result",
             ),
             ("Connection.execute", "sqlite3.Connection.execute"),
+            ("Connection.close", "sqlite3.Connection.close"),
             (
                 "Connection.executescript",
                 "sqlite3.Connection.executescript",

@@ -6,10 +6,18 @@ use crate::third_party::hit;
 use crate::{BuiltinSink, RULE_BLOCKING_HTTP};
 
 pub(super) fn match_http_ai_family(q: &str) -> Option<SinkHit> {
-    // requests Session / module-level HTTP verbs. `mount` / `get_adapter` are
-    // adapter-registry lookups — no IO.
+    // requests Session / module-level HTTP verbs. `mount`, `get_adapter`, and
+    // context-manager dunders (`__init__`, `__enter__`, `__exit__`) do no HTTP
+    // request; explicit `.close()` still matches.
     if (q.starts_with("requests.Session.")
-        && !matches!(q, "requests.Session.mount" | "requests.Session.get_adapter"))
+        && !matches!(
+            q,
+            "requests.Session.mount"
+                | "requests.Session.get_adapter"
+                | "requests.Session.__init__"
+                | "requests.Session.__enter__"
+                | "requests.Session.__exit__"
+        ))
         || matches!(
             q,
             "requests.get"
@@ -28,9 +36,18 @@ pub(super) fn match_http_ai_family(q: &str) -> Option<SinkHit> {
         )));
     }
 
-    // httpx sync Client + module-level verbs/stream. `build_request` / `mount` do no IO.
+    // httpx sync Client + module-level verbs/stream. `build_request`, `mount`,
+    // and context-manager dunders (`__init__`, `__enter__`, `__exit__`) do no
+    // HTTP request; explicit `.close()` still matches.
     if q.starts_with("httpx.Client.")
-        && !matches!(q, "httpx.Client.build_request" | "httpx.Client.mount")
+        && !matches!(
+            q,
+            "httpx.Client.build_request"
+                | "httpx.Client.mount"
+                | "httpx.Client.__init__"
+                | "httpx.Client.__enter__"
+                | "httpx.Client.__exit__"
+        )
     {
         return Some(hit(&BuiltinSink::finding(
             "httpx.Client.request",
@@ -56,9 +73,17 @@ pub(super) fn match_http_ai_family(q: &str) -> Option<SinkHit> {
     }
 
     // httpx2 sync Client + module-level verbs/stream/query/websocket + sync websockets.
-    // `build_request` / `mount` do no IO; `alias_httpx` / `create_ssl_context` are excluded.
+    // `build_request` / `mount` / context-manager dunders do no HTTP request;
+    // `alias_httpx` / `create_ssl_context` are excluded.
     if q.starts_with("httpx2.Client.")
-        && !matches!(q, "httpx2.Client.build_request" | "httpx2.Client.mount")
+        && !matches!(
+            q,
+            "httpx2.Client.build_request"
+                | "httpx2.Client.mount"
+                | "httpx2.Client.__init__"
+                | "httpx2.Client.__enter__"
+                | "httpx2.Client.__exit__"
+        )
     {
         return Some(hit(&BuiltinSink::finding(
             "httpx2.Client.request",

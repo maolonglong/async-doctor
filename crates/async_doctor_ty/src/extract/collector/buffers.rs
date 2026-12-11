@@ -137,7 +137,8 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         if self.call_is_archive_ctor_with_qual(func, None) {
             return true;
         }
-        if !self.call_func_may_belong_to_roots(func, &["zipfile", "tarfile"]) {
+        if !self.call_func_may_belong_to_roots(func, &["zipfile", "tarfile", "gzip", "bz2", "lzma"])
+        {
             return false;
         }
         let ext_qual = self.external_qualname(func);
@@ -156,21 +157,27 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         }
         match func {
             Expr::Attribute(a) => {
-                matches!(a.attr.as_str(), "ZipFile" | "TarFile")
-                    || (a.attr.as_str() == "open"
-                        && matches!(
-                            a.value.as_ref(),
-                            Expr::Name(n) if matches!(n.id.as_str(), "tarfile" | "zipfile")
-                        ))
+                matches!(
+                    a.attr.as_str(),
+                    "ZipFile" | "TarFile" | "GzipFile" | "BZ2File" | "LZMAFile"
+                ) || (a.attr.as_str() == "open"
+                    && matches!(
+                        a.value.as_ref(),
+                        Expr::Name(n) if matches!(n.id.as_str(), "tarfile" | "zipfile" | "gzip" | "bz2" | "lzma")
+                    ))
             }
-            Expr::Name(n) => matches!(n.id.as_str(), "ZipFile" | "TarFile"),
+            Expr::Name(n) => matches!(
+                n.id.as_str(),
+                "ZipFile" | "TarFile" | "GzipFile" | "BZ2File" | "LZMAFile"
+            ),
             _ => false,
         }
     }
 
-    /// True when this call is a buffer-backed archive ctor or a *pure* in-memory
-    /// method on such a receiver. Disk-touching methods (`write`, `extract`,
-    /// `extractall`, `add`, …) still report even on BytesIO receivers.
+    /// True when this call is a buffer-backed archive/compressed-stream ctor or
+    /// a *pure* in-memory method on such a receiver. Disk-touching archive
+    /// methods (`ZipFile.write`, `extract`, `extractall`, `add`, …) still
+    /// report even on BytesIO receivers.
     pub(crate) fn call_is_in_memory_archive(
         &mut self,
         call: &ast::ExprCall,
@@ -185,8 +192,21 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             return false;
         };
         let method = attr.attr.as_str();
+        // Compressed file streams (`GzipFile` / `BZ2File` / `LZMAFile` /
+        // text-mode `TextIOWrapper`) write bytes/str to their underlying
+        // buffer rather than reading a disk path like `ZipFile.write(path)`.
+        let is_compressed_stream_write = method == "write"
+            && func_ext_qual.is_some_and(|q| {
+                q.starts_with("gzip.")
+                    || q.starts_with("bz2.")
+                    || q.starts_with("lzma.")
+                    || q.starts_with("_bz2.")
+                    || q.starts_with("_lzma.")
+                    || q.starts_with("io.")
+                    || q.starts_with("_io.")
+            });
         // Never suppress disk-touching ops on buffer-backed archives.
-        if is_disk_touching_archive_method(method) {
+        if is_disk_touching_archive_method(method) && !is_compressed_stream_write {
             return false;
         }
         let recv_is_in_memory_archive = match attr.value.as_ref() {
@@ -204,6 +224,9 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         }
         if method == "addfile" {
             return self.tarfile_addfile_fileobj_is_in_memory(call);
+        }
+        if is_compressed_stream_write {
+            return true;
         }
         is_pure_in_memory_archive_method(method)
             || func_ext_qual.is_some_and(|q| {

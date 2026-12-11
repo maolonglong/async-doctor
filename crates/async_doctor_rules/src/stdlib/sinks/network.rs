@@ -17,6 +17,10 @@ pub(super) const NETWORK_SINKS: &[BuiltinSink] = &[
     BuiltinSink::finding("socket.create_connection", RULE_BLOCKING_SOCKET),
     BuiltinSink::finding("socket.getaddrinfo", RULE_BLOCKING_SOCKET),
     BuiltinSink::finding("socket.gethostbyname", RULE_BLOCKING_SOCKET),
+    BuiltinSink::finding("socket.gethostbyname_ex", RULE_BLOCKING_SOCKET),
+    BuiltinSink::finding("socket.gethostbyaddr", RULE_BLOCKING_SOCKET),
+    BuiltinSink::finding("socket.getnameinfo", RULE_BLOCKING_SOCKET),
+    BuiltinSink::finding("socket.getfqdn", RULE_BLOCKING_SOCKET),
     BuiltinSink::finding("ssl.SSLContext.wrap_socket", RULE_BLOCKING_SOCKET),
     BuiltinSink::finding("ssl.SSLSocket.read", RULE_BLOCKING_SOCKET),
     BuiltinSink::finding("ssl.SSLSocket.write", RULE_BLOCKING_SOCKET),
@@ -28,6 +32,7 @@ pub(super) const NETWORK_SINKS: &[BuiltinSink] = &[
     // --- urllib / http.client ---
     BuiltinSink::finding("urllib.request.urlopen", RULE_BLOCKING_HTTP),
     BuiltinSink::finding("urllib.request.urlretrieve", RULE_BLOCKING_HTTP),
+    BuiltinSink::finding("urllib.request.OpenerDirector.open", RULE_BLOCKING_HTTP),
     BuiltinSink::finding("http.client.HTTPConnection.connect", RULE_BLOCKING_HTTP),
     BuiltinSink::finding("http.client.HTTPConnection.request", RULE_BLOCKING_HTTP),
     BuiltinSink::finding("http.client.HTTPConnection.getresponse", RULE_BLOCKING_HTTP),

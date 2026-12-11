@@ -122,6 +122,12 @@ fn match_sqlalchemy_or_sqlmodel_family(q: &str) -> Option<SinkHit> {
             RULE_BLOCKING_DB,
         )));
     }
+    if q == "sqlalchemy.engine.Engine.dispose" {
+        return Some(hit(&BuiltinSink::finding(
+            "sqlalchemy.engine.Engine.dispose",
+            RULE_BLOCKING_DB,
+        )));
+    }
 
     if q == "sqlalchemy.engine.Connection.execute"
         || q == "sqlalchemy.engine.Connection.exec_driver_sql"

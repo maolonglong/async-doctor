@@ -687,3 +687,74 @@ async def copyfileobj_disk_dst_blocks(fdst):
         );
     }
 }
+
+#[test]
+fn compressed_streams_bytesio_clean_and_disk_reports() {
+    let dir = temp_project(&[(
+        "streams.py",
+        r#"
+import bz2
+import gzip
+import io
+import lzma
+from pathlib import Path
+
+async def gzip_bytesio_read_ok(data: bytes):
+    buf = io.BytesIO(data)
+    with gzip.open(buf, "rb") as f:
+        return f.read()
+
+async def gzip_bytesio_write_ok(data: bytes):
+    buf = io.BytesIO()
+    with gzip.open(buf, "wb") as f:
+        f.write(data)
+    return buf.getvalue()
+
+async def bz2_bytesio_read_ok(data: bytes):
+    with bz2.open(io.BytesIO(data), "rb") as f:
+        return f.read()
+
+async def lzma_bytesio_read_ok(data: bytes):
+    with lzma.open(io.BytesIO(data), "rb") as f:
+        return f.read()
+
+async def gzip_disk_blocks(p: Path):
+    with gzip.open(p, "wb") as f:
+        f.write(b"x")
+
+async def bz2_disk_blocks(p: Path):
+    with bz2.open(p, "rb") as f:
+        return f.read()
+
+async def lzma_disk_blocks(p: Path):
+    with lzma.open(p, "rb") as f:
+        return f.read()
+"#,
+    )]);
+    let report = scan_path(&dir).unwrap();
+    let _ = fs::remove_dir_all(&dir);
+
+    let names: std::collections::BTreeSet<_> = report
+        .findings
+        .iter()
+        .map(|f| f.entry.name.as_str())
+        .collect();
+    for clean in [
+        "gzip_bytesio_read_ok",
+        "gzip_bytesio_write_ok",
+        "bz2_bytesio_read_ok",
+        "lzma_bytesio_read_ok",
+    ] {
+        assert!(
+            !names.contains(clean),
+            "{clean} uses in-memory BytesIO and must stay clean: {:?}",
+            report.findings
+        );
+    }
+    for blocked in ["gzip_disk_blocks", "bz2_disk_blocks", "lzma_disk_blocks"] {
+        assert!(
+            names.contains(blocked),
+            "{blocked} touches disk and must report: {names:?}"
+        );
+    }
+}

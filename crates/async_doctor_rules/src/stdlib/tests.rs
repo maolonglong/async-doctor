@@ -290,3 +290,44 @@ fn ssl_cert_loading_zoneinfo_and_thread_start_sinks_resolve() {
     assert!(start.candidate_only);
     assert_eq!(start.candidate_reason, Some("thread-start-wait"));
 }
+
+#[test]
+fn opener_director_dns_compression_os_replace_and_importlib_sinks_resolve() {
+    let t = BuiltinSinkTable::new();
+    for (q, rule) in [
+        ("urllib.request.OpenerDirector.open", RULE_BLOCKING_HTTP),
+        ("OpenerDirector.open", RULE_BLOCKING_HTTP),
+        ("socket.gethostbyname_ex", RULE_BLOCKING_SOCKET),
+        ("socket.gethostbyaddr", RULE_BLOCKING_SOCKET),
+        ("_socket.gethostbyaddr", RULE_BLOCKING_SOCKET),
+        ("socket.getnameinfo", RULE_BLOCKING_SOCKET),
+        ("socket.getfqdn", RULE_BLOCKING_SOCKET),
+        ("os.open", RULE_BLOCKING_FILE),
+        ("os.replace", RULE_BLOCKING_FILE),
+        ("posix.replace", RULE_BLOCKING_FILE),
+        ("gzip.open", RULE_BLOCKING_FILE),
+        ("gzip.GzipFile.write", RULE_BLOCKING_FILE),
+        ("bz2.open", RULE_BLOCKING_FILE),
+        ("_bz2.BZ2File.read", RULE_BLOCKING_FILE),
+        ("lzma.open", RULE_BLOCKING_FILE),
+        ("_lzma.LZMAFile.write", RULE_BLOCKING_FILE),
+        ("importlib.metadata.distributions", RULE_BLOCKING_FILE),
+        (
+            "importlib.metadata.packages_distributions",
+            RULE_BLOCKING_FILE,
+        ),
+        ("importlib.metadata.entry_points", RULE_BLOCKING_FILE),
+        ("importlib.metadata.version", RULE_BLOCKING_FILE),
+        ("importlib_metadata.distributions", RULE_BLOCKING_FILE),
+    ] {
+        let hit = t.lookup(q).unwrap_or_else(|| panic!("expected sink {q}"));
+        assert_eq!(hit.rule, rule, "{q}");
+        assert!(!hit.candidate_only, "{q} must be a finding");
+    }
+    let imp = t
+        .lookup("importlib.import_module")
+        .expect("importlib.import_module candidate");
+    assert_eq!(imp.rule, RULE_BLOCKING_FILE);
+    assert!(imp.candidate_only);
+    assert_eq!(imp.candidate_reason, Some("import-cold-load"));
+}

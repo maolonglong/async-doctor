@@ -57,6 +57,7 @@ pub(super) const RUNTIME_SINKS: &[BuiltinSink] = &[
     BuiltinSink::finding("sqlite3.Connection.commit", RULE_BLOCKING_DB),
     BuiltinSink::finding("sqlite3.Connection.rollback", RULE_BLOCKING_DB),
     BuiltinSink::finding("sqlite3.Connection.backup", RULE_BLOCKING_DB),
+    BuiltinSink::finding("sqlite3.Connection.close", RULE_BLOCKING_DB),
     BuiltinSink::finding("sqlite3.Connection.cursor", RULE_BLOCKING_DB),
     BuiltinSink::finding("sqlite3.Cursor.execute", RULE_BLOCKING_DB),
     BuiltinSink::finding("sqlite3.Cursor.executemany", RULE_BLOCKING_DB),
