@@ -179,6 +179,11 @@ Reproduce cold/warm timings on pinned public asyncio corpora (`bench/repos.toml`
 with `./bench/run.sh` (set `BENCH_STRICT=1` to enforce complete reports and
 cold/warm JSON parity).
 
+For detection rather than timing, the [paired PR corpus](bench/async-prs.md)
+locates one repaired async call in each of 132 merged Python PRs. Replay the
+same scanner on the pinned parent and fix; compare the annotated site, not the
+repository's total findings.
+
 ## Agent integrations
 
 ```bash

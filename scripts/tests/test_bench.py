@@ -9,6 +9,13 @@ from pathlib import Path
 from script_test_support import ROOT, diagnostic, executable, report, run_script, scanner
 
 
+class PRCorpusTests(unittest.TestCase):
+    def test_shipped_manifest_validates_without_network_or_scanner(self):
+        result = run_script(sys.executable, ROOT / "scripts/pr_corpus.py")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertGreaterEqual(int(result.stdout.split()[0]), 100)
+
+
 class HarnessTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
