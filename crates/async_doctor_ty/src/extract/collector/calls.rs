@@ -9,7 +9,7 @@ use ruff_python_ast::visitor::Visitor;
 use ruff_python_ast::{self as ast, Expr};
 use ruff_text_size::Ranged;
 
-use super::CallCollector;
+use super::{CallCollector, CallEdgeDraft};
 use crate::extract::constants::is_generator_consumer;
 use crate::extract::helpers::{is_callable_ref, is_getattr_call, is_path_or_file_open_qual};
 
@@ -242,15 +242,22 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         call: &'a ast::ExprCall,
         is_awaited: bool,
     ) -> CallWalkHint {
-        self.pending_is_awaited = is_awaited;
+        let prev_awaited = self.in_awaited_call;
+        self.in_awaited_call = is_awaited;
+        let hint = self.handle_call_inner(call, is_awaited);
+        self.in_awaited_call = prev_awaited;
+        hint
+    }
+
+    fn handle_call_inner(&mut self, call: &'a ast::ExprCall, is_awaited: bool) -> CallWalkHint {
         // Module-level and function-level: task spawns + imperative routes.
         self.note_task_spawn(call);
         self.note_imperative_route(call);
 
-        let Some(caller) = self.current_fn else {
+        let Some(caller) = self.locals.current_fn else {
             return CallWalkHint::Skip;
         };
-        if self.dead_depth > 0 || self.off_loop_thread_depth > 0 {
+        if self.depths.dead > 0 || self.depths.off_loop_thread > 0 {
             return CallWalkHint::Skip;
         }
         if self.in_lambda {
@@ -259,7 +266,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
 
         // Lambda assigned to a local then called: `f = lambda: ...; f()`.
         if let Expr::Name(name) = call.func.as_ref()
-            && let Some(lambda) = self.local_lambdas.get(name.id.as_str()).copied()
+            && let Some(lambda) = self.locals.lambdas.get(name.id.as_str()).copied()
         {
             self.analyze_lambda_body(lambda);
         }
@@ -267,20 +274,10 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         // Completed Futures and nonpositive-timeout polls do not wait.
         // walk_call_children still evaluates their receiver and arguments.
         if self.call_is_nonblocking_future_wait(call) {
-            self.clear_pending_call_args();
-            self.pending_is_awaited = false;
             return CallWalkHint::NotOffload;
         }
 
         self.maybe_record_asyncio_callback(caller, call);
-        self.pending_is_awaited = is_awaited;
-        self.pending_literals.clear();
-        self.pending_keyword_literals.clear();
-        self.pending_callables.clear();
-        self.pending_externals.clear();
-        self.pending_constructed_receivers.clear();
-        self.pending_constructed_receiver = None;
-        self.pending_keyword_callables.clear();
         self.maybe_record_local_client_close(caller, call);
 
         let call_ptr = std::ptr::from_ref(call) as usize;
@@ -288,7 +285,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         // Fast path for first-party project function calls: skips external qualname
         // and stdlib buffer/archive/lock/offload checks.
         if let Some(fid) = self.resolve_project_function(&call.func) {
-            self.populate_call_literals_and_callables(call);
+            let mut draft = self.build_call_draft(call, is_awaited);
             self.note_forwarded_enclosing_param(
                 call,
                 async_doctor_core::DecoratorRef::Function(fid),
@@ -303,20 +300,13 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             } else {
                 CallKind::Call
             };
-            self.pending_is_bound_call = self.expr_is_bound_method_call(&call.func, fid);
-            self.push_edge(
-                caller,
-                CalleeRef::Project(fid),
-                call.range(),
-                kind,
-                false,
-                Some(is_async),
-            );
+            draft.is_bound_call = self.expr_is_bound_method_call(&call.func, fid);
+            draft.callee_is_coroutine = Some(is_async);
+            self.push_edge(caller, CalleeRef::Project(fid), call.range(), kind, draft);
             if !is_async {
-                self.last_non_coro_call_ptr = Some(call_ptr);
+                self.memo.last_non_coro_call_ptr = Some(call_ptr);
             }
-            self.last_non_task_call_ptr = Some(call_ptr);
-            self.clear_pending_call_args();
+            self.memo.last_non_task_call_ptr = Some(call_ptr);
             return CallWalkHint::ProjectCall;
         }
 
@@ -324,37 +314,21 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         // `__new__`, `__post_init__`).
         let ctor_fids = self.resolve_project_constructors(&call.func);
         if !ctor_fids.is_empty() {
-            self.populate_call_literals_and_callables(call);
+            let base_draft = self.build_call_draft(call, is_awaited);
             let kind = if self.pending_with_enter {
                 CallKind::WithEnter
             } else {
                 CallKind::Call
             };
-            let saved_literals = self.pending_literals.clone();
-            let saved_kw_literals = self.pending_keyword_literals.clone();
-            let saved_callables = self.pending_callables.clone();
-            let saved_kw_callables = self.pending_keyword_callables.clone();
             for (idx, fid) in ctor_fids.into_iter().enumerate() {
-                if idx > 0 {
-                    self.pending_literals = saved_literals.clone();
-                    self.pending_keyword_literals = saved_kw_literals.clone();
-                    self.pending_callables = saved_callables.clone();
-                    self.pending_keyword_callables = saved_kw_callables.clone();
-                }
-                let is_coro = Some(self.function(fid).is_async);
-                self.pending_is_bound_call = true;
-                self.push_edge(
-                    caller,
-                    CalleeRef::Project(fid),
-                    call.range(),
-                    kind,
-                    false,
-                    is_coro,
-                );
+                let mut draft = base_draft.clone();
+                draft.is_awaited = is_awaited && idx == 0;
+                draft.is_bound_call = true;
+                draft.callee_is_coroutine = Some(self.function(fid).is_async);
+                self.push_edge(caller, CalleeRef::Project(fid), call.range(), kind, draft);
             }
-            self.last_non_coro_call_ptr = Some(call_ptr);
-            self.last_non_task_call_ptr = Some(call_ptr);
-            self.clear_pending_call_args();
+            self.memo.last_non_coro_call_ptr = Some(call_ptr);
+            self.memo.last_non_task_call_ptr = Some(call_ptr);
             return CallWalkHint::ProjectCall;
         }
 
@@ -369,15 +343,11 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             && is_path_or_file_open_qual(q)
             && self.first_arg_is_in_memory_buffer(call)
         {
-            self.clear_pending_call_args();
-            self.pending_is_awaited = false;
             return CallWalkHint::NotOffload;
         }
 
         // zipfile/tarfile on BytesIO/StringIO (ctor or subsequent receiver ops).
         if self.call_is_in_memory_archive(call, func_ext_qual.as_deref()) {
-            self.clear_pending_call_args();
-            self.pending_is_awaited = false;
             return CallWalkHint::NotOffload;
         }
 
@@ -386,8 +356,6 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         if let Some(q) = func_ext_qual.as_deref()
             && self.is_proven_nonblocking_lock_call(q, call)
         {
-            self.clear_pending_call_args();
-            self.pending_is_awaited = false;
             return CallWalkHint::NotOffload;
         }
 
@@ -395,17 +363,17 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             .as_deref()
             .and_then(Self::offload_kind_from_qualname)
         {
-            self.populate_call_literals_and_callables(call);
-            self.pending_externals =
+            let mut draft = self.build_call_draft(call, is_awaited);
+            draft.positional_externals =
                 self.resolve_positional_externals(call.arguments.args.as_ref());
-            self.pending_constructed_receivers =
+            draft.positional_constructed_receivers =
                 self.resolve_positional_constructed_receivers(call.arguments.args.as_ref());
             let callable_idx = kind.callable_arg_index();
             let effective =
                 self.effective_offload_callable(call.arguments.args.as_ref(), callable_idx);
             // Passing a callable param into a real offload → this function is a wrapper.
             if let Some(Expr::Name(n)) = effective {
-                if self.current_param_names.iter().any(|p| p == n.id.as_str()) {
+                if self.locals.param_names.iter().any(|p| p == n.id.as_str()) {
                     self.mark_offload_wrapper(caller);
                 } else if let Some(owner) = self.enclosing_param_scope(n.id.as_str()) {
                     // `D(fn) -> wrapper` where the returned nested def offloads
@@ -418,30 +386,30 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             let target_coro = if let Some(target) = effective {
                 if let Some(lam) = self.resolve_lambda_expr(target) {
                     let (fid, is_coro) = self.resolve_lambda_callable_and_coro(lam);
-                    if callable_idx < self.pending_callables.len() {
-                        self.pending_callables[callable_idx] = fid;
+                    if callable_idx < draft.positional_callables.len() {
+                        draft.positional_callables[callable_idx] = fid;
                     }
-                    if callable_idx < self.pending_externals.len() {
-                        self.pending_externals[callable_idx] = None;
+                    if callable_idx < draft.positional_externals.len() {
+                        draft.positional_externals[callable_idx] = None;
                     }
-                    if callable_idx < self.pending_constructed_receivers.len() {
-                        self.pending_constructed_receivers[callable_idx] = None;
+                    if callable_idx < draft.positional_constructed_receivers.len() {
+                        draft.positional_constructed_receivers[callable_idx] = None;
                     }
                     Some(is_coro)
                 } else {
                     let proj_fid = self.resolve_callable_project_fid(target);
-                    if callable_idx < self.pending_callables.len() {
-                        self.pending_callables[callable_idx] = proj_fid;
+                    if callable_idx < draft.positional_callables.len() {
+                        draft.positional_callables[callable_idx] = proj_fid;
                     }
-                    if callable_idx < self.pending_externals.len() {
-                        self.pending_externals[callable_idx] = if proj_fid.is_some() {
+                    if callable_idx < draft.positional_externals.len() {
+                        draft.positional_externals[callable_idx] = if proj_fid.is_some() {
                             None
                         } else {
                             self.external_qualname(target)
                         };
                     }
-                    if callable_idx < self.pending_constructed_receivers.len() {
-                        self.pending_constructed_receivers[callable_idx] =
+                    if callable_idx < draft.positional_constructed_receivers.len() {
+                        draft.positional_constructed_receivers[callable_idx] =
                             self.constructed_root_receiver(target);
                     }
                     self.resolve_callee_is_coroutine(target)
@@ -449,23 +417,24 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             } else {
                 None
             };
+            draft.is_offload_wrapper = true;
+            draft.callee_is_coroutine = target_coro;
             self.push_edge(
                 caller,
                 CalleeRef::Offload(kind),
                 call.range(),
                 CallKind::Call,
-                true,
-                target_coro,
+                draft,
             );
+            self.in_awaited_call = false;
             self.maybe_record_eager_offload_call(caller, call, kind, call.range());
             self.maybe_record_offload_stateful_session(caller, effective, kind, call.range());
-            self.clear_pending_call_args();
             return CallWalkHint::Offload(kind);
         }
 
         // getattr / setattr dynamic dispatch → unresolved candidate
         if is_getattr_call(&call.func) {
-            self.populate_call_literals_and_callables(call);
+            let draft = self.build_call_draft(call, is_awaited);
             self.push_edge(
                 caller,
                 CalleeRef::Unresolved {
@@ -473,15 +442,13 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 },
                 call.range(),
                 CallKind::Call,
-                false,
-                None,
+                draft,
             );
-            self.clear_pending_call_args();
             return CallWalkHint::NotOffload;
         }
 
         if let Some(callee) = self.resolve_non_project_callee(&call.func, func_ext_qual) {
-            match &callee {
+            let mut draft = match &callee {
                 CalleeRef::External { qualname } => {
                     let is_followable = self.follow_targets.contains_key(qualname);
                     let need_literals = is_followable
@@ -492,26 +459,28 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                     let need_callables = is_followable
                         || !self.function(caller).is_async
                         || super::resolve::external_is_sink_or_special(qualname);
+                    let mut d = CallEdgeDraft {
+                        is_awaited,
+                        ..CallEdgeDraft::default()
+                    };
                     if need_literals {
-                        self.pending_literals = call
+                        d.positional_literals = call
                             .arguments
                             .args
                             .iter()
                             .map(|a| self.call_arg_literal(a))
                             .collect();
-                        self.pending_keyword_literals =
-                            self.call_keyword_literals(&call.arguments.keywords);
+                        d.keyword_literals = self.call_keyword_literals(&call.arguments.keywords);
                     }
                     if need_callables {
-                        self.pending_callables =
+                        d.positional_callables =
                             self.resolve_positional_callables(call.arguments.args.as_ref());
-                        self.pending_keyword_callables = self.resolve_keyword_callables(call);
+                        d.keyword_callables = self.resolve_keyword_callables(call);
                     }
+                    d
                 }
-                _ => {
-                    self.populate_call_literals_and_callables(call);
-                }
-            }
+                _ => self.build_call_draft(call, is_awaited),
+            };
             if let CalleeRef::External { qualname } = &callee {
                 self.note_forwarded_enclosing_param(
                     call,
@@ -521,12 +490,12 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             if let CalleeRef::External { qualname } = &callee
                 && qualname.starts_with("openai.")
             {
-                self.pending_constructed_receiver = match call.func.as_ref() {
+                draft.constructed_receiver = match call.func.as_ref() {
                     Expr::Attribute(_) => self.constructed_root_receiver(call.func.as_ref()),
                     _ => None,
                 };
             }
-            let kind = if self.pending_with_enter && !self.pending_is_awaited {
+            let kind = if self.pending_with_enter && !is_awaited {
                 CallKind::WithEnter
             } else if self.consuming_generator && matches!(&callee, CalleeRef::External { .. }) {
                 // External consume-only sinks (`listen()`).
@@ -536,27 +505,31 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             };
             let is_coro = self.resolve_external_callee_is_coroutine(&call.func);
             if matches!(&callee, CalleeRef::External { .. }) {
-                self.pending_is_bound_call = self.expr_is_external_bound_call(&call.func);
+                draft.is_bound_call = self.expr_is_external_bound_call(&call.func);
             }
             if is_coro == Some(false) {
-                self.last_non_coro_call_ptr = Some(call_ptr);
+                self.memo.last_non_coro_call_ptr = Some(call_ptr);
             }
-            self.push_edge(caller, callee, call.range(), kind, false, is_coro);
+            draft.callee_is_coroutine = is_coro;
+            self.push_edge(caller, callee, call.range(), kind, draft);
         }
-        self.clear_pending_call_args();
         CallWalkHint::NotOffload
     }
 
-    fn populate_call_literals_and_callables(&mut self, call: &'a ast::ExprCall) {
-        self.pending_literals = call
-            .arguments
-            .args
-            .iter()
-            .map(|a| self.call_arg_literal(a))
-            .collect();
-        self.pending_keyword_literals = self.call_keyword_literals(&call.arguments.keywords);
-        self.pending_callables = self.resolve_positional_callables(call.arguments.args.as_ref());
-        self.pending_keyword_callables = self.resolve_keyword_callables(call);
+    fn build_call_draft(&mut self, call: &'a ast::ExprCall, is_awaited: bool) -> CallEdgeDraft {
+        CallEdgeDraft {
+            positional_literals: call
+                .arguments
+                .args
+                .iter()
+                .map(|a| self.call_arg_literal(a))
+                .collect(),
+            keyword_literals: self.call_keyword_literals(&call.arguments.keywords),
+            positional_callables: self.resolve_positional_callables(call.arguments.args.as_ref()),
+            keyword_callables: self.resolve_keyword_callables(call),
+            is_awaited,
+            ..CallEdgeDraft::default()
+        }
     }
 }
 

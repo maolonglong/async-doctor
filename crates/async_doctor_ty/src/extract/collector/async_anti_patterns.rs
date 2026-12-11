@@ -218,9 +218,9 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         kind: CallKind,
         is_async: bool,
     ) -> bool {
-        if self.dead_depth > 0
+        if self.depths.dead > 0
             || self.in_lambda
-            || self.off_loop_thread_depth > 0
+            || self.depths.off_loop_thread > 0
             || self.function(caller).is_installed_third_party()
         {
             return false;
@@ -289,15 +289,16 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         site: AntiPatternSite,
     ) {
         let targets = self.async_protocol_target_fids(expr);
-        self.clear_pending_call_args();
-        self.pending_callables = targets.into_iter().map(Some).collect();
         self.push_edge(
             caller,
             CalleeRef::AntiPattern(site),
             expr.range(),
             kind,
-            false,
-            Some(false),
+            super::CallEdgeDraft {
+                positional_callables: targets.into_iter().map(Some).collect(),
+                callee_is_coroutine: Some(false),
+                ..Default::default()
+            },
         );
     }
 
@@ -372,12 +373,12 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     /// Record an `unawaited-coroutine` edge when a bare `Stmt::Expr` calls a
     /// proven coroutine-returning function and discards the coroutine.
     pub(crate) fn maybe_record_unawaited_coroutine(&mut self, expr_stmt: &ast::StmtExpr) {
-        let Some(caller) = self.current_fn else {
+        let Some(caller) = self.locals.current_fn else {
             return;
         };
-        if self.dead_depth > 0
+        if self.depths.dead > 0
             || self.in_lambda
-            || self.off_loop_thread_depth > 0
+            || self.depths.off_loop_thread > 0
             || self.function(caller).is_installed_third_party()
         {
             return;

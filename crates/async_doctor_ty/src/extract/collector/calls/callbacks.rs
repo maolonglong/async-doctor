@@ -77,7 +77,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 }
                 // Existing local-partial metadata retains only its target, not
                 // bound argument values. Do not invent a callback binding.
-                Expr::Name(n) if self.local_partials.contains_key(n.id.as_str()) => return,
+                Expr::Name(n) if self.locals.partials.contains_key(n.id.as_str()) => return,
                 _ => break,
             }
         }
@@ -107,37 +107,31 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         } else {
             return;
         };
-        self.clear_pending_call_args();
-        self.pending_literals = args.iter().map(|a| self.call_arg_literal(a)).collect();
-        self.pending_callables = args
-            .iter()
-            .map(|a| self.resolve_callable_project_fid(a))
-            .collect();
+        let mut draft = super::super::CallEdgeDraft {
+            positional_literals: args.iter().map(|a| self.call_arg_literal(a)).collect(),
+            positional_callables: args
+                .iter()
+                .map(|a| self.resolve_callable_project_fid(a))
+                .collect(),
+            is_bound_call: fid.is_some_and(|id| self.expr_is_bound_method_call(target, id)),
+            ..Default::default()
+        };
         if future_arg {
             // Future/Task supplies itself after any partial-bound arguments.
-            self.pending_literals.push(None);
-            self.pending_callables.push(None);
+            draft.positional_literals.push(None);
+            draft.positional_callables.push(None);
         }
         for kw in keywords {
             let name = kw.arg.as_ref().unwrap().as_str().to_string();
-            self.pending_keyword_literals.retain(|(k, _)| k != &name);
+            draft.keyword_literals.retain(|(k, _)| k != &name);
             let value = self.call_arg_literal(&kw.value);
-            self.pending_keyword_literals.push((name.clone(), value));
-            self.pending_keyword_callables.retain(|(k, _)| k != &name);
+            draft.keyword_literals.push((name.clone(), value));
+            draft.keyword_callables.retain(|(k, _)| k != &name);
             if let Some(id) = self.resolve_callable_project_fid(&kw.value) {
-                self.pending_keyword_callables.push((name, id));
+                draft.keyword_callables.push((name, id));
             }
         }
-        self.pending_is_bound_call =
-            fid.is_some_and(|id| self.expr_is_bound_method_call(target, id));
-        self.pending_is_awaited = false;
-        self.push_edge(
-            caller,
-            callee,
-            call.range(),
-            CallKind::Call,
-            false,
-            Some(false),
-        );
+        draft.callee_is_coroutine = Some(false);
+        self.push_edge(caller, callee, call.range(), CallKind::Call, draft);
     }
 }

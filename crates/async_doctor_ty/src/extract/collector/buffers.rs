@@ -37,10 +37,11 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     /// (use sites still run `expr_type_is_all_in_memory_buffers`).
     fn expr_is_direct_in_memory_buffer(&mut self, expr: &Expr) -> bool {
         if let Expr::Name(n) = expr {
-            if self.buffer_locals.contains(n.id.as_str()) {
+            if self.inherited.buffer_locals.contains(n.id.as_str()) {
                 return true;
             }
-            if let Some(NarrowFact::IsInstance(ty)) = self.narrowed_locals.get(n.id.as_str()) {
+            if let Some(NarrowFact::IsInstance(ty)) = self.locals.narrowed_locals.get(n.id.as_str())
+            {
                 return is_in_memory_buffer_type(ty);
             }
             return false;
@@ -81,7 +82,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             expr,
             Expr::Name(n)
                 if matches!(
-                    self.narrowed_locals.get(n.id.as_str()),
+                    self.locals.narrowed_locals.get(n.id.as_str()),
                     Some(NarrowFact::NotNone)
                 )
         );
@@ -189,7 +190,10 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             return false;
         }
         let recv_is_in_memory_archive = match attr.value.as_ref() {
-            Expr::Name(n) => self.in_memory_archive_receivers.contains(n.id.as_str()),
+            Expr::Name(n) => self
+                .inherited
+                .in_memory_archive_receivers
+                .contains(n.id.as_str()),
             Expr::Call(inner) => {
                 self.call_is_archive_ctor(&inner.func) && self.first_arg_is_in_memory_buffer(inner)
             }
@@ -230,9 +234,9 @@ impl<'a, 'db> CallCollector<'a, 'db> {
 
     pub(super) fn note_buffer_binding(&mut self, name: &str, value: &Expr) {
         if self.expr_is_direct_in_memory_buffer(value) {
-            self.buffer_locals.insert(name.to_string());
-        } else if !self.buffer_locals.is_empty() {
-            self.buffer_locals.remove(name);
+            self.inherited.buffer_locals.insert(name.to_string());
+        } else if !self.inherited.buffer_locals.is_empty() {
+            self.inherited.buffer_locals.remove(name);
         }
     }
 
@@ -243,14 +247,23 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                     && self.call_is_archive_ctor(&c.func)
                     && self.first_arg_is_in_memory_buffer(c) =>
             {
-                self.in_memory_archive_receivers.insert(name.to_string());
+                self.inherited
+                    .in_memory_archive_receivers
+                    .insert(name.to_string());
             }
-            Expr::Name(n) if self.in_memory_archive_receivers.contains(n.id.as_str()) => {
-                self.in_memory_archive_receivers.insert(name.to_string());
+            Expr::Name(n)
+                if self
+                    .inherited
+                    .in_memory_archive_receivers
+                    .contains(n.id.as_str()) =>
+            {
+                self.inherited
+                    .in_memory_archive_receivers
+                    .insert(name.to_string());
             }
             _ => {
-                if !self.in_memory_archive_receivers.is_empty() {
-                    self.in_memory_archive_receivers.remove(name);
+                if !self.inherited.in_memory_archive_receivers.is_empty() {
+                    self.inherited.in_memory_archive_receivers.remove(name);
                 }
             }
         }

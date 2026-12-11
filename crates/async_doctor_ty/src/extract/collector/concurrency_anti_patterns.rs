@@ -141,9 +141,9 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         caller: FunctionId,
         item: &ast::WithItem,
     ) {
-        if self.dead_depth > 0
+        if self.depths.dead > 0
             || self.in_lambda
-            || self.off_loop_thread_depth > 0
+            || self.depths.off_loop_thread > 0
             || self.function(caller).is_installed_third_party()
         {
             return;
@@ -154,7 +154,6 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         let Some(client_name) = self.ephemeral_http_client_ctor_name(call) else {
             return;
         };
-        self.clear_pending_call_args();
         self.push_edge(
             caller,
             CalleeRef::AntiPattern(async_doctor_core::AntiPatternSite::EphemeralAsyncClient {
@@ -162,18 +161,17 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             }),
             call.range(),
             CallKind::WithEnter,
-            false,
-            Some(false),
+            super::CallEdgeDraft::non_coro(),
         );
     }
 
     pub(crate) fn note_ephemeral_client_binding(&mut self, name: &str, value: &Expr) {
-        self.local_ephemeral_clients.remove(name);
-        let Some(caller) = self.current_fn else {
+        self.locals.ephemeral_clients.remove(name);
+        let Some(caller) = self.locals.current_fn else {
             return;
         };
         if self.function(caller).is_installed_third_party()
-            || self.nonlocal_or_global_names.contains(name)
+            || self.locals.nonlocal_or_global_names.contains(name)
             || self
                 .fn_scopes
                 .last()
@@ -187,9 +185,9 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         let Some(client_name) = self.ephemeral_http_client_ctor_name(call) else {
             return;
         };
-        self.local_ephemeral_clients.insert(
+        self.locals.ephemeral_clients.insert(
             name.to_string(),
-            (client_name, call.range(), self.loop_depth > 0),
+            (client_name, call.range(), self.depths.loop_ > 0),
         );
     }
 
@@ -198,7 +196,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         caller: FunctionId,
         call: &ast::ExprCall,
     ) {
-        if self.local_ephemeral_clients.is_empty()
+        if self.locals.ephemeral_clients.is_empty()
             || self.function(caller).is_installed_third_party()
         {
             return;
@@ -213,20 +211,14 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             return;
         };
         let Some((client_name, ctor_range, ctor_in_loop)) =
-            self.local_ephemeral_clients.remove(n.id.as_str())
+            self.locals.ephemeral_clients.remove(n.id.as_str())
         else {
             return;
         };
-        let saved_loop = self.loop_depth;
+        let saved_loop = self.depths.loop_;
         if !ctor_in_loop {
-            self.loop_depth = 0;
+            self.depths.loop_ = 0;
         }
-        let saved_literals = std::mem::take(&mut self.pending_literals);
-        let saved_kw_literals = std::mem::take(&mut self.pending_keyword_literals);
-        let saved_callables = std::mem::take(&mut self.pending_callables);
-        let saved_kw_callables = std::mem::take(&mut self.pending_keyword_callables);
-        let saved_awaited = self.pending_is_awaited;
-        self.pending_is_awaited = false;
         self.push_edge(
             caller,
             CalleeRef::AntiPattern(async_doctor_core::AntiPatternSite::EphemeralAsyncClient {
@@ -234,14 +226,8 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             }),
             ctor_range,
             CallKind::Call,
-            false,
-            Some(false),
+            super::CallEdgeDraft::non_coro(),
         );
-        self.pending_literals = saved_literals;
-        self.pending_keyword_literals = saved_kw_literals;
-        self.pending_callables = saved_callables;
-        self.pending_keyword_callables = saved_kw_callables;
-        self.pending_is_awaited = saved_awaited;
-        self.loop_depth = saved_loop;
+        self.depths.loop_ = saved_loop;
     }
 }

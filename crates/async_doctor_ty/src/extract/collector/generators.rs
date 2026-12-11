@@ -29,19 +29,19 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     /// Reaching definitions handle aliases, rebinding, and ambiguous branches.
     pub(super) fn consume_named_generator(&mut self, expr: &Expr, exhausts: bool) {
         if !matches!(expr, Expr::Name(_))
-            || self.current_fn.is_none()
-            || self.dead_depth > 0
+            || self.locals.current_fn.is_none()
+            || self.depths.dead > 0
             || self.in_lambda
-            || self.off_loop_thread_depth > 0
+            || self.depths.off_loop_thread > 0
         {
             return;
         }
         if let Some(source) = self.follow_generator_source(expr, expr.range(), 8, true)
             && exhausts
-            && self.branch_depth == 0
-            && self.loop_depth == 0
+            && self.depths.branch == 0
+            && self.depths.loop_ == 0
         {
-            self.exhausted_generators.insert(source);
+            self.locals.exhausted_generators.insert(source);
         }
     }
 
@@ -53,7 +53,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         kind: Option<OffloadKind>,
     ) {
         let Some(kind) = kind else { return };
-        if self.branch_depth > 0 || self.loop_depth > 0 {
+        if self.depths.branch > 0 || self.depths.loop_ > 0 {
             return;
         }
         let args = &call.arguments.args;
@@ -71,7 +71,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             && let Some(source) =
                 self.follow_generator_source(&args[index + 1], call.range(), 8, false)
         {
-            self.exhausted_generators.insert(source);
+            self.locals.exhausted_generators.insert(source);
         }
     }
 
@@ -86,7 +86,11 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             return None;
         }
         if let Expr::Name(name) = expr {
-            if self.nonlocal_or_global_names.contains(name.id.as_str()) {
+            if self
+                .locals
+                .nonlocal_or_global_names
+                .contains(name.id.as_str())
+            {
                 return None;
             }
             let def = self.local_definition_at_use(name)?;
@@ -119,7 +123,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         let function = self.function(fid);
         if !function.is_generator
             || function.is_async
-            || self.exhausted_generators.contains(&expr.range())
+            || self.locals.exhausted_generators.contains(&expr.range())
         {
             return None;
         }
@@ -141,40 +145,41 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             }
         }
         if record_edge {
-            let caller = self.current_fn?;
-            self.clear_pending_call_args();
-            self.pending_literals = arguments
-                .args
-                .iter()
-                .skip(offset)
-                .map(|a| self.call_arg_literal(a))
-                .collect();
-            self.pending_keyword_literals = self.call_keyword_literals(&arguments.keywords);
-            self.pending_callables = arguments
-                .args
-                .iter()
-                .skip(offset)
-                .map(|a| self.resolve_project_function(a))
-                .collect();
-            self.pending_keyword_callables = arguments
-                .keywords
-                .iter()
-                .filter_map(|kw| {
-                    Some((
-                        kw.arg.as_ref()?.as_str().to_string(),
-                        self.resolve_project_function(&kw.value)?,
-                    ))
-                })
-                .collect();
-            self.pending_is_bound_call = self.expr_is_bound_method_call(func, fid);
-            self.pending_is_awaited = false;
+            let caller = self.locals.current_fn?;
+            let draft = super::CallEdgeDraft {
+                positional_literals: arguments
+                    .args
+                    .iter()
+                    .skip(offset)
+                    .map(|a| self.call_arg_literal(a))
+                    .collect(),
+                keyword_literals: self.call_keyword_literals(&arguments.keywords),
+                positional_callables: arguments
+                    .args
+                    .iter()
+                    .skip(offset)
+                    .map(|a| self.resolve_project_function(a))
+                    .collect(),
+                keyword_callables: arguments
+                    .keywords
+                    .iter()
+                    .filter_map(|kw| {
+                        Some((
+                            kw.arg.as_ref()?.as_str().to_string(),
+                            self.resolve_project_function(&kw.value)?,
+                        ))
+                    })
+                    .collect(),
+                is_bound_call: self.expr_is_bound_method_call(func, fid),
+                callee_is_coroutine: Some(false),
+                ..Default::default()
+            };
             self.push_edge(
                 caller,
                 CalleeRef::Project(fid),
                 site,
                 CallKind::GeneratorConsume,
-                false,
-                Some(false),
+                draft,
             );
         }
         Some(expr.range())

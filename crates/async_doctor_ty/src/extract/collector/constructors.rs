@@ -44,14 +44,14 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         target: ClassTarget<'db>,
     ) -> Vec<FunctionId> {
         if let ClassTarget::Def(def) = target {
-            if let Some(cached) = self.ctor_cache.borrow().get(&def) {
+            if let Some(cached) = self.memo.ctor.borrow().get(&def) {
                 return cached.clone();
             }
-            if self.first_party_only_defs {
+            if self.index.first_party_only_defs {
                 let db = self.model.db();
                 let file = def.file(db);
                 if self.def_file_project_rel(file).is_none() {
-                    self.ctor_cache.borrow_mut().insert(def, Vec::new());
+                    self.memo.ctor.borrow_mut().insert(def, Vec::new());
                     return Vec::new();
                 }
             }
@@ -80,7 +80,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             }
         }
         if let ClassTarget::Def(def) = target {
-            self.ctor_cache.borrow_mut().insert(def, out.clone());
+            self.memo.ctor.borrow_mut().insert(def, out.clone());
         }
         out
     }
@@ -115,7 +115,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         // `ty` leaves `cls`/`self` as a `Self` TypeVar.
         if let Expr::Name(n) = recv
             && matches!(n.id.as_str(), "cls" | "self")
-            && self.current_param_names.first().map(String::as_str) == Some(n.id.as_str())
+            && self.locals.param_names.first().map(String::as_str) == Some(n.id.as_str())
             && !self.class_stack.is_empty()
         {
             let mut visited = HashSet::new();
@@ -308,7 +308,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         // `cls(...)` inside a method/classmethod where `cls` is the first parameter.
         if let Expr::Name(name) = expr
             && name.id.as_str() == "cls"
-            && self.current_param_names.first().map(String::as_str) == Some("cls")
+            && self.locals.param_names.first().map(String::as_str) == Some("cls")
             && !self.class_stack.is_empty()
         {
             return Some(ClassTarget::Enclosing);

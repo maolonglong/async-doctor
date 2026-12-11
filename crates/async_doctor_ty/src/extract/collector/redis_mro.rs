@@ -81,20 +81,20 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 "super:{}",
                 self.class_stack.last().map(String::as_str).unwrap_or("")
             );
-            if let Some(cached) = self.redis_family_memo.get(&key) {
+            if let Some(cached) = self.memo.redis_family.get(&key) {
                 return *cached;
             }
             let family = self.enclosing_class_redis_family();
-            self.redis_family_memo.insert(key, family);
+            self.memo.redis_family.insert(key, family);
             return family;
         }
         if let Some(q) = self.type_instance_qualname(expr) {
-            if let Some(cached) = self.redis_family_memo.get(&q) {
+            if let Some(cached) = self.memo.redis_family.get(&q) {
                 return *cached;
             }
             let ty = expr.inferred_type(self.model)?;
             let family = self.type_redis_family(ty, &mut HashSet::new());
-            self.redis_family_memo.insert(q, family);
+            self.memo.redis_family.insert(q, family);
             return family;
         }
         let ty = expr.inferred_type(self.model)?;

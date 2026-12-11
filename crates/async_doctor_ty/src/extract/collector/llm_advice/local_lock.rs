@@ -136,8 +136,8 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         for (name, kind) in lock_bindings {
             if binding_counts.get(name).copied().unwrap_or(0) == 1
                 && !escaped_names.contains(name)
-                && !self.current_param_names.iter().any(|p| p == name)
-                && !self.nonlocal_or_global_names.contains(name)
+                && !self.locals.param_names.iter().any(|p| p == name)
+                && !self.locals.nonlocal_or_global_names.contains(name)
             {
                 out.insert(name.to_string(), kind);
             }
@@ -150,7 +150,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         caller: FunctionId,
         item: &ast::WithItem,
     ) {
-        if self.dead_depth > 0 || self.in_lambda || self.off_loop_thread_depth > 0 {
+        if self.depths.dead > 0 || self.in_lambda || self.depths.off_loop_thread > 0 {
             return;
         }
         let f = self.function(caller);
@@ -165,7 +165,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 match item.optional_vars.as_deref() {
                     None => kind,
                     Some(Expr::Name(n))
-                        if self.unshared_local_locks.contains_key(n.id.as_str()) =>
+                        if self.locals.unshared_locks.contains_key(n.id.as_str()) =>
                     {
                         kind
                     }
@@ -173,14 +173,13 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 }
             }
             Expr::Name(n) if item.optional_vars.is_none() => {
-                let Some(&kind) = self.unshared_local_locks.get(n.id.as_str()) else {
+                let Some(&kind) = self.locals.unshared_locks.get(n.id.as_str()) else {
                     return;
                 };
                 kind
             }
             _ => return,
         };
-        self.clear_pending_call_args();
         self.push_edge(
             caller,
             CalleeRef::AntiPattern(async_doctor_core::AntiPatternSite::UselessLocalAsyncLock {
@@ -188,8 +187,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             }),
             item.context_expr.range(),
             CallKind::WithEnter,
-            false,
-            Some(false),
+            super::super::CallEdgeDraft::non_coro(),
         );
     }
 }

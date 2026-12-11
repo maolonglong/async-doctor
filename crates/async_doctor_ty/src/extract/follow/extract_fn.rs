@@ -242,23 +242,33 @@ pub(super) fn extract_third_party_file_group_isolated(
         let property_defs: HashSet<FunctionId> = HashSet::new();
         let mut visited_ranges: HashMap<FunctionId, (usize, usize)> = HashMap::new();
         let mut task_targets = TaskTargets::default();
+        let collector_index = super::super::collector::CollectorProjectIndex {
+            functions_base: Some(base_functions),
+            first_party_only_defs: false,
+            def_map_base: Some(base_def_map),
+            qual_map_base: Some(base_qual_map),
+            property_names: None,
+            project_has_boto: true,
+            property_defs: &property_defs,
+            followable_extra_roots,
+            record_unresolved_imports: false,
+            module_constants: &module_constants,
+            first_party_heads: None,
+            first_party_modules: None,
+        };
         let mut visitor = CallCollector::new(
             &ctx,
             &model,
-            &mut local_facts,
-            &mut local_def_map,
-            Some(base_def_map),
-            &mut local_qual_map,
-            Some(base_qual_map),
-            &property_defs,
-            &mut task_targets,
-            &mut local_follow_targets,
-            &mut package_meta,
-            followable_extra_roots,
-            false,
-            &module_constants,
+            collector_index,
+            super::super::collector::CollectorOutputs {
+                facts: &mut local_facts,
+                def_map: &mut local_def_map,
+                qual_map: &mut local_qual_map,
+                task_targets: &mut task_targets,
+                follow_targets: &mut local_follow_targets,
+                package_meta: &mut package_meta,
+            },
         );
-        visitor.functions_base = Some(base_functions);
         visitor.idle_loop_helpers = idle_loop_helpers;
 
         for (ext_qual, target, id, maybe_func) in planned {
@@ -461,21 +471,32 @@ pub(super) fn extract_third_party_file_group(
         let property_defs: HashSet<FunctionId> = HashSet::new();
         let mut visited_ranges: HashMap<FunctionId, (usize, usize)> = HashMap::new();
         let mut task_targets = TaskTargets::default();
+        let collector_index = super::super::collector::CollectorProjectIndex {
+            functions_base: None,
+            first_party_only_defs: false,
+            def_map_base: None,
+            qual_map_base: None,
+            property_names: None,
+            project_has_boto: true,
+            property_defs: &property_defs,
+            followable_extra_roots,
+            record_unresolved_imports: false,
+            module_constants: &module_constants,
+            first_party_heads: None,
+            first_party_modules: None,
+        };
         let mut visitor = CallCollector::new(
             &ctx,
             &model,
-            facts,
-            def_map,
-            None,
-            qual_map,
-            None,
-            &property_defs,
-            &mut task_targets,
-            follow_targets,
-            package_meta,
-            followable_extra_roots,
-            false,
-            &module_constants,
+            collector_index,
+            super::super::collector::CollectorOutputs {
+                facts,
+                def_map,
+                qual_map,
+                task_targets: &mut task_targets,
+                follow_targets,
+                package_meta,
+            },
         );
         visitor.idle_loop_helpers = idle_loop_helpers;
 

@@ -37,7 +37,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         def: Definition<'db>,
         visited: &mut HashSet<(String, u32)>,
     ) -> bool {
-        if let Some(&cached) = self.post_init_cache.borrow().get(&def) {
+        if let Some(&cached) = self.memo.post_init.borrow().get(&def) {
             return cached;
         }
         let db = self.model.db();
@@ -55,7 +55,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         let class_node = cdef.node(&parsed);
         let class_model = SemanticModel::new(db, def.program_file(db));
         let result = self.stmt_class_has_post_init(&class_model, &rel, class_node, visited);
-        self.post_init_cache.borrow_mut().insert(def, result);
+        self.memo.post_init.borrow_mut().insert(def, result);
         result
     }
 
@@ -124,7 +124,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         };
         // During Pass 2, `def_map` only holds first-party project functions; a
         // third-party `site-packages` class cannot inherit from a project class.
-        let rel = if self.first_party_only_defs {
+        let rel = if self.index.first_party_only_defs {
             let Some(rel) = self.def_file_project_rel(file) else {
                 return Vec::new();
             };

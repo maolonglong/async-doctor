@@ -14,16 +14,16 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     /// `if idle_loop is not None` / truthy `if idle_loop` after a ternary/helper bind.
     pub(super) fn is_idle_loop_local_guard(&self, test: &Expr) -> bool {
         match test {
-            Expr::Name(n) => self.idle_loop_locals.contains(n.id.as_str()),
+            Expr::Name(n) => self.locals.idle_loop_locals.contains(n.id.as_str()),
             Expr::Compare(cmp) if cmp.ops.len() == 1 && cmp.operands.len() == 2 => {
                 let op = cmp.ops[0];
                 let left = &cmp.operands[0];
                 let right = &cmp.operands[1];
                 match op {
                     ast::CmpOp::IsNot | ast::CmpOp::NotEq => {
-                        (matches!(left, Expr::Name(n) if self.idle_loop_locals.contains(n.id.as_str()))
+                        (matches!(left, Expr::Name(n) if self.locals.idle_loop_locals.contains(n.id.as_str()))
                             && matches!(right, Expr::NoneLiteral(_)))
-                            || (matches!(right, Expr::Name(n) if self.idle_loop_locals.contains(n.id.as_str()))
+                            || (matches!(right, Expr::Name(n) if self.locals.idle_loop_locals.contains(n.id.as_str()))
                                 && matches!(left, Expr::NoneLiteral(_)))
                     }
                     _ => false,
@@ -39,7 +39,8 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             && is_async_flag_name(n.id.as_str())
         {
             return !self
-                .current_param_names
+                .locals
+                .param_names
                 .iter()
                 .any(|p| p.as_str() == n.id.as_str());
         }
@@ -54,7 +55,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             Expr::Compare(cmp) if cmp.ops.len() == 1 && cmp.operands.len() == 2 => {
                 // `if main_loop is None:` on a caller-supplied param is not a
                 // proven "no running event loop" guard (fixture n2 / n7).
-                if compare_is_none_of_param(cmp, &self.current_param_names) {
+                if compare_is_none_of_param(cmp, &self.locals.param_names) {
                     return false;
                 }
                 is_no_running_loop_test(test)
@@ -77,13 +78,14 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         }
         // `name.is_running()` — only with get_running_loop / get_event_loop bind.
         if let Some(name) = is_running_attr_on_name(test)
-            && (self.running_loop_locals.contains(name) || self.event_loop_locals.contains(name))
+            && (self.locals.running_loop_locals.contains(name)
+                || self.locals.event_loop_locals.contains(name))
         {
             return true;
         }
         // Truthy `if name:` / `if name is not None:` — get_running_loop only.
         match test {
-            Expr::Name(n) => self.running_loop_locals.contains(n.id.as_str()),
+            Expr::Name(n) => self.locals.running_loop_locals.contains(n.id.as_str()),
             Expr::Compare(cmp) if cmp.ops.len() == 1 && cmp.operands.len() == 2 => {
                 let op = cmp.ops[0];
                 let left = &cmp.operands[0];
@@ -92,7 +94,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                     ast::CmpOp::IsNot | ast::CmpOp::NotEq => match (left, right) {
                         (Expr::Name(n), Expr::NoneLiteral(_))
                         | (Expr::NoneLiteral(_), Expr::Name(n)) => {
-                            self.running_loop_locals.contains(n.id.as_str())
+                            self.locals.running_loop_locals.contains(n.id.as_str())
                         }
                         _ => false,
                     },

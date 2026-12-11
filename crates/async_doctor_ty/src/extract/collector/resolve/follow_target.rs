@@ -187,7 +187,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 mapped
             } else {
                 if !is_followable_site_packages_py(sys.as_str())
-                    && !is_under_followable_extra(sys.as_str(), self.followable_extra_roots)
+                    && !is_under_followable_extra(sys.as_str(), self.index.followable_extra_roots)
                 {
                     continue;
                 }
@@ -223,7 +223,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     ) -> Option<(SystemPathBuf, u32)> {
         let py_sys = pyi_sys.with_extension("py");
         if !is_followable_site_packages_py(py_sys.as_str())
-            && !is_under_followable_extra(py_sys.as_str(), self.followable_extra_roots)
+            && !is_under_followable_extra(py_sys.as_str(), self.index.followable_extra_roots)
         {
             return None;
         }
@@ -257,7 +257,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             && let Some((reexp_py, orig_name)) =
                 find_relative_reexport_py(py_parsed.suite(), &py_sys, &local_qual)
             && (is_followable_site_packages_py(reexp_py.as_str())
-                || is_under_followable_extra(reexp_py.as_str(), self.followable_extra_roots))
+                || is_under_followable_extra(reexp_py.as_str(), self.index.followable_extra_roots))
         {
             let sub_file = system_path_to_file(db, &reexp_py).ok()?;
             let sub_pf = db.program_file(sub_file);

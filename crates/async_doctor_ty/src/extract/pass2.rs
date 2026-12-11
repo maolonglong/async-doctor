@@ -405,28 +405,33 @@ pub(crate) fn extract_one_file(
         index,
     };
     let module_constants = collect_module_constants(parsed.suite());
+    let collector_index = super::collector::CollectorProjectIndex {
+        functions_base: Some(shared.functions),
+        first_party_only_defs: true,
+        def_map_base: Some(shared.def_map),
+        qual_map_base: Some(shared.qual_map),
+        property_names: Some(shared.property_names),
+        project_has_boto: shared.project_has_boto,
+        property_defs: shared.property_defs,
+        followable_extra_roots: shared.followable_extra_roots,
+        record_unresolved_imports: true,
+        module_constants: &module_constants,
+        first_party_heads: Some(shared.first_party_heads),
+        first_party_modules: Some(shared.first_party_modules),
+    };
     let mut visitor = CallCollector::new(
         &ctx,
         &model,
-        &mut facts,
-        &mut def_map,
-        Some(shared.def_map),
-        &mut qual_map,
-        Some(shared.qual_map),
-        shared.property_defs,
-        &mut task_targets,
-        &mut follow_targets,
-        &mut package_meta,
-        shared.followable_extra_roots,
-        true,
-        &module_constants,
+        collector_index,
+        super::collector::CollectorOutputs {
+            facts: &mut facts,
+            def_map: &mut def_map,
+            qual_map: &mut qual_map,
+            task_targets: &mut task_targets,
+            follow_targets: &mut follow_targets,
+            package_meta: &mut package_meta,
+        },
     );
-    visitor.functions_base = Some(shared.functions);
-    visitor.first_party_only_defs = true;
-    visitor.property_names = Some(shared.property_names);
-    visitor.project_has_boto = shared.project_has_boto;
-    visitor.first_party_heads = Some(shared.first_party_heads);
-    visitor.first_party_modules = Some(shared.first_party_modules);
     super::collector::loop_guards::collect_idle_loop_helpers(
         parsed.suite(),
         &mut visitor.idle_loop_helpers,

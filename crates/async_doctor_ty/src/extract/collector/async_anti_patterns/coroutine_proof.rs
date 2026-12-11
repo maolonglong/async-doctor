@@ -328,7 +328,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         let DefinitionKind::Class(cdef) = def.kind(db) else {
             return;
         };
-        let rel = if self.first_party_only_defs {
+        let rel = if self.index.first_party_only_defs {
             let Some(rel) = self.def_file_project_rel(file) else {
                 return;
             };
@@ -361,10 +361,10 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     }
 
     pub(crate) fn maybe_record_dangling_task(&mut self, expr_stmt: &ast::StmtExpr) {
-        let Some(caller) = self.current_fn else {
+        let Some(caller) = self.locals.current_fn else {
             return;
         };
-        if self.dead_depth > 0 || self.in_lambda || self.off_loop_thread_depth > 0 {
+        if self.depths.dead > 0 || self.in_lambda || self.depths.off_loop_thread > 0 {
             return;
         }
         let Expr::Call(call) = expr_stmt.value.as_ref() else {
@@ -373,14 +373,12 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         if !self.is_dangling_task_call(call) {
             return;
         }
-        self.clear_pending_call_args();
         self.push_edge(
             caller,
             CalleeRef::AntiPattern(AntiPatternSite::DanglingTask),
             call.range(),
             CallKind::Call,
-            false,
-            Some(false),
+            super::super::CallEdgeDraft::non_coro(),
         );
     }
 
@@ -412,7 +410,8 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             match attr.value.as_ref() {
                 Expr::Name(n) => {
                     let id = n.id.as_str();
-                    if self.running_loop_locals.contains(id) || self.event_loop_locals.contains(id)
+                    if self.locals.running_loop_locals.contains(id)
+                        || self.locals.event_loop_locals.contains(id)
                     {
                         return true;
                     }

@@ -77,9 +77,11 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             _ => false,
         };
         if proven_nonblocking && self.is_socket_receiver_or_qual(&attr.value, func_ext_qual) {
-            self.nonblocking_socket_vars.insert(var.to_string());
+            self.inherited
+                .nonblocking_socket_vars
+                .insert(var.to_string());
         } else {
-            self.nonblocking_socket_vars.remove(var);
+            self.inherited.nonblocking_socket_vars.remove(var);
         }
     }
 
@@ -122,7 +124,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         };
         matches!(
             attr.value.as_ref(),
-            Expr::Name(n) if self.nonblocking_socket_vars.contains(n.id.as_str())
+            Expr::Name(n) if self.inherited.nonblocking_socket_vars.contains(n.id.as_str())
         )
     }
 
@@ -151,7 +153,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         }
         matches!(
             call.arguments.args.first(),
-            Some(Expr::Name(n)) if self.nonblocking_fd_vars.contains(n.id.as_str())
+            Some(Expr::Name(n)) if self.inherited.nonblocking_fd_vars.contains(n.id.as_str())
         )
     }
 
@@ -190,11 +192,11 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             .args
             .get(1)
             .is_some_and(expr_is_falsey_blocking_flag)
-            && self.pipe_fd_vars.contains(name)
+            && self.inherited.pipe_fd_vars.contains(name)
         {
-            self.nonblocking_fd_vars.insert(name.to_string());
+            self.inherited.nonblocking_fd_vars.insert(name.to_string());
         } else {
-            self.nonblocking_fd_vars.remove(name);
+            self.inherited.nonblocking_fd_vars.remove(name);
         }
     }
 
@@ -280,11 +282,16 @@ impl<'a, 'db> CallCollector<'a, 'db> {
 
     pub(super) fn note_socket_binding(&mut self, name: &str, value: &Expr) {
         if let Expr::Name(src) = value
-            && self.nonblocking_socket_vars.contains(src.id.as_str())
+            && self
+                .inherited
+                .nonblocking_socket_vars
+                .contains(src.id.as_str())
         {
-            self.nonblocking_socket_vars.insert(name.to_string());
+            self.inherited
+                .nonblocking_socket_vars
+                .insert(name.to_string());
         } else {
-            self.nonblocking_socket_vars.remove(name);
+            self.inherited.nonblocking_socket_vars.remove(name);
         }
     }
 
@@ -292,27 +299,29 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     /// name may disagree) — drop the proof from BOTH names rather than copy it.
     pub(super) fn note_fd_binding(&mut self, name: &str, value: &Expr) {
         if let Expr::Name(src) = value
-            && (self.pipe_fd_vars.contains(src.id.as_str())
-                || self.nonblocking_fd_vars.contains(src.id.as_str()))
+            && (self.inherited.pipe_fd_vars.contains(src.id.as_str())
+                || self.inherited.nonblocking_fd_vars.contains(src.id.as_str()))
         {
-            self.pipe_fd_vars.remove(src.id.as_str());
-            self.nonblocking_fd_vars.remove(src.id.as_str());
+            self.inherited.pipe_fd_vars.remove(src.id.as_str());
+            self.inherited.nonblocking_fd_vars.remove(src.id.as_str());
         }
-        self.pipe_fd_vars.remove(name);
-        self.nonblocking_fd_vars.remove(name);
+        self.inherited.pipe_fd_vars.remove(name);
+        self.inherited.nonblocking_fd_vars.remove(name);
     }
 
     pub(super) fn note_sqlite_binding(&mut self, name: &str, value: &Expr) {
         if self.expr_produces_in_memory_sqlite(value) {
-            self.in_memory_sqlite_vars.insert(name.to_string());
+            self.inherited
+                .in_memory_sqlite_vars
+                .insert(name.to_string());
         } else {
-            self.in_memory_sqlite_vars.remove(name);
+            self.inherited.in_memory_sqlite_vars.remove(name);
         }
     }
 
     pub(super) fn expr_produces_in_memory_sqlite(&mut self, expr: &Expr) -> bool {
         match expr {
-            Expr::Name(n) => self.in_memory_sqlite_vars.contains(n.id.as_str()),
+            Expr::Name(n) => self.inherited.in_memory_sqlite_vars.contains(n.id.as_str()),
             Expr::Call(call) => {
                 // Check cheap literal `:memory:` / `mode=memory` argument shape BEFORE
                 // querying `external_qualname` (99.9%+ of calls do not pass `:memory:`).
@@ -352,19 +361,19 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     pub(super) fn note_queue_binding(&mut self, name: &str, value: &Expr) {
         match queue_ctor_boundness(value) {
             Some(true) => {
-                self.unbounded_queues.insert(name.to_string());
+                self.inherited.unbounded_queues.insert(name.to_string());
             }
             Some(false) => {
-                self.unbounded_queues.remove(name);
+                self.inherited.unbounded_queues.remove(name);
             }
             None => match value {
                 // Transfer only when the RHS name is itself proven unbounded.
-                Expr::Name(n) if self.unbounded_queues.contains(n.id.as_str()) => {
-                    self.unbounded_queues.insert(name.to_string());
+                Expr::Name(n) if self.inherited.unbounded_queues.contains(n.id.as_str()) => {
+                    self.inherited.unbounded_queues.insert(name.to_string());
                 }
                 // Rebind to a bare/other name (or any non-Queue expr) clears status.
                 _ => {
-                    self.unbounded_queues.remove(name);
+                    self.inherited.unbounded_queues.remove(name);
                 }
             },
         }
@@ -375,7 +384,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             return false;
         };
         match attr.value.as_ref() {
-            Expr::Name(n) => self.unbounded_queues.contains(n.id.as_str()),
+            Expr::Name(n) => self.inherited.unbounded_queues.contains(n.id.as_str()),
             _ => false,
         }
     }

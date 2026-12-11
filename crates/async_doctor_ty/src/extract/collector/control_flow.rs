@@ -21,17 +21,17 @@ use crate::extract::helpers::narrow_from_test;
 impl<'a, 'db> CallCollector<'a, 'db> {
     pub(crate) fn conditions_now(&self) -> Vec<ConditionTag> {
         let mut tags = Vec::new();
-        if self.loop_depth > 0 {
+        if self.depths.loop_ > 0 {
             tags.push(ConditionTag::Loop);
         }
         // Prove-only: never emit unconditional/all-paths under any guard.
-        if self.no_running_loop_depth > 0 {
+        if self.depths.no_running_loop > 0 {
             tags.push(ConditionTag::NoRunningLoopGuard);
-        } else if self.cache_miss_depth > 0 {
+        } else if self.depths.cache_miss > 0 {
             tags.push(ConditionTag::CacheMissDependent);
-        } else if self.branch_depth > 0 {
+        } else if self.depths.branch > 0 {
             tags.push(ConditionTag::AsyncBranch);
-        } else if self.loop_depth == 0 {
+        } else if self.depths.loop_ == 0 {
             tags.push(ConditionTag::Unconditional);
             tags.push(ConditionTag::AllPaths);
         }
@@ -44,7 +44,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         let mut after_cache = 0u32;
         let mut after_no_loop = 0u32;
         let mut after_dead = 0u32;
-        let saved_guard_len = self.active_param_guards.len();
+        let saved_guard_len = self.locals.active_param_guards.len();
         for stmt in body {
             if let Stmt::If(if_stmt) = stmt {
                 self.visit_if(if_stmt);
@@ -53,21 +53,21 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                         match kind {
                             EarlyExitKind::UnreachableRest => {
                                 after_dead += 1;
-                                self.dead_depth += 1;
+                                self.depths.dead += 1;
                             }
                             EarlyExitKind::Conditional {
                                 cache_miss,
                                 no_running_loop,
                             } => {
                                 after_branch += 1;
-                                self.branch_depth += 1;
+                                self.depths.branch += 1;
                                 if cache_miss {
                                     after_cache += 1;
-                                    self.cache_miss_depth += 1;
+                                    self.depths.cache_miss += 1;
                                 }
                                 if no_running_loop {
                                     after_no_loop += 1;
-                                    self.no_running_loop_depth += 1;
+                                    self.depths.no_running_loop += 1;
                                 }
                             }
                         }
@@ -78,16 +78,16 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 self.visit_stmt(stmt);
             }
         }
-        self.active_param_guards.truncate(saved_guard_len);
-        self.branch_depth -= after_branch;
-        self.cache_miss_depth -= after_cache;
-        self.no_running_loop_depth -= after_no_loop;
-        self.dead_depth -= after_dead;
+        self.locals.active_param_guards.truncate(saved_guard_len);
+        self.depths.branch -= after_branch;
+        self.depths.cache_miss -= after_cache;
+        self.depths.no_running_loop -= after_no_loop;
+        self.depths.dead -= after_dead;
     }
 
     fn push_unique_param_guard(&mut self, guard: async_doctor_core::ParamGuard) {
-        if !self.active_param_guards.contains(&guard) {
-            self.active_param_guards.push(guard);
+        if !self.locals.active_param_guards.contains(&guard) {
+            self.locals.active_param_guards.push(guard);
         }
     }
 
@@ -98,7 +98,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             return;
         }
         if !self.is_dead_branch_test(&if_stmt.test) {
-            let (guards, exact) = param_guards_from_test(&if_stmt.test, &self.current_param_names);
+            let (guards, exact) = param_guards_from_test(&if_stmt.test, &self.locals.param_names);
             if exact && guards.len() == 1 {
                 self.push_unique_param_guard(guards[0].inverted());
             }
@@ -111,7 +111,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 break;
             }
             if !self.is_dead_branch_test(test) {
-                let (guards, exact) = param_guards_from_test(test, &self.current_param_names);
+                let (guards, exact) = param_guards_from_test(test, &self.locals.param_names);
                 if exact && guards.len() == 1 {
                     self.push_unique_param_guard(guards[0].inverted());
                 }
@@ -177,10 +177,10 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             Expr::Attribute(_) | Expr::Subscript(_) => true,
             Expr::Name(name_expr) => {
                 let name = name_expr.id.as_str();
-                if self.current_param_names.iter().any(|p| p == name) {
+                if self.locals.param_names.iter().any(|p| p == name) {
                     return false;
                 }
-                if self.nonlocal_or_global_names.contains(name) {
+                if self.locals.nonlocal_or_global_names.contains(name) {
                     return true;
                 }
                 let resolved = definitions_for_name(
@@ -203,8 +203,8 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     /// Returns `None` when unsure (local/param/global/import/other file).
     pub(crate) fn binds_to_module_const(&self, name_expr: &ast::ExprName) -> Option<ModuleConst> {
         let name = name_expr.id.as_str();
-        let expected = *self.module_constants.get(name)?;
-        if self.current_param_names.iter().any(|p| p == name) {
+        let expected = *self.index.module_constants.get(name)?;
+        if self.locals.param_names.iter().any(|p| p == name) {
             return None;
         }
         let resolved = definitions_for_name(
@@ -287,31 +287,31 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         let (if_guards, if_exact) = if dead {
             (Vec::new(), false)
         } else {
-            param_guards_from_test(&if_stmt.test, &self.current_param_names)
+            param_guards_from_test(&if_stmt.test, &self.locals.param_names)
         };
 
         if dead {
-            self.dead_depth += 1;
+            self.depths.dead += 1;
         } else {
             self.visit_expr(&if_stmt.test);
         }
-        let after_test_proofs = self.future_done_receivers.clone();
+        let after_test_proofs = self.locals.future_done_receivers.clone();
         let mut remaining_future_proofs = after_test_proofs.clone();
         remaining_future_proofs.extend(self.futures_proven_done_in_test(&if_stmt.test, false));
-        self.future_done_receivers.extend(done_names);
+        self.locals.future_done_receivers.extend(done_names);
         if !dead {
-            self.branch_depth += 1;
+            self.depths.branch += 1;
             if cache_miss {
-                self.cache_miss_depth += 1;
+                self.depths.cache_miss += 1;
             }
             if no_loop {
-                self.no_running_loop_depth += 1;
+                self.depths.no_running_loop += 1;
             }
             if off_loop {
-                self.off_loop_thread_depth += 1;
+                self.depths.off_loop_thread += 1;
             }
         }
-        let saved_guard_len = self.active_param_guards.len();
+        let saved_guard_len = self.locals.active_param_guards.len();
         for g in &if_guards {
             self.push_unique_param_guard(*g);
         }
@@ -322,32 +322,33 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         };
         self.visit_body_seq(&if_stmt.body);
         self.pop_narrowing(pushed_narrow);
-        self.active_param_guards.truncate(saved_guard_len);
+        self.locals.active_param_guards.truncate(saved_guard_len);
         let mut negated_prior: Vec<async_doctor_core::ParamGuard> = Vec::new();
         if !dead && if_exact && if_guards.len() == 1 {
             negated_prior.push(if_guards[0].inverted());
         }
         if !dead {
             if off_loop {
-                self.off_loop_thread_depth -= 1;
+                self.depths.off_loop_thread -= 1;
             }
             if no_loop {
-                self.no_running_loop_depth -= 1;
+                self.depths.no_running_loop -= 1;
             }
             if cache_miss {
-                self.cache_miss_depth -= 1;
+                self.depths.cache_miss -= 1;
             }
-            self.branch_depth -= 1;
+            self.depths.branch -= 1;
         }
         if dead {
-            self.dead_depth -= 1;
+            self.depths.dead -= 1;
         } else if !body_always_exits(&if_stmt.body) {
-            live_future_proofs.push(self.future_done_receivers.clone());
+            live_future_proofs.push(self.locals.future_done_receivers.clone());
             live_fallthrough_guards.push(self.local_guards());
         }
 
         for clause in &if_stmt.elif_else_clauses {
-            self.future_done_receivers
+            self.locals
+                .future_done_receivers
                 .clone_from(&remaining_future_proofs);
             self.restore_local_guards(pre_local_guards.clone());
             let is_else = clause.test.is_none();
@@ -405,31 +406,31 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                     .unwrap_or_default()
             };
             let (elif_guards, elif_exact) = match clause.test.as_ref() {
-                Some(t) if !elif_dead => param_guards_from_test(t, &self.current_param_names),
+                Some(t) if !elif_dead => param_guards_from_test(t, &self.locals.param_names),
                 _ => (Vec::new(), false),
             };
             if elif_dead {
-                self.dead_depth += 1;
+                self.depths.dead += 1;
             } else if let Some(test) = &clause.test {
                 self.visit_expr(test);
-                remaining_future_proofs = self.future_done_receivers.clone();
+                remaining_future_proofs = self.locals.future_done_receivers.clone();
                 remaining_future_proofs.extend(self.futures_proven_done_in_test(test, false));
             }
-            self.future_done_receivers.extend(elif_done);
+            self.locals.future_done_receivers.extend(elif_done);
             // else / elif always counts as a branch when live — never unconditional.
             if !elif_dead {
-                self.branch_depth += 1;
+                self.depths.branch += 1;
                 if elif_cache {
-                    self.cache_miss_depth += 1;
+                    self.depths.cache_miss += 1;
                 }
                 if elif_no_loop {
-                    self.no_running_loop_depth += 1;
+                    self.depths.no_running_loop += 1;
                 }
                 if elif_off_loop {
-                    self.off_loop_thread_depth += 1;
+                    self.depths.off_loop_thread += 1;
                 }
             }
-            let clause_guard_len = self.active_param_guards.len();
+            let clause_guard_len = self.locals.active_param_guards.len();
             if !elif_dead {
                 for g in &negated_prior {
                     self.push_unique_param_guard(*g);
@@ -445,26 +446,26 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             };
             self.visit_body_seq(&clause.body);
             self.pop_narrowing(pushed_narrow);
-            self.active_param_guards.truncate(clause_guard_len);
+            self.locals.active_param_guards.truncate(clause_guard_len);
             if !elif_dead && elif_exact && elif_guards.len() == 1 {
                 negated_prior.push(elif_guards[0].inverted());
             }
             if !elif_dead {
                 if elif_off_loop {
-                    self.off_loop_thread_depth -= 1;
+                    self.depths.off_loop_thread -= 1;
                 }
                 if elif_no_loop {
-                    self.no_running_loop_depth -= 1;
+                    self.depths.no_running_loop -= 1;
                 }
                 if elif_cache {
-                    self.cache_miss_depth -= 1;
+                    self.depths.cache_miss -= 1;
                 }
-                self.branch_depth -= 1;
+                self.depths.branch -= 1;
             }
             if elif_dead {
-                self.dead_depth -= 1;
+                self.depths.dead -= 1;
             } else if !body_always_exits(&clause.body) {
-                live_future_proofs.push(self.future_done_receivers.clone());
+                live_future_proofs.push(self.locals.future_done_receivers.clone());
                 live_fallthrough_guards.push(self.local_guards());
             }
         }
@@ -473,7 +474,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             live_future_proofs.push(remaining_future_proofs);
             live_fallthrough_guards.push(pre_local_guards.clone());
         }
-        self.future_done_receivers = if let Some(mut proven) = live_future_proofs.pop() {
+        self.locals.future_done_receivers = if let Some(mut proven) = live_future_proofs.pop() {
             for branch in live_future_proofs {
                 proven.retain(|path| branch.contains(path));
             }
@@ -500,7 +501,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         let (name, mut fact) = narrow_from_test(test)?;
         // Don't overwrite a tighter isinstance with NotNone.
         if matches!(
-            (&fact, self.narrowed_locals.get(&name)),
+            (&fact, self.locals.narrowed_locals.get(&name)),
             (
                 crate::extract::helpers::NarrowFact::NotNone,
                 Some(crate::extract::helpers::NarrowFact::IsInstance(_))
@@ -519,7 +520,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         {
             fact = crate::extract::helpers::NarrowFact::IsInstance(q);
         }
-        let prev = self.narrowed_locals.insert(name.clone(), fact);
+        let prev = self.locals.narrowed_locals.insert(name.clone(), fact);
         self.invalidate_ext_qual_cache();
         Some((name, prev))
     }
@@ -531,10 +532,10 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         if let Some((key, prev)) = pushed {
             match prev {
                 Some(old) => {
-                    self.narrowed_locals.insert(key, old);
+                    self.locals.narrowed_locals.insert(key, old);
                 }
                 None => {
-                    self.narrowed_locals.remove(&key);
+                    self.locals.narrowed_locals.remove(&key);
                 }
             }
             self.invalidate_ext_qual_cache();

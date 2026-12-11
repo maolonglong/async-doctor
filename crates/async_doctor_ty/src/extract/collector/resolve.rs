@@ -79,7 +79,7 @@ fn external_occurrence_key(qualname: &str) -> String {
     format!("E{key}")
 }
 
-use super::CallCollector;
+use super::{CallCollector, CallEdgeDraft};
 use crate::extract::constants::body_has_yield;
 use crate::extract::ctx::DefKey;
 use crate::extract::helpers::is_getattr_call;
@@ -111,17 +111,16 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             file: self.ctx.rel.clone(),
             name_start: u32::from(start),
         };
-        (self.def_get(&key) == self.current_fn).then_some(def)
+        (self.def_get(&key) == self.locals.current_fn).then_some(def)
     }
 
-    pub(crate) fn push_edge(
+    pub(super) fn push_edge(
         &mut self,
         caller: FunctionId,
         callee: CalleeRef,
         range: TextRange,
         kind: CallKind,
-        is_offload_wrapper: bool,
-        callee_is_coroutine: Option<bool>,
+        draft: CallEdgeDraft,
     ) {
         // Bare generator call (`g = gen()`) must not propagate; only when consumed
         // or entered as a context manager (`with cm():` / `async with acm():`).
@@ -139,14 +138,14 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         // Coroutine and async-generator definitions have different call results.
         let callee_is_coroutine = match &callee {
             CalleeRef::Project(id) => Some(self.function(*id).is_coroutine()),
-            _ => callee_is_coroutine,
+            _ => draft.callee_is_coroutine,
         };
 
         let key = match &callee {
             CalleeRef::Project(id) => format!("P{}", id.0),
             CalleeRef::External { qualname } => {
                 if is_get_event_loop_qual(qualname) {
-                    self.try_saw_get_loop = true;
+                    self.depths.try_saw_get_loop = true;
                 }
                 external_occurrence_key(qualname)
             }
@@ -168,26 +167,22 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             kind,
             conditions: self.conditions_now(),
             occurrence,
-            is_offload_wrapper,
-            positional_literals: std::mem::take(&mut self.pending_literals),
-            keyword_literals: std::mem::take(&mut self.pending_keyword_literals),
-            positional_callables: std::mem::take(&mut self.pending_callables),
-            positional_externals: std::mem::take(&mut self.pending_externals),
-            positional_constructed_receivers: std::mem::take(
-                &mut self.pending_constructed_receivers,
-            ),
-            keyword_callables: std::mem::take(&mut self.pending_keyword_callables),
-            param_guards: self.active_param_guards.clone(),
-            is_awaited: self.pending_is_awaited,
+            is_offload_wrapper: draft.is_offload_wrapper,
+            positional_literals: draft.positional_literals,
+            keyword_literals: draft.keyword_literals,
+            positional_callables: draft.positional_callables,
+            positional_externals: draft.positional_externals,
+            positional_constructed_receivers: draft.positional_constructed_receivers,
+            keyword_callables: draft.keyword_callables,
+            param_guards: self.locals.active_param_guards.clone(),
+            is_awaited: draft.is_awaited,
             callee_is_coroutine,
             is_eager_offload_arg: self.in_eager_offload_arg,
-            is_bound_call: self.pending_is_bound_call,
+            is_bound_call: draft.is_bound_call,
             context_from_caller: None,
             context_from_edge: None,
-            constructed_receiver: self.pending_constructed_receiver.take(),
+            constructed_receiver: draft.constructed_receiver,
         });
-        self.pending_is_awaited = false;
-        self.pending_is_bound_call = false;
     }
 
     /// True when `func` binds parameter 0 (`self` or `cls`) implicitly at the call site.
@@ -396,12 +391,13 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         // Higher-order: calling a positional parameter by name.
         if let Expr::Name(name) = func
             && let Some(idx) = self
-                .current_param_names
+                .locals
+                .param_names
                 .iter()
                 .position(|p| p == name.id.as_str())
         {
             let index = idx as u32;
-            if let Some(fid) = self.current_fn {
+            if let Some(fid) = self.locals.current_fn {
                 self.record_param_invoke(fid, index);
             }
             return Some(CalleeRef::ParamInvoke { index });
@@ -440,7 +436,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         if let Expr::Attribute(attr) = func
             && let Expr::Name(n) = attr.value.as_ref()
             && let Some(crate::extract::helpers::NarrowFact::IsInstance(narrowed)) =
-                self.narrowed_locals.get(n.id.as_str())
+                self.locals.narrowed_locals.get(n.id.as_str())
         {
             let expected = format!("{narrowed}.{}", attr.attr.as_str());
             let short = narrowed.rsplit('.').next().unwrap_or(narrowed.as_str());
@@ -503,7 +499,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         // first-party files under `project_root`. Reject outside/third-party
         // definitions before touching `parsed_module` (avoids Salsa LRU lock
         // contention and `realpath` syscalls).
-        let rel = if self.first_party_only_defs {
+        let rel = if self.index.first_party_only_defs {
             self.def_file_project_rel(file)?
         } else {
             self.def_file_project_rel(file)

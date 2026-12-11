@@ -19,7 +19,8 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             return;
         };
         if let Some(recv) = self.asyncio_redis_pipeline_receiver(&item.context_expr) {
-            self.async_with_receivers
+            self.locals
+                .async_with_receivers
                 .insert(name.id.as_str().to_string(), recv);
             self.invalidate_ext_qual_cache();
         }
@@ -35,7 +36,8 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             && let Expr::Attribute(attr) = call.func.as_ref()
             && let Expr::Name(n) = attr.value.as_ref()
         {
-            self.async_with_receivers
+            self.locals
+                .async_with_receivers
                 .insert(n.id.as_str().to_string(), recv);
             self.invalidate_ext_qual_cache();
         }

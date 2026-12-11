@@ -79,7 +79,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         };
         let complete = receiver
             .and_then(expr_attr_path)
-            .is_some_and(|path| self.future_done_receivers.contains(&path));
+            .is_some_and(|path| self.locals.future_done_receivers.contains(&path));
         let timeout = call
             .arguments
             .find_argument_value("timeout", usize::from(!bound));
@@ -104,14 +104,15 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     }
 
     pub(super) fn invalidate_future_done_receiver(&mut self, path: &str) {
-        self.future_done_receivers
+        self.locals
+            .future_done_receivers
             .retain(|receiver| !receiver_is_within(receiver, path));
     }
 
     /// A later loop iteration or exceptional path may observe any explicit
     /// write in this suite, but never a deferred function body's local writes.
     pub(super) fn invalidate_future_writes_in_body(&mut self, body: &[Stmt]) {
-        if self.future_done_receivers.is_empty() {
+        if self.locals.future_done_receivers.is_empty() {
             return;
         }
         let mut writes = ReceiverWrites::default();

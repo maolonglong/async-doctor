@@ -10,14 +10,18 @@ use super::CallCollector;
 
 impl<'a, 'db> CallCollector<'a, 'db> {
     pub(crate) fn note_import_stmt(&mut self, stmt: &ast::StmtImport) {
-        if !self.record_unresolved_imports {
+        if !self.index.record_unresolved_imports {
             return;
         }
         for alias in &stmt.names {
             let module = alias.name.as_str();
             let head = head_module(module);
             if self.is_first_party_head(head) {
-                if self.first_party_modules.is_some_and(|m| m.contains(module)) {
+                if self
+                    .index
+                    .first_party_modules
+                    .is_some_and(|m| m.contains(module))
+                {
                     continue;
                 }
             } else if fast_is_known_stdlib_module(module) {
@@ -33,7 +37,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     }
 
     pub(crate) fn note_import_from_stmt(&mut self, stmt: &ast::StmtImportFrom) {
-        if !self.record_unresolved_imports {
+        if !self.index.record_unresolved_imports {
             return;
         }
         let module = stmt.module.as_ref().map(|m| m.as_str());
@@ -43,6 +47,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 let head = head_module(m);
                 if self.is_first_party_head(head) {
                     if self
+                        .index
                         .first_party_modules
                         .is_some_and(|mods| mods.contains(m))
                     {
@@ -73,7 +78,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     }
 
     fn relative_import_in_first_party_modules(&self, level: u32, module: Option<&str>) -> bool {
-        let Some(mods) = self.first_party_modules else {
+        let Some(mods) = self.index.first_party_modules else {
             return false;
         };
         let is_pkg_init = self.ctx.rel.ends_with("/__init__.py") || self.ctx.rel == "__init__.py";

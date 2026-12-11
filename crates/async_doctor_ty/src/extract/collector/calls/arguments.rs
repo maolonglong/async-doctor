@@ -29,13 +29,14 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         }
         let Expr::Name(name) = expr else { return None };
         let index = self
-            .current_param_names
+            .locals
+            .param_names
             .iter()
             .position(|p| p == name.id.as_str())?;
         // Fast path: if this parameter is never written or shadowed in the
         // enclosing function body (including comprehensions), any reference to
         // it reaches the parameter definition without needing Salsa use-def queries.
-        if self.unmodified_params.contains(name.id.as_str()) {
+        if self.locals.unmodified_params.contains(name.id.as_str()) {
             return Some(LiteralArg::Param(index as u32));
         }
         let def = self.local_definition_at_use(name)?;
@@ -61,40 +62,29 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             .collect()
     }
 
-    pub(crate) fn clear_pending_call_args(&mut self) {
-        self.pending_literals.clear();
-        self.pending_keyword_literals.clear();
-        self.pending_callables.clear();
-        self.pending_externals.clear();
-        self.pending_constructed_receivers.clear();
-        self.pending_constructed_receiver = None;
-        self.pending_keyword_callables.clear();
-        self.pending_is_bound_call = false;
-    }
-
     pub(crate) fn note_context_binding(&mut self, name: &str, value: &'a Expr) {
         let is_ctx = match value {
             Expr::Call(c) => self.is_copy_context_or_context_ctor(c),
-            Expr::Name(src) => self.context_locals.contains(src.id.as_str()),
+            Expr::Name(src) => self.inherited.context_locals.contains(src.id.as_str()),
             _ => false,
         };
         if is_ctx {
-            self.context_locals.insert(name.to_string());
+            self.inherited.context_locals.insert(name.to_string());
         } else {
-            self.context_locals.remove(name);
+            self.inherited.context_locals.remove(name);
         }
     }
 
     pub(crate) fn note_partial_binding(&mut self, name: &str, value: &'a Expr) {
         let unwrapped = match value {
             Expr::Call(c) if self.is_partial_call_ctx(c) => self.unwrap_callable_expr(value),
-            Expr::Name(src) => self.local_partials.get(src.id.as_str()).copied(),
+            Expr::Name(src) => self.locals.partials.get(src.id.as_str()).copied(),
             _ => None,
         };
         if let Some(target) = unwrapped {
-            self.local_partials.insert(name.to_string(), target);
+            self.locals.partials.insert(name.to_string(), target);
         } else {
-            self.local_partials.remove(name);
+            self.locals.partials.remove(name);
         }
     }
 
@@ -154,7 +144,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             return true;
         }
         match attr.value.as_ref() {
-            Expr::Name(n) => self.context_locals.contains(n.id.as_str()),
+            Expr::Name(n) => self.inherited.context_locals.contains(n.id.as_str()),
             Expr::Call(c) => self.is_copy_context_or_context_ctor(c),
             _ => false,
         }
@@ -185,7 +175,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         for _ in 0..8 {
             match expr {
                 Expr::Name(n) => {
-                    if let Some(inner) = self.local_partials.get(n.id.as_str()).copied() {
+                    if let Some(inner) = self.locals.partials.get(n.id.as_str()).copied() {
                         expr = inner;
                         continue;
                     }
@@ -226,7 +216,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     pub(crate) fn resolve_lambda_expr(&self, expr: &'a Expr) -> Option<&'a ast::ExprLambda> {
         match expr {
             Expr::Lambda(lam) => Some(lam),
-            Expr::Name(n) => self.local_lambdas.get(n.id.as_str()).copied(),
+            Expr::Name(n) => self.locals.lambdas.get(n.id.as_str()).copied(),
             _ => None,
         }
     }
@@ -264,9 +254,9 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         // instance receiver, never a project function or class constructor.
         if let Expr::Name(name) = target
             && name.id.as_str() == "self"
-            && self.current_param_names.first().map(String::as_str) == Some("self")
+            && self.locals.param_names.first().map(String::as_str) == Some("self")
             && !self.class_stack.is_empty()
-            && self.unmodified_params.contains("self")
+            && self.locals.unmodified_params.contains("self")
         {
             return None;
         }
@@ -276,7 +266,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         // `resolve_project_function` and again in `resolve_project_constructors`).
         if let Expr::Name(name) = target
             && name.id.as_str() == "cls"
-            && self.current_param_names.first().map(String::as_str) == Some("cls")
+            && self.locals.param_names.first().map(String::as_str) == Some("cls")
             && !self.class_stack.is_empty()
         {
             return self
@@ -310,7 +300,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         if let Expr::Attribute(attr) = target
             && let Expr::Name(n) = attr.value.as_ref()
             && let Some(crate::extract::helpers::NarrowFact::IsInstance(narrowed)) =
-                self.narrowed_locals.get(n.id.as_str())
+                self.locals.narrowed_locals.get(n.id.as_str())
         {
             let expected = format!("{narrowed}.{}", attr.attr.as_str());
             let short = narrowed.rsplit('.').next().unwrap_or(narrowed.as_str());
@@ -409,13 +399,14 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     }
 
     pub(crate) fn maybe_property_get(&mut self, attr: &ast::ExprAttribute) {
-        let Some(caller) = self.current_fn else {
+        let Some(caller) = self.locals.current_fn else {
             return;
         };
-        if self.dead_depth > 0 || self.property_defs.is_empty() {
+        if self.depths.dead > 0 || self.index.property_defs.is_empty() {
             return;
         }
         if self
+            .index
             .property_names
             .is_some_and(|names| !names.contains(attr.attr.as_str()))
         {
@@ -434,18 +425,20 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         let Some(fid) = fid else {
             return;
         };
-        if !self.property_defs.contains(&fid) {
+        if !self.index.property_defs.contains(&fid) {
             return;
         }
-        self.clear_pending_call_args();
-        self.pending_is_bound_call = true;
+        let is_async = self.function(fid).is_async;
         self.push_edge(
             caller,
             CalleeRef::Project(fid),
             attr.range(),
             CallKind::PropertyGet,
-            false,
-            Some(self.function(fid).is_async),
+            super::super::CallEdgeDraft {
+                is_bound_call: true,
+                callee_is_coroutine: Some(is_async),
+                ..Default::default()
+            },
         );
     }
 

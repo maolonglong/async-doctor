@@ -11,21 +11,21 @@ use crate::extract::constants::body_always_exits;
 
 impl<'a, 'db> CallCollector<'a, 'db> {
     pub(crate) fn visit_try(&mut self, try_stmt: &'a ast::StmtTry) {
-        let before = self.future_done_receivers.clone();
+        let before = self.locals.future_done_receivers.clone();
         let before_guards = self.local_guards();
         let mut continuations = Vec::new();
         let mut guard_continuations: Vec<super::super::LocalGuards> = Vec::new();
         // Any try/except/else/finally path is guarded — not unconditional.
-        let prev_saw = self.try_saw_get_loop;
-        self.try_saw_get_loop = false;
-        self.branch_depth += 1;
+        let prev_saw = self.depths.try_saw_get_loop;
+        self.depths.try_saw_get_loop = false;
+        self.depths.branch += 1;
         self.visit_body_seq(&try_stmt.body);
-        let normal = self.future_done_receivers.clone();
+        let normal = self.locals.future_done_receivers.clone();
         let normal_guards = self.local_guards();
-        let saw_get_loop = self.try_saw_get_loop;
-        self.branch_depth -= 1;
+        let saw_get_loop = self.depths.try_saw_get_loop;
+        self.depths.branch -= 1;
         for handler in &try_stmt.handlers {
-            self.future_done_receivers.clone_from(&before);
+            self.locals.future_done_receivers.clone_from(&before);
             self.restore_local_guards(before_guards.clone());
             self.invalidate_future_writes_in_body(&try_stmt.body);
             self.invalidate_local_guard_writes_in_body(&try_stmt.body);
@@ -38,33 +38,34 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 self.drop_local_guard(name.as_str());
             }
             let runtime_error = saw_get_loop && except_is_runtime_error(h.type_.as_deref());
-            self.branch_depth += 1;
+            self.depths.branch += 1;
             if runtime_error {
-                self.no_running_loop_depth += 1;
+                self.depths.no_running_loop += 1;
             }
             self.visit_body_seq(&h.body);
             if runtime_error {
-                self.no_running_loop_depth -= 1;
+                self.depths.no_running_loop -= 1;
             }
-            self.branch_depth -= 1;
+            self.depths.branch -= 1;
             if !body_always_exits(&h.body) {
-                continuations.push(self.future_done_receivers.clone());
+                continuations.push(self.locals.future_done_receivers.clone());
                 guard_continuations.push(self.local_guards());
             }
         }
-        self.try_saw_get_loop = prev_saw;
-        self.future_done_receivers = normal;
+        self.depths.try_saw_get_loop = prev_saw;
+        self.locals.future_done_receivers = normal;
         self.restore_local_guards(normal_guards);
-        self.branch_depth += 1;
+        self.depths.branch += 1;
         self.visit_body_seq(&try_stmt.orelse);
-        self.branch_depth -= 1;
+        self.depths.branch -= 1;
         if !body_always_exits(&try_stmt.body) && !body_always_exits(&try_stmt.orelse) {
-            continuations.push(self.future_done_receivers.clone());
+            continuations.push(self.locals.future_done_receivers.clone());
             guard_continuations.push(self.local_guards());
         }
-        self.future_done_receivers = continuations.pop().unwrap_or_default();
+        self.locals.future_done_receivers = continuations.pop().unwrap_or_default();
         for branch in continuations {
-            self.future_done_receivers
+            self.locals
+                .future_done_receivers
                 .retain(|path| branch.contains(path));
         }
         if let Some(mut merged) = guard_continuations.pop() {
@@ -79,7 +80,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         if !try_stmt.finalbody.is_empty() {
             // It also runs before an exception is caught or a return completes.
             // A proof established only on normal completion is insufficient.
-            self.future_done_receivers = before;
+            self.locals.future_done_receivers = before;
             self.restore_local_guards(before_guards);
             self.invalidate_future_writes_in_body(&try_stmt.body);
             self.invalidate_local_guard_writes_in_body(&try_stmt.body);
@@ -91,40 +92,41 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             self.invalidate_future_writes_in_body(&try_stmt.orelse);
             self.invalidate_local_guard_writes_in_body(&try_stmt.orelse);
         }
-        self.branch_depth += 1;
+        self.depths.branch += 1;
         self.visit_body_seq(&try_stmt.finalbody);
-        self.branch_depth -= 1;
+        self.depths.branch -= 1;
     }
 
     pub(crate) fn visit_match(&mut self, match_stmt: &'a ast::StmtMatch) {
         self.visit_expr(&match_stmt.subject);
-        let mut remaining = self.future_done_receivers.clone();
+        let mut remaining = self.locals.future_done_receivers.clone();
         let mut after = remaining.clone();
         for case in &match_stmt.cases {
-            self.future_done_receivers.clone_from(&remaining);
+            self.locals.future_done_receivers.clone_from(&remaining);
             self.invalidate_future_writes_in_pattern(&case.pattern);
             if let Some(guard) = &case.guard {
                 self.visit_expr(guard);
                 // Pattern/guard writes persist even if this guard rejects it.
-                remaining.retain(|path| self.future_done_receivers.contains(path));
-                after.retain(|path| self.future_done_receivers.contains(path));
-                self.future_done_receivers
+                remaining.retain(|path| self.locals.future_done_receivers.contains(path));
+                after.retain(|path| self.locals.future_done_receivers.contains(path));
+                self.locals
+                    .future_done_receivers
                     .extend(self.futures_proven_done_in_test(guard, true));
             }
-            self.branch_depth += 1;
+            self.depths.branch += 1;
             self.visit_body_seq(&case.body);
-            self.branch_depth -= 1;
+            self.depths.branch -= 1;
             if !body_always_exits(&case.body) {
-                after.retain(|path| self.future_done_receivers.contains(path));
+                after.retain(|path| self.locals.future_done_receivers.contains(path));
             }
         }
-        self.future_done_receivers = after;
+        self.locals.future_done_receivers = after;
     }
 
     pub(crate) fn visit_for(&mut self, for_stmt: &'a ast::StmtFor) {
         // Record __iter__/__aiter__ edge when cheap to resolve.
-        if let Some(caller) = self.current_fn
-            && self.dead_depth == 0
+        if let Some(caller) = self.locals.current_fn
+            && self.depths.dead == 0
         {
             let invalid = self.maybe_record_protocol_misuse(
                 caller,
@@ -144,8 +146,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                     callee,
                     for_stmt.iter.range(),
                     CallKind::ForIter,
-                    false,
-                    None,
+                    super::super::CallEdgeDraft::default(),
                 );
             }
         }
@@ -166,29 +167,31 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             self.visit_expr(&for_stmt.iter);
         }
         self.consuming_generator = false;
-        let before = self.future_done_receivers.clone();
+        let before = self.locals.future_done_receivers.clone();
         let before_guards = self.local_guards();
         self.invalidate_future_writes_in_expr(&for_stmt.target);
         self.invalidate_local_guard_writes_in_expr(&for_stmt.target);
         self.invalidate_future_writes_in_body(&for_stmt.body);
         self.invalidate_local_guard_writes_in_body(&for_stmt.body);
-        self.loop_depth += 1;
+        self.depths.loop_ += 1;
         self.visit_body_seq(&for_stmt.body);
-        self.loop_depth -= 1;
-        self.future_done_receivers
+        self.depths.loop_ -= 1;
+        self.locals
+            .future_done_receivers
             .retain(|path| before.contains(path));
         self.retain_local_guards(&before_guards);
-        let before_else = self.future_done_receivers.clone();
+        let before_else = self.locals.future_done_receivers.clone();
         let before_else_guards = self.local_guards();
         self.visit_body_seq(&for_stmt.orelse);
-        self.future_done_receivers
+        self.locals
+            .future_done_receivers
             .retain(|path| before_else.contains(path));
         self.retain_local_guards(&before_else_guards);
     }
 
     pub(crate) fn visit_with(&mut self, with_stmt: &'a ast::StmtWith) {
-        if let Some(caller) = self.current_fn
-            && self.dead_depth == 0
+        if let Some(caller) = self.locals.current_fn
+            && self.depths.dead == 0
             && !with_stmt.is_async
         {
             for item in &with_stmt.items {
@@ -219,27 +222,29 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                     && (!matches!(item.context_expr, Expr::Call(_))
                         || matches!(callee, CalleeRef::Project(_)))
                 {
-                    self.clear_pending_call_args();
-                    self.pending_is_bound_call = matches!(callee, CalleeRef::Project(_));
+                    let is_bound_call = matches!(callee, CalleeRef::Project(_));
                     self.push_edge(
                         caller,
                         callee,
                         item.context_expr.range(),
                         CallKind::WithEnter,
-                        false,
-                        None,
+                        super::super::CallEdgeDraft {
+                            is_bound_call,
+                            ..Default::default()
+                        },
                     );
                 }
                 if let Some(callee) = self.resolve_dunder(&item.context_expr, "__exit__") {
-                    self.clear_pending_call_args();
-                    self.pending_is_bound_call = matches!(callee, CalleeRef::Project(_));
+                    let is_bound_call = matches!(callee, CalleeRef::Project(_));
                     self.push_edge(
                         caller,
                         callee,
                         item.context_expr.range(),
                         CallKind::WithExit,
-                        false,
-                        None,
+                        super::super::CallEdgeDraft {
+                            is_bound_call,
+                            ..Default::default()
+                        },
                     );
                 }
             }
@@ -247,7 +252,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         for item in &with_stmt.items {
             // `async with call(...) as x`: mark that one call awaited; bind asyncio receivers.
             if with_stmt.is_async {
-                if let Some(caller) = self.current_fn {
+                if let Some(caller) = self.locals.current_fn {
                     if self.maybe_record_protocol_misuse(
                         caller,
                         &item.context_expr,
@@ -273,7 +278,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 } else {
                     self.visit_expr(&item.context_expr);
                 }
-                if let Some(caller) = self.current_fn {
+                if let Some(caller) = self.locals.current_fn {
                     for (dunder, kind) in [
                         ("__aenter__", CallKind::WithEnter),
                         ("__aexit__", CallKind::WithExit),
@@ -281,16 +286,16 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                         if let Some(callee @ CalleeRef::Project(_)) =
                             self.resolve_dunder(&item.context_expr, dunder)
                         {
-                            self.clear_pending_call_args();
-                            self.pending_is_bound_call = true;
-                            self.pending_is_awaited = true;
                             self.push_edge(
                                 caller,
                                 callee,
                                 item.context_expr.range(),
                                 kind,
-                                false,
-                                None,
+                                super::super::CallEdgeDraft {
+                                    is_bound_call: true,
+                                    is_awaited: true,
+                                    ..Default::default()
+                                },
                             );
                         }
                     }
@@ -307,7 +312,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 if with_stmt.is_async {
                     // `async with` ephemeral clients are already recorded above;
                     // re-apply async-with receiver/session bindings after `note_local_binding`.
-                    self.local_ephemeral_clients.remove(n.id.as_str());
+                    self.locals.ephemeral_clients.remove(n.id.as_str());
                     self.note_async_with_receiver(item);
                     self.note_async_with_stateful_session(item);
                 }
@@ -316,15 +321,16 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 self.visit_expr(opt);
             }
         }
-        if let Some(caller) = self.current_fn {
+        if let Some(caller) = self.locals.current_fn {
             self.maybe_record_taskgroup_shared_session(caller, with_stmt);
         }
-        let before = self.future_done_receivers.clone();
+        let before = self.locals.future_done_receivers.clone();
         self.visit_body_seq(&with_stmt.body);
-        let normal = std::mem::replace(&mut self.future_done_receivers, before);
+        let normal = std::mem::replace(&mut self.locals.future_done_receivers, before);
         // __exit__/__aexit__ may suppress an exception before a body-only proof.
         self.invalidate_future_writes_in_body(&with_stmt.body);
-        self.future_done_receivers
+        self.locals
+            .future_done_receivers
             .retain(|path| normal.contains(path));
     }
 
@@ -334,13 +340,13 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         key: Option<&'a Expr>,
         generators: &'a [ast::Comprehension],
     ) {
-        let before = self.future_done_receivers.clone();
+        let before = self.locals.future_done_receivers.clone();
         let has_filter = generators.iter().any(|g| !g.ifs.is_empty());
         if has_filter {
-            self.branch_depth += 1;
+            self.depths.branch += 1;
         }
         for comp in generators {
-            if let Some(caller) = self.current_fn {
+            if let Some(caller) = self.locals.current_fn {
                 self.maybe_record_protocol_misuse(
                     caller,
                     &comp.iter,
@@ -373,11 +379,11 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         }
         self.visit_expr(elt);
         if has_filter {
-            self.branch_depth -= 1;
+            self.depths.branch -= 1;
         }
         // Comprehension targets do not rebind outer locals; named expressions
         // do. Preserve that distinction when leaving the synthetic scope.
-        self.future_done_receivers = before;
+        self.locals.future_done_receivers = before;
         for comp in generators {
             self.invalidate_future_writes_in_expr(&comp.iter);
             for test in &comp.ifs {

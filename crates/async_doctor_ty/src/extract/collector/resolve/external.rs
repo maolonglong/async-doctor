@@ -14,7 +14,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     pub(crate) fn type_instance_qualname(&self, expr: &Expr) -> Option<String> {
         // Cheap branch narrowing: isinstance / is not None on a local name.
         if let Expr::Name(n) = expr
-            && let Some(fact) = self.narrowed_locals.get(n.id.as_str())
+            && let Some(fact) = self.locals.narrowed_locals.get(n.id.as_str())
         {
             match fact {
                 crate::extract::helpers::NarrowFact::IsInstance(ty) => {
@@ -30,7 +30,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         let mut name = self.type_to_instance_qualname(ty, &env)?;
         if let Expr::Name(n) = expr
             && matches!(
-                self.narrowed_locals.get(n.id.as_str()),
+                self.locals.narrowed_locals.get(n.id.as_str()),
                 Some(crate::extract::helpers::NarrowFact::NotNone)
             )
             && (name.ends_with("None") || name.contains("None |") || name.contains("| None"))
@@ -134,12 +134,12 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     }
 
     pub(crate) fn external_qualname(&mut self, func: &Expr) -> Option<String> {
-        let key = (func as *const Expr as usize, self.pending_is_awaited);
-        if let Some(cached) = self.ext_qual_cache.get(&key) {
+        let key = (func as *const Expr as usize, self.in_awaited_call);
+        if let Some(cached) = self.memo.ext_qual.get(&key) {
             return cached.clone();
         }
         let result = self.compute_external_qualname(func);
-        self.ext_qual_cache.insert(key, result.clone());
+        self.memo.ext_qual.insert(key, result.clone());
         result
     }
 
@@ -158,7 +158,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             }
             // Prefer bindings from `async with r.pipeline() as pipe`.
             if let Expr::Name(n) = attr.value.as_ref()
-                && let Some(recv) = self.async_with_receivers.get(n.id.as_str())
+                && let Some(recv) = self.locals.async_with_receivers.get(n.id.as_str())
             {
                 return Some(format!("{recv}.{}", attr.attr.as_str()));
             }
@@ -166,7 +166,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             // union inference on `x`.
             if let Expr::Name(n) = attr.value.as_ref()
                 && let Some(crate::extract::helpers::NarrowFact::IsInstance(recv)) =
-                    self.narrowed_locals.get(n.id.as_str()).cloned()
+                    self.locals.narrowed_locals.get(n.id.as_str()).cloned()
             {
                 let recv = if is_asyncio_redis_type(&recv) {
                     normalize_asyncio_redis_type(&recv)
@@ -207,10 +207,10 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             // Prefer syntactic receivers before weak typed `{object}.get_object`.
             // Never synthesize sync botocore ops for aioboto3/aiobotocore receivers
             // (incl. `async with session.client(...) as x` / awaited calls on them).
-            if self.project_has_boto
+            if self.index.project_has_boto
                 && aws_op_method_name(attr.attr.as_str())
                 && !self.expr_is_aio_boto_receiver(&attr.value)
-                && !(self.pending_is_awaited && self.expr_binds_aio_boto(&attr.value))
+                && !(self.in_awaited_call && self.expr_binds_aio_boto(&attr.value))
                 && self.expr_is_boto_factory_or_receiver(&attr.value)
             {
                 return Some(format!("botocore.client.BaseClient.{}", attr.attr.as_str()));

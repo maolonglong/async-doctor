@@ -71,23 +71,23 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     pub(crate) fn note_stateful_session_binding(&mut self, name: &str, value: &Expr) {
         // `local_stateful_sessions` is cleared on entering every function body, so
         // module-level bindings are never observed.
-        if self.current_fn.is_none() {
+        if self.locals.current_fn.is_none() {
             return;
         }
         let is_session = match value {
-            Expr::Name(n) => self.local_stateful_sessions.contains(n.id.as_str()),
+            Expr::Name(n) => self.locals.stateful_sessions.contains(n.id.as_str()),
             Expr::Call(_) | Expr::Await(_) => self.expr_is_stateful_session_factory_call(value),
             _ => false,
         };
         if is_session {
-            self.local_stateful_sessions.insert(name.to_string());
-        } else if !self.local_stateful_sessions.is_empty() {
-            self.local_stateful_sessions.remove(name);
+            self.locals.stateful_sessions.insert(name.to_string());
+        } else if !self.locals.stateful_sessions.is_empty() {
+            self.locals.stateful_sessions.remove(name);
         }
     }
 
     pub(crate) fn note_async_with_stateful_session(&mut self, item: &ast::WithItem) {
-        if self.current_fn.is_none() {
+        if self.locals.current_fn.is_none() {
             return;
         }
         let Some(Expr::Name(name)) = item.optional_vars.as_deref() else {
@@ -96,7 +96,8 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         if self.expr_produces_stateful_session(&item.context_expr)
             || self.expr_has_stateful_session_type(item.optional_vars.as_deref().unwrap())
         {
-            self.local_stateful_sessions
+            self.locals
+                .stateful_sessions
                 .insert(name.id.as_str().to_string());
         }
     }
@@ -211,7 +212,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 if excluded_names.contains(id) {
                     return None;
                 }
-                if self.local_stateful_sessions.contains(id)
+                if self.locals.stateful_sessions.contains(id)
                     || self.expr_has_stateful_session_type(expr)
                 {
                     return Some(id.to_string());
@@ -332,29 +333,17 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         if shared.is_empty() {
             return;
         }
-        let saved_literals = std::mem::take(&mut self.pending_literals);
-        let saved_kw_literals = std::mem::take(&mut self.pending_keyword_literals);
-        let saved_callables = std::mem::take(&mut self.pending_callables);
-        let saved_kw_callables = std::mem::take(&mut self.pending_keyword_callables);
-        let saved_awaited = self.pending_is_awaited;
-        self.pending_is_awaited = false;
         for handle in shared {
             self.push_edge(
                 caller,
                 CalleeRef::AntiPattern(async_doctor_core::AntiPatternSite::SharedAsyncSession {
-                    handle_name: handle,
+                    handle_name: handle.to_string(),
                 }),
                 call.range(),
                 CallKind::Call,
-                false,
-                Some(false),
+                super::super::CallEdgeDraft::non_coro(),
             );
         }
-        self.pending_literals = saved_literals;
-        self.pending_keyword_literals = saved_kw_literals;
-        self.pending_callables = saved_callables;
-        self.pending_keyword_callables = saved_kw_callables;
-        self.pending_is_awaited = saved_awaited;
     }
 
     pub(crate) fn maybe_record_taskgroup_shared_session(
@@ -363,9 +352,9 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         with_stmt: &ast::StmtWith,
     ) {
         if !with_stmt.is_async
-            || self.dead_depth > 0
+            || self.depths.dead > 0
             || self.in_lambda
-            || self.off_loop_thread_depth > 0
+            || self.depths.off_loop_thread > 0
             || self.function(caller).is_installed_third_party()
         {
             return;
@@ -395,18 +384,16 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             );
             for (handle, count) in counts {
                 if count >= 2 {
-                    self.clear_pending_call_args();
                     self.push_edge(
                         caller,
                         CalleeRef::AntiPattern(
                             async_doctor_core::AntiPatternSite::SharedAsyncSession {
-                                handle_name: handle,
+                                handle_name: handle.to_string(),
                             },
                         ),
                         item.context_expr.range(),
                         CallKind::WithEnter,
-                        false,
-                        Some(false),
+                        super::super::CallEdgeDraft::non_coro(),
                     );
                 }
             }

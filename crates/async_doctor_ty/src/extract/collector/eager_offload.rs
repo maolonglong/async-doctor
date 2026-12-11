@@ -237,7 +237,6 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             return;
         }
         let inner_line = self.ctx.line_of(inner.range().start());
-        self.clear_pending_call_args();
         self.push_edge(
             caller,
             CalleeRef::AntiPattern(async_doctor_core::AntiPatternSite::EagerOffloadCall {
@@ -246,8 +245,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             }),
             offload_range,
             CallKind::Call,
-            false,
-            Some(false),
+            super::CallEdgeDraft::non_coro(),
         );
     }
 

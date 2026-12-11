@@ -21,84 +21,20 @@ impl<'a, 'db> Visitor<'a> for CallCollector<'a, 'db> {
                 let qualname =
                     scope_qualname(&self.class_stack, &self.fn_stack, func.name.as_str());
                 let fid = self.qual_get(&(self.ctx.module.clone(), qualname));
-                let prev = self.current_fn;
-                let prev_params = std::mem::take(&mut self.current_param_names);
-                let prev_unmodified_params = std::mem::take(&mut self.unmodified_params);
-                let prev_lambdas = std::mem::take(&mut self.local_lambdas);
-                let prev_genexprs = std::mem::take(&mut self.local_genexprs);
-                let prev_exhausted = std::mem::take(&mut self.exhausted_generators);
-                let prev_idle_locals = std::mem::take(&mut self.idle_loop_locals);
-                let prev_running_loop = std::mem::take(&mut self.running_loop_locals);
-                let prev_event_loop = std::mem::take(&mut self.event_loop_locals);
-                let prev_async_with = std::mem::take(&mut self.async_with_receivers);
-                let prev_narrowed = std::mem::take(&mut self.narrowed_locals);
-                let prev_future_done = std::mem::take(&mut self.future_done_receivers);
-                let prev_ephemeral_clients = std::mem::take(&mut self.local_ephemeral_clients);
-                let prev_nonlocal_globals = std::mem::replace(
-                    &mut self.nonlocal_or_global_names,
-                    nonlocal_or_global_names(&func.body),
-                );
-                let prev_stateful_sessions = std::mem::take(&mut self.local_stateful_sessions);
-                let prev_partials = std::mem::take(&mut self.local_partials);
-                let prev_unshared_locks = std::mem::take(&mut self.unshared_local_locks);
-                // Module-level unbounded queues remain visible inside functions;
-                // clone so local rebinds do not leak to sibling defs.
-                let prev_queues = self.unbounded_queues.clone();
-                let prev_boto = self.boto_receivers.clone();
-                let prev_boto_session = self.boto_session_receivers.clone();
-                let prev_aio_boto = self.aio_boto_receivers.clone();
-                let prev_buffers = self.buffer_locals.clone();
-                let prev_archives = self.in_memory_archive_receivers.clone();
-                let prev_sqlite = self.in_memory_sqlite_vars.clone();
-                let prev_sockets = self.nonblocking_socket_vars.clone();
-                let prev_pipe_fds = self.pipe_fd_vars.clone();
-                let prev_nonblocking_fds = self.nonblocking_fd_vars.clone();
-                let prev_contexts = self.context_locals.clone();
-                let mut ext_state_changed =
-                    !prev_async_with.is_empty() || !prev_narrowed.is_empty();
-                self.current_fn = fid;
-                self.current_param_names = fid
+                let prev_locals = std::mem::take(&mut self.locals);
+                let prev_inherited = self.inherited.clone();
+                let mut ext_state_changed = !prev_locals.async_with_receivers.is_empty()
+                    || !prev_locals.narrowed_locals.is_empty();
+                self.locals.current_fn = fid;
+                self.locals.param_names = fid
                     .map(|id| self.function(id).param_names.clone())
                     .unwrap_or_default();
-                self.unmodified_params =
-                    compute_unmodified_params(&self.current_param_names, &func.body);
+                self.locals.unmodified_params =
+                    compute_unmodified_params(&self.locals.param_names, &func.body);
+                self.locals.nonlocal_or_global_names = nonlocal_or_global_names(&func.body);
                 // Parameters shadow module-level unbounded queue / boto bindings.
-                for p in &self.current_param_names {
-                    if !self.unbounded_queues.is_empty() {
-                        self.unbounded_queues.remove(p);
-                    }
-                    if !self.boto_receivers.is_empty() && self.boto_receivers.remove(p) {
-                        ext_state_changed = true;
-                    }
-                    if !self.boto_session_receivers.is_empty()
-                        && self.boto_session_receivers.remove(p)
-                    {
-                        ext_state_changed = true;
-                    }
-                    if !self.aio_boto_receivers.is_empty() && self.aio_boto_receivers.remove(p) {
-                        ext_state_changed = true;
-                    }
-                    if !self.buffer_locals.is_empty() {
-                        self.buffer_locals.remove(p);
-                    }
-                    if !self.in_memory_archive_receivers.is_empty() {
-                        self.in_memory_archive_receivers.remove(p);
-                    }
-                    if !self.in_memory_sqlite_vars.is_empty() {
-                        self.in_memory_sqlite_vars.remove(p);
-                    }
-                    if !self.nonblocking_socket_vars.is_empty() {
-                        self.nonblocking_socket_vars.remove(p);
-                    }
-                    if !self.pipe_fd_vars.is_empty() {
-                        self.pipe_fd_vars.remove(p);
-                    }
-                    if !self.nonblocking_fd_vars.is_empty() {
-                        self.nonblocking_fd_vars.remove(p);
-                    }
-                    if !self.context_locals.is_empty() {
-                        self.context_locals.remove(p);
-                    }
+                if self.inherited.shadow_params(&self.locals.param_names) {
+                    ext_state_changed = true;
                 }
                 if ext_state_changed {
                     self.invalidate_ext_qual_cache();
@@ -106,7 +42,7 @@ impl<'a, 'db> Visitor<'a> for CallCollector<'a, 'db> {
                 self.fn_stack.push(func.name.as_str().to_string());
                 self.fn_scopes.push(super::FnScope {
                     fid,
-                    params: self.current_param_names.clone(),
+                    params: self.locals.param_names.clone(),
                     returned: names_returned_by(&func.body),
                 });
                 if let Some(id) = fid {
@@ -115,52 +51,22 @@ impl<'a, 'db> Visitor<'a> for CallCollector<'a, 'db> {
                 // A def creates a callable; its body runs under the eventual
                 // call site's conditions, not the definition site's guards.
                 // Statically dead definitions still have no executable body.
-                let depths = self.take_enclosing_depths();
-                self.dead_depth = depths.0;
-                let prev_guards = std::mem::take(&mut self.active_param_guards);
+                let prev_depths = std::mem::take(&mut self.depths);
+                self.depths.dead = prev_depths.dead;
                 if let Some(id) = fid {
                     self.note_function_dependencies(id, func);
-                    self.unshared_local_locks = self.compute_unshared_local_async_locks(id, func);
+                    self.locals.unshared_locks = self.compute_unshared_local_async_locks(id, func);
                 }
                 self.visit_body_seq(&func.body);
-                self.active_param_guards = prev_guards;
-                self.restore_enclosing_depths(depths);
+                self.depths = prev_depths;
                 self.fn_scopes.pop();
                 self.fn_stack.pop();
-                self.current_fn = prev;
-                self.current_param_names = prev_params;
-                self.unmodified_params = prev_unmodified_params;
-                self.local_lambdas = prev_lambdas;
-                self.local_genexprs = prev_genexprs;
-                self.exhausted_generators = prev_exhausted;
-                self.idle_loop_locals = prev_idle_locals;
-                self.running_loop_locals = prev_running_loop;
-                self.event_loop_locals = prev_event_loop;
                 let ext_restore_changed = ext_state_changed
-                    || !self.async_with_receivers.is_empty()
-                    || !self.narrowed_locals.is_empty()
-                    || self.boto_receivers != prev_boto
-                    || self.boto_session_receivers != prev_boto_session
-                    || self.aio_boto_receivers != prev_aio_boto;
-                self.async_with_receivers = prev_async_with;
-                self.narrowed_locals = prev_narrowed;
-                self.future_done_receivers = prev_future_done;
-                self.local_ephemeral_clients = prev_ephemeral_clients;
-                self.nonlocal_or_global_names = prev_nonlocal_globals;
-                self.local_stateful_sessions = prev_stateful_sessions;
-                self.local_partials = prev_partials;
-                self.unshared_local_locks = prev_unshared_locks;
-                self.unbounded_queues = prev_queues;
-                self.boto_receivers = prev_boto;
-                self.boto_session_receivers = prev_boto_session;
-                self.aio_boto_receivers = prev_aio_boto;
-                self.buffer_locals = prev_buffers;
-                self.in_memory_archive_receivers = prev_archives;
-                self.in_memory_sqlite_vars = prev_sqlite;
-                self.nonblocking_socket_vars = prev_sockets;
-                self.pipe_fd_vars = prev_pipe_fds;
-                self.nonblocking_fd_vars = prev_nonblocking_fds;
-                self.context_locals = prev_contexts;
+                    || !self.locals.async_with_receivers.is_empty()
+                    || !self.locals.narrowed_locals.is_empty()
+                    || self.inherited.boto_differs(&prev_inherited);
+                self.locals = prev_locals;
+                self.inherited = prev_inherited;
                 if ext_restore_changed {
                     self.invalidate_ext_qual_cache();
                 }
@@ -177,8 +83,8 @@ impl<'a, 'db> Visitor<'a> for CallCollector<'a, 'db> {
             }
             Stmt::Assign(assign) => {
                 // Class-body attributes are not lexical locals visible to methods in Python.
-                if self.dead_depth == 0
-                    && (self.current_fn.is_some() || self.class_stack.is_empty())
+                if self.depths.dead == 0
+                    && (self.locals.current_fn.is_some() || self.class_stack.is_empty())
                 {
                     self.note_local_assign(assign);
                 }
@@ -198,8 +104,8 @@ impl<'a, 'db> Visitor<'a> for CallCollector<'a, 'db> {
                     }
                     return;
                 }
-                if self.dead_depth == 0
-                    && (self.current_fn.is_some() || self.class_stack.is_empty())
+                if self.depths.dead == 0
+                    && (self.locals.current_fn.is_some() || self.class_stack.is_empty())
                     && let (Expr::Name(n), Some(value)) = (ann.target.as_ref(), ann.value.as_ref())
                 {
                     self.note_local_binding(n.id.as_str(), value);
@@ -211,22 +117,24 @@ impl<'a, 'db> Visitor<'a> for CallCollector<'a, 'db> {
                 self.visit_for(for_stmt);
             }
             Stmt::While(while_stmt) => {
-                let before = self.future_done_receivers.clone();
+                let before = self.locals.future_done_receivers.clone();
                 let before_guards = self.local_guards();
                 self.invalidate_future_writes_in_body(&while_stmt.body);
                 self.invalidate_local_guard_writes_in_body(&while_stmt.body);
-                self.loop_depth += 1;
+                self.depths.loop_ += 1;
                 self.visit_expr(&while_stmt.test);
                 self.visit_body_seq(&while_stmt.body);
-                self.loop_depth -= 1;
+                self.depths.loop_ -= 1;
                 // The body may never execute; body-only proofs cannot escape.
-                self.future_done_receivers
+                self.locals
+                    .future_done_receivers
                     .retain(|path| before.contains(path));
                 self.retain_local_guards(&before_guards);
-                let before_else = self.future_done_receivers.clone();
+                let before_else = self.locals.future_done_receivers.clone();
                 let before_else_guards = self.local_guards();
                 self.visit_body_seq(&while_stmt.orelse);
-                self.future_done_receivers
+                self.locals
+                    .future_done_receivers
                     .retain(|path| before_else.contains(path));
                 self.retain_local_guards(&before_else_guards);
             }
@@ -239,17 +147,17 @@ impl<'a, 'db> Visitor<'a> for CallCollector<'a, 'db> {
                 walk_stmt(self, stmt);
             }
             Stmt::Expr(expr_stmt) => {
-                self.last_non_coro_call_ptr = None;
-                self.last_non_task_call_ptr = None;
+                self.memo.last_non_coro_call_ptr = None;
+                self.memo.last_non_task_call_ptr = None;
                 walk_stmt(self, stmt);
                 let call_ptr = match expr_stmt.value.as_ref() {
                     Expr::Call(call) => Some(std::ptr::from_ref(call) as usize),
                     _ => None,
                 };
-                if call_ptr.is_none() || self.last_non_task_call_ptr != call_ptr {
+                if call_ptr.is_none() || self.memo.last_non_task_call_ptr != call_ptr {
                     self.maybe_record_dangling_task(expr_stmt);
                 }
-                if call_ptr.is_none() || self.last_non_coro_call_ptr != call_ptr {
+                if call_ptr.is_none() || self.memo.last_non_coro_call_ptr != call_ptr {
                     self.maybe_record_unawaited_coroutine(expr_stmt);
                 }
             }
@@ -301,14 +209,16 @@ impl<'a, 'db> Visitor<'a> for CallCollector<'a, 'db> {
                 let mut exits = Vec::new();
                 for v in &b.values {
                     self.visit_expr(v);
-                    let mut exit = self.future_done_receivers.clone();
+                    let mut exit = self.locals.future_done_receivers.clone();
                     exit.extend(self.futures_proven_done_in_test(v, !truth));
                     exits.push(exit);
-                    self.future_done_receivers
+                    self.locals
+                        .future_done_receivers
                         .extend(self.futures_proven_done_in_test(v, truth));
                 }
                 for exit in exits {
-                    self.future_done_receivers
+                    self.locals
+                        .future_done_receivers
                         .retain(|path| exit.contains(path));
                 }
             }
@@ -316,15 +226,18 @@ impl<'a, 'db> Visitor<'a> for CallCollector<'a, 'db> {
             // must start with its own receiver state.
             Expr::If(ifexp) => {
                 self.visit_expr(&ifexp.test);
-                let before = self.future_done_receivers.clone();
-                self.future_done_receivers
+                let before = self.locals.future_done_receivers.clone();
+                self.locals
+                    .future_done_receivers
                     .extend(self.futures_proven_done_in_test(&ifexp.test, true));
                 self.visit_expr(&ifexp.body);
-                let body = std::mem::replace(&mut self.future_done_receivers, before);
-                self.future_done_receivers
+                let body = std::mem::replace(&mut self.locals.future_done_receivers, before);
+                self.locals
+                    .future_done_receivers
                     .extend(self.futures_proven_done_in_test(&ifexp.test, false));
                 self.visit_expr(&ifexp.orelse);
-                self.future_done_receivers
+                self.locals
+                    .future_done_receivers
                     .retain(|path| body.contains(path));
             }
             Expr::Attribute(attr) => {
@@ -594,7 +507,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     /// genexpr visits `out` while the second is already in
     /// [`Self::expanding_genexprs`] — resolve to the previous binding instead.
     fn expand_named_genexpr(&mut self, name: &str) {
-        let Some(stack) = self.local_genexprs.get(name) else {
+        let Some(stack) = self.locals.genexprs.get(name) else {
             return;
         };
         // Newest → oldest; skip bindings already on the expand stack.

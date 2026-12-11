@@ -25,7 +25,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         owner: FunctionId,
         func: &'a ast::StmtFunctionDef,
     ) {
-        if self.dead_depth > 0 {
+        if self.depths.dead > 0 {
             return;
         }
         for param in func.parameters.iter_non_variadic_params() {
@@ -178,7 +178,6 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         target: &'a Expr,
         range: TextRange,
     ) {
-        self.clear_pending_call_args();
         let proj_fid = self
             .resolve_project_function(target)
             .or_else(|| self.resolve_project_constructors(target).into_iter().next());
@@ -189,25 +188,30 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 } else {
                     CallKind::Call
                 };
-                self.pending_is_awaited = true;
                 self.push_edge(
                     owner,
                     CalleeRef::Project(dep_fid),
                     range,
                     kind,
-                    false,
-                    Some(true),
+                    super::CallEdgeDraft {
+                        is_awaited: true,
+                        callee_is_coroutine: Some(true),
+                        ..Default::default()
+                    },
                 );
             } else if marker == DiMarkerKind::FastApi || litestar_sync_to_thread_true(marker_call) {
-                self.pending_callables = vec![Some(dep_fid)];
-                self.pending_is_awaited = true;
                 self.push_edge(
                     owner,
                     CalleeRef::Offload(OffloadKind::StarletteThreadpool),
                     range,
                     CallKind::Call,
-                    true,
-                    Some(false),
+                    super::CallEdgeDraft {
+                        positional_callables: vec![Some(dep_fid)],
+                        is_awaited: true,
+                        is_offload_wrapper: true,
+                        callee_is_coroutine: Some(false),
+                        ..Default::default()
+                    },
                 );
             } else {
                 let kind = if self.function(dep_fid).is_generator {
@@ -220,21 +224,27 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                     CalleeRef::Project(dep_fid),
                     range,
                     kind,
-                    false,
-                    Some(false),
+                    super::CallEdgeDraft::non_coro(),
                 );
             }
-            self.clear_pending_call_args();
             return;
         }
 
         let ext_qual = self.external_qualname(target);
         if let Some(callee) = self.resolve_non_project_callee(target, ext_qual) {
             let is_coro = self.resolve_callee_is_coroutine(target);
-            self.pending_is_awaited = is_coro == Some(true);
-            self.push_edge(owner, callee, range, CallKind::Call, false, is_coro);
+            self.push_edge(
+                owner,
+                callee,
+                range,
+                CallKind::Call,
+                super::CallEdgeDraft {
+                    is_awaited: is_coro == Some(true),
+                    callee_is_coroutine: is_coro,
+                    ..Default::default()
+                },
+            );
         }
-        self.clear_pending_call_args();
     }
 }
 

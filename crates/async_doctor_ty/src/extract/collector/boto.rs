@@ -7,18 +7,24 @@ use super::CallCollector;
 
 impl<'a, 'db> CallCollector<'a, 'db> {
     pub(crate) fn note_boto_binding(&mut self, name: &str, value: &Expr) {
-        if !self.project_has_boto {
+        if !self.index.project_has_boto {
             return;
         }
         let clear_all = |this: &mut Self| {
             let mut changed = false;
-            if !this.boto_receivers.is_empty() && this.boto_receivers.remove(name) {
+            if !this.inherited.boto_receivers.is_empty()
+                && this.inherited.boto_receivers.remove(name)
+            {
                 changed = true;
             }
-            if !this.aio_boto_receivers.is_empty() && this.aio_boto_receivers.remove(name) {
+            if !this.inherited.aio_boto_receivers.is_empty()
+                && this.inherited.aio_boto_receivers.remove(name)
+            {
                 changed = true;
             }
-            if !this.boto_session_receivers.is_empty() && this.boto_session_receivers.remove(name) {
+            if !this.inherited.boto_session_receivers.is_empty()
+                && this.inherited.boto_session_receivers.remove(name)
+            {
                 changed = true;
             }
             if changed {
@@ -31,20 +37,22 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         match value {
             Expr::Name(n) => {
                 let src = n.id.as_str();
-                if self.aio_boto_receivers.contains(src) {
-                    self.aio_boto_receivers.insert(name.to_string());
-                    self.boto_receivers.remove(name);
-                    self.boto_session_receivers.remove(name);
+                if self.inherited.aio_boto_receivers.contains(src) {
+                    self.inherited.aio_boto_receivers.insert(name.to_string());
+                    self.inherited.boto_receivers.remove(name);
+                    self.inherited.boto_session_receivers.remove(name);
                     self.invalidate_ext_qual_cache();
-                } else if self.boto_session_receivers.contains(src) {
-                    self.boto_session_receivers.insert(name.to_string());
-                    self.boto_receivers.remove(name);
-                    self.aio_boto_receivers.remove(name);
+                } else if self.inherited.boto_session_receivers.contains(src) {
+                    self.inherited
+                        .boto_session_receivers
+                        .insert(name.to_string());
+                    self.inherited.boto_receivers.remove(name);
+                    self.inherited.aio_boto_receivers.remove(name);
                     self.invalidate_ext_qual_cache();
-                } else if self.boto_receivers.contains(src) {
-                    self.boto_receivers.insert(name.to_string());
-                    self.aio_boto_receivers.remove(name);
-                    self.boto_session_receivers.remove(name);
+                } else if self.inherited.boto_receivers.contains(src) {
+                    self.inherited.boto_receivers.insert(name.to_string());
+                    self.inherited.aio_boto_receivers.remove(name);
+                    self.inherited.boto_session_receivers.remove(name);
                     self.invalidate_ext_qual_cache();
                 } else {
                     clear_all(self);
@@ -56,9 +64,9 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 // A plain attribute read (no call in the chain) cannot bind a boto
                 // client/session unless we already track a boto receiver, the file
                 // mentions `boto`, or the attribute is named `Session`.
-                if self.boto_receivers.is_empty()
-                    && self.boto_session_receivers.is_empty()
-                    && self.aio_boto_receivers.is_empty()
+                if self.inherited.boto_receivers.is_empty()
+                    && self.inherited.boto_session_receivers.is_empty()
+                    && self.inherited.aio_boto_receivers.is_empty()
                     && !self.file_mentions_boto
                     && a.attr.as_str() != "Session"
                     && !expr_has_call(&a.value)
@@ -80,9 +88,9 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         // and avoid walking down non-Call attribute chains like `self.foo()`.
         if let Expr::Call(c) = value
             && !self.file_mentions_boto
-            && self.boto_receivers.is_empty()
-            && self.boto_session_receivers.is_empty()
-            && self.aio_boto_receivers.is_empty()
+            && self.inherited.boto_receivers.is_empty()
+            && self.inherited.boto_session_receivers.is_empty()
+            && self.inherited.aio_boto_receivers.is_empty()
             && !expr_has_call(&c.func)
         {
             // Avoid triggering `inferred_type` / `infer_complete_scope_types` on
@@ -123,24 +131,26 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         }
 
         if self.expr_binds_aio_boto(value) {
-            self.aio_boto_receivers.insert(name.to_string());
-            self.boto_receivers.remove(name);
-            self.boto_session_receivers.remove(name);
+            self.inherited.aio_boto_receivers.insert(name.to_string());
+            self.inherited.boto_receivers.remove(name);
+            self.inherited.boto_session_receivers.remove(name);
             self.invalidate_ext_qual_cache();
             return;
         }
         if self.expr_is_sync_boto_session(value) {
-            self.boto_session_receivers.insert(name.to_string());
+            self.inherited
+                .boto_session_receivers
+                .insert(name.to_string());
             // Session itself is not a client receiver for AWS-op synthesis.
-            self.boto_receivers.remove(name);
-            self.aio_boto_receivers.remove(name);
+            self.inherited.boto_receivers.remove(name);
+            self.inherited.aio_boto_receivers.remove(name);
             self.invalidate_ext_qual_cache();
             return;
         }
         if self.expr_is_boto_factory_or_receiver(value) {
-            self.boto_receivers.insert(name.to_string());
-            self.aio_boto_receivers.remove(name);
-            self.boto_session_receivers.remove(name);
+            self.inherited.boto_receivers.insert(name.to_string());
+            self.inherited.aio_boto_receivers.remove(name);
+            self.inherited.boto_session_receivers.remove(name);
             self.invalidate_ext_qual_cache();
         } else {
             clear_all(self);
@@ -179,7 +189,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             return false;
         }
         match expr {
-            Expr::Name(n) => self.boto_receivers.contains(n.id.as_str()),
+            Expr::Name(n) => self.inherited.boto_receivers.contains(n.id.as_str()),
             Expr::Call(c) => {
                 if self.call_is_boto_factory(&c.func) {
                     return true;
@@ -197,7 +207,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
 
     pub(crate) fn expr_is_aio_boto_receiver(&self, expr: &Expr) -> bool {
         match expr {
-            Expr::Name(n) => self.aio_boto_receivers.contains(n.id.as_str()),
+            Expr::Name(n) => self.inherited.aio_boto_receivers.contains(n.id.as_str()),
             Expr::Call(c) => match c.func.as_ref() {
                 Expr::Attribute(a) => self.expr_is_aio_boto_receiver(&a.value),
                 other => self.expr_is_aio_boto_receiver(other),
@@ -210,7 +220,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     /// True when `value` is an aioboto3/aiobotocore Session, client, or resource.
     pub(crate) fn expr_binds_aio_boto(&mut self, expr: &Expr) -> bool {
         match expr {
-            Expr::Name(n) => self.aio_boto_receivers.contains(n.id.as_str()),
+            Expr::Name(n) => self.inherited.aio_boto_receivers.contains(n.id.as_str()),
             Expr::Call(c) => {
                 if self.call_is_aioboto_session_or_factory(&c.func) {
                     return true;
@@ -229,7 +239,9 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     pub(crate) fn expr_is_sync_boto_session(&mut self, expr: &Expr) -> bool {
         match expr {
             Expr::Name(n) => {
-                self.boto_session_receivers.contains(n.id.as_str())
+                self.inherited
+                    .boto_session_receivers
+                    .contains(n.id.as_str())
                     && !self.expr_is_aioboto_context(expr)
             }
             Expr::Call(c) => self.call_is_boto_session_ctor(&c.func),
@@ -329,7 +341,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 if s == "aioboto3" || s == "aiobotocore" {
                     return true;
                 }
-                if self.aio_boto_receivers.contains(s) {
+                if self.inherited.aio_boto_receivers.contains(s) {
                     return true;
                 }
                 self.external_qualname(expr)
