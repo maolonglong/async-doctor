@@ -1,12 +1,13 @@
 # AGENTS.md
 
-Zero-config Rust CLI finding sync/blocking IO reachable from Python `async def`.
+Zero-config Rust CLI finding sync/blocking IO reachable from Python `async def`. See [DESIGN.md](DESIGN.md) for crate boundaries, pipeline architecture, typed domain model, and cache/memory design.
 
 ## Commands
 
 ```sh
 cargo nextest run --workspace
 cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 python3 -m unittest discover -s scripts/tests -v
 ```
 
