@@ -88,7 +88,11 @@ use serde::{Deserialize, Serialize};
 /// `sqlalchemy.engine.Engine.dispose`, unused-local `dangling-task`, `try/finally`
 /// branch precision, `eager-offload-call` preservation alongside blocking sinks,
 /// and `Advice.actionability`.
-pub const CACHE_SCHEMA_VERSION: u32 = 38;
+/// v39: concrete file-stream / tempfile wrapper `.flush()`, `configparser.*.read`,
+/// `hashlib.file_digest` (with `BytesIO` suppression), `logging.*FileHandler`
+/// (with `delay=True` suppression), `shutil.which` (`metadata`), disk-backed
+/// `tarfile.TarFile.getmembers`, and updated `dangling-task` resolution text.
+pub const CACHE_SCHEMA_VERSION: u32 = 39;
 
 /// Tool version embedded in the cache path (from this crate's Cargo.toml).
 pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");

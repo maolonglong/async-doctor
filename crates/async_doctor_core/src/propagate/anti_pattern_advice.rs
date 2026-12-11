@@ -70,7 +70,7 @@ fn collect_dangling_task_advice(ctx: &mut AntiPatternAdviceCtx<'_>) {
                 facts,
                 &path,
                 edge,
-                "fire-and-forget task (`Task` reference discarded)".to_string(),
+                "fire-and-forget task (`Task` reference discarded or never read)".to_string(),
                 rule.to_string(),
             );
             let chain_refs: Vec<&str> = chain_qualnames.iter().map(String::as_str).collect();

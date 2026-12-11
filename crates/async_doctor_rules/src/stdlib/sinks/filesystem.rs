@@ -10,15 +10,35 @@ pub(super) const FILESYSTEM_SINKS: &[BuiltinSink] = &[
     BuiltinSink::finding("io.TextIOWrapper.write", RULE_BLOCKING_FILE),
     BuiltinSink::finding("io.TextIOWrapper.readline", RULE_BLOCKING_FILE),
     BuiltinSink::finding("io.TextIOWrapper.readlines", RULE_BLOCKING_FILE),
+    BuiltinSink::finding("io.TextIOWrapper.flush", RULE_BLOCKING_FILE),
     BuiltinSink::finding("io.BufferedReader.read", RULE_BLOCKING_FILE),
     BuiltinSink::finding("io.BufferedReader.readline", RULE_BLOCKING_FILE),
     BuiltinSink::finding("io.BufferedReader.readlines", RULE_BLOCKING_FILE),
     BuiltinSink::finding("io.BufferedReader.readinto", RULE_BLOCKING_FILE),
     BuiltinSink::finding("io.BufferedWriter.write", RULE_BLOCKING_FILE),
+    BuiltinSink::finding("io.BufferedWriter.flush", RULE_BLOCKING_FILE),
+    BuiltinSink::finding("io.BufferedRandom.write", RULE_BLOCKING_FILE),
+    BuiltinSink::finding("io.BufferedRandom.flush", RULE_BLOCKING_FILE),
     BuiltinSink::finding("io.FileIO.read", RULE_BLOCKING_FILE),
     BuiltinSink::finding("io.FileIO.readall", RULE_BLOCKING_FILE),
     BuiltinSink::finding("io.FileIO.readinto", RULE_BLOCKING_FILE),
     BuiltinSink::finding("io.FileIO.write", RULE_BLOCKING_FILE),
+    BuiltinSink::finding("io.FileIO.flush", RULE_BLOCKING_FILE),
+    // --- tempfile wrapper flush (tempfile constructors themselves stay clean per guardrails) ---
+    BuiltinSink::finding("tempfile._TemporaryFileWrapper.flush", RULE_BLOCKING_FILE),
+    // --- configparser disk reads (read_string / read_dict stay clean) ---
+    BuiltinSink::finding("configparser.RawConfigParser.read", RULE_BLOCKING_FILE),
+    // --- hashlib streaming file read (in-memory BytesIO suppressed in collector) ---
+    BuiltinSink::finding("hashlib.file_digest", RULE_BLOCKING_FILE),
+    // --- logging file handlers (delay=True suppressed in collector) ---
+    BuiltinSink::finding("logging.FileHandler", RULE_BLOCKING_FILE),
+    BuiltinSink::finding("logging.handlers.RotatingFileHandler", RULE_BLOCKING_FILE),
+    BuiltinSink::finding(
+        "logging.handlers.TimedRotatingFileHandler",
+        RULE_BLOCKING_FILE,
+    ),
+    BuiltinSink::finding("logging.handlers.WatchedFileHandler", RULE_BLOCKING_FILE),
+    BuiltinSink::finding("logging.handlers.BaseRotatingHandler", RULE_BLOCKING_FILE),
     // --- pathlib ---
     BuiltinSink::finding("pathlib.Path.read_text", RULE_BLOCKING_FILE),
     BuiltinSink::finding("pathlib.Path.write_text", RULE_BLOCKING_FILE),
@@ -84,6 +104,7 @@ pub(super) const FILESYSTEM_SINKS: &[BuiltinSink] = &[
     BuiltinSink::finding("shutil.make_archive", RULE_BLOCKING_FILE),
     BuiltinSink::finding("shutil.unpack_archive", RULE_BLOCKING_FILE),
     // --- small metadata → candidates ---
+    BuiltinSink::candidate("shutil.which", RULE_BLOCKING_FILE, "metadata"),
     BuiltinSink::candidate("os.stat", RULE_BLOCKING_FILE, "metadata"),
     BuiltinSink::candidate("os.lstat", RULE_BLOCKING_FILE, "metadata"),
     BuiltinSink::candidate("os.path.exists", RULE_BLOCKING_FILE, "metadata"),
@@ -121,6 +142,7 @@ pub(super) const FILESYSTEM_SINKS: &[BuiltinSink] = &[
     BuiltinSink::finding("tarfile.TarFile.open", RULE_BLOCKING_FILE),
     BuiltinSink::finding("tarfile.TarFile.extract", RULE_BLOCKING_FILE),
     BuiltinSink::finding("tarfile.TarFile.extractall", RULE_BLOCKING_FILE),
+    BuiltinSink::finding("tarfile.TarFile.getmembers", RULE_BLOCKING_FILE),
     BuiltinSink::finding("tarfile.TarFile.add", RULE_BLOCKING_FILE),
     BuiltinSink::finding("tarfile.TarFile.addfile", RULE_BLOCKING_FILE),
     // --- compressed file streams (in-memory BytesIO receivers suppressed in collector) ---

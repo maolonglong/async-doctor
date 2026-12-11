@@ -218,9 +218,9 @@ impl Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
-    /// Print one or more rules' explanation, evidence boundary, pre-edit checks, and Do-not guardrails; list rules when no id is given.
+    /// Print one or more rules' or candidate reasons' explanation, evidence boundary, pre-edit checks, and Do-not guardrails; list all rules and candidate reasons when no id is given.
     Explain {
-        /// Rule ids or docs anchors (`blocking-sleep` or `#blocking-sleep`).
+        /// Rule ids, docs anchors, badge labels, or candidate reasons (`blocking-sleep`, `#blocking-sleep`, `candidate:blocking-cpu`, `short-lock`, `cheap-path-op`).
         rules: Vec<String>,
         /// Output format (`text` or `json`).
         #[arg(long, value_enum, default_value_t = WhyFormat::Text, conflicts_with = "json")]

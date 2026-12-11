@@ -72,7 +72,7 @@ cannot make progress on that loop during the wait.",
         kind: RuleKind::Blocking,
         actionability: Actionability::GuidedTradeoff,
         title: "Blocking subprocess",
-        summary: "`subprocess.run` / `Popen.wait` / `os.system` / `os.waitpid` block until exit.",
+        summary: "`subprocess.run` / `Popen.wait` / `Popen.communicate` / `os.system` / `os.waitpid` block until exit.",
         body: "\
 Waiting on a child process from the event-loop thread prevents other tasks from\n\
 running for the duration of that blocking wait. The delay depends on the child's\n\
@@ -80,7 +80,8 @@ state and the operation being performed.",
         fix: "",
         check: "\
 - Expected child duration and output volume.\n\
-- What cancelling the async entry should do to the child: kill, wait, or detach.",
+- What cancelling the async entry should do to the child: kill, wait, or detach.\n\
+- If `subprocess.Popen(...)` is created separately from `communicate()`/`wait()`, move process launch and waiting together (spawning also blocks synchronously during fork/exec).",
         guardrails: "\
 - When cancelling the async caller must terminate a long-running child process, use `asyncio.create_subprocess_exec` (or AnyIO `open_process`) instead of `asyncio.to_thread(subprocess.run, ...)`, which cannot cancel the child and holds a worker thread until exit.",
     },
@@ -89,17 +90,17 @@ state and the operation being performed.",
         kind: RuleKind::Blocking,
         actionability: Actionability::GuidedTradeoff,
         title: "Blocking file / path IO",
-        summary: "`open`, `io` / `os` file IO, `pathlib.Path`, `importlib.resources` / `importlib.metadata`, `shutil`, walks, archives/compression, `ssl` cert loading, `zoneinfo` tzdata, and `input` block on IO.",
+        summary: "`open`, `io` / `os` file IO, `pathlib.Path`, `configparser`, `hashlib.file_digest`, `logging.FileHandler`, `importlib.resources` / `importlib.metadata`, `shutil`, walks, archives/compression, `ssl` cert loading, `zoneinfo` tzdata, and `input` block on IO.",
         body: "\
-Disk IO (including `io.BufferedReader` / `FileIO`, `os.open` / `read` / `write` /\n\
-`replace` / `fsync`, `pathlib.Path` reads/writes/walks/mutations,\n\
+Disk IO (including `io.BufferedReader` / `FileIO` / `.flush()`, `os.open` / `read` /\n\
+`write` / `replace` / `fsync`, `pathlib.Path` reads/writes/walks/mutations,\n\
+`configparser.ConfigParser.read`, `hashlib.file_digest`, `logging.FileHandler`,\n\
 `importlib.resources` `Traversable` reads, `importlib.metadata` distribution\n\
 scans, `shutil` copies/archives, `glob`, `zipfile` / `tarfile` / `gzip` / `bz2` /\n\
 `lzma`, TLS certificate loading via `ssl.create_default_context` /\n\
-`SSLContext.load_*`, `zoneinfo.ZoneInfo` tzdata reads, and blocking `input()`)\n\
-can stall under load or on network filesystems. When performed on the event-loop\n\
-thread, these operations delay every task sharing that loop until the\n\
-synchronous call returns.",
+`SSLContext.load_*`, `zoneinfo.ZoneInfo` tzdata reads, and blocking `input()`) can stall\n\
+under load or on network filesystems. When performed on the event-loop thread, these\n\
+operations delay every task sharing that loop until the synchronous call returns.",
         fix: "",
         check: "\
 - File size, filesystem (local, network, container overlay), and whether the IO runs once at startup, on a rare cache miss, or per request.\n\
@@ -107,8 +108,8 @@ synchronous call returns.",
 - For raw `os.read` / `os.write` on a pipe or PTY fd, whether the fd is switched to non-blocking (`os.set_blocking(fd, False)`) and driven via loop readiness (`loop.add_reader` / `add_writer`).",
         guardrails: "\
 - Keep `@functools.lru_cache` / `@functools.cache` and one-time startup config reads off per-request `asyncio.to_thread` (wrapping turns a nanosecond cache hit into threadpool overhead on every call; preload at startup or waive with `# async-doctor: ignore[blocking-file]: <reason>`).\n\
-- Keep an open file or archive handle (`open`, `gzip`/`bz2`/`lzma`) on one thread; open, read/write, and close/flush inside the same worker if offloading.\n\
-- Candidate reasons (`metadata`, `import-cold-load`, `cache-miss-dependent`) are omitted from exit status; run `async-doctor explain <reason>` for details.",
+- Keep an open file or archive handle (`open`, `tempfile`, `gzip`/`bz2`/`lzma`) on one thread; open, read/write, and close/flush inside the same worker if offloading.\n\
+- Candidate reasons (`metadata`, `cheap-path-op`, `import-cold-load`, `tzdata-cold-load`, `cache-miss-dependent`) are omitted from exit status; run `async-doctor explain <reason>` for details.",
     },
     RuleDoc {
         id: "blocking-lock",
@@ -123,12 +124,13 @@ freezes every task sharing the loop while the wait lasts. Actual delay depends\n
 on contention, queue state, and whether the awaited thread work is complete.\n\
 Completed Future reads and literal nonpositive-timeout polls do not wait for\n\
 completion; this does not make their receiver or argument evaluation safe.\n\
-Short critical sections without blocking IO inside are downgraded to `short-lock` candidates.",
+Context-managed `with threading.Lock()` / `RLock()` acquisitions (`short-lock`) and `Thread.start()` (`thread-start-wait`) are downgraded to candidates.",
         fix: "",
         check: "\
 - Which threads contend on the lock, queue, or future, and whether the awaited work can still be running when the loop reaches this call.",
         guardrails: "\
-- Keep thread synchronization on `threading` primitives when OS worker threads contend on the same lock; `asyncio.Lock` only coordinates coroutines on one event loop.",
+- Keep thread synchronization on `threading` primitives when OS worker threads contend on the same lock; `asyncio.Lock` only coordinates coroutines on one event loop.\n\
+- Candidate reasons (`short-lock`, `thread-start-wait`) are omitted from exit status; run `async-doctor explain <reason>` for details.",
     },
     RuleDoc {
         id: "blocking-db",
@@ -336,13 +338,14 @@ scheduling or resource lifetime.",
         id: "dangling-task",
         kind: RuleKind::CorrectnessAdvice,
         actionability: Actionability::GuidedTradeoff,
-        title: "Fire-and-forget task without a stored reference (advice)",
-        summary: "Bare `asyncio.create_task` / `ensure_future` discards the returned `Task`.",
+        title: "Fire-and-forget task without a retained reference (advice)",
+        summary: "Unretained `asyncio.create_task` / `ensure_future` (bare statement or unread local) discards the returned `Task`.",
         body: "\
 The asyncio event loop only holds weak references to scheduled tasks. A task\n\
-created via a bare `asyncio.create_task(coro())` statement with no variable\n\
-reference can be garbage-collected mid-execution, and unhandled task exceptions\n\
-can go unobserved. The discarded handle does not establish the intended\n\
+created via a bare `asyncio.create_task(coro())` statement—or assigned to a\n\
+local variable that is never read anywhere in the function—can be\n\
+garbage-collected mid-execution, and unhandled task exceptions can go\n\
+unobserved. The discarded handle does not establish the intended\n\
 background-task ownership or lifetime. This is correctness advice and never\n\
 fails the exit code.",
         fix: "",

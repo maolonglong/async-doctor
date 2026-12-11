@@ -301,6 +301,8 @@ pub(crate) fn is_path_or_file_open_qual(q: &str) -> bool {
         q,
         "builtins.open"
             | "io.open"
+            | "hashlib.file_digest"
+            | "_hashlib.file_digest"
             | "pathlib.Path.open"
             | "pathlib.Path.read_text"
             | "pathlib.Path.read_bytes"

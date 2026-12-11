@@ -160,6 +160,11 @@ fn absolute_nofollow(path: &Path) -> PathBuf {
 }
 
 /// Compute a relative path from `base` to `path` (both absolute).
+///
+/// When two absolute paths share only the filesystem root (for example `/tmp/x`
+/// scanned from `/home/user/workspace`), keep the clean absolute path rather
+/// than climbing to `/` with `../../../tmp/x`, which breaks as soon as the
+/// command is copied into another working directory.
 fn relative_from(path: &Path, base: &Path) -> PathBuf {
     let path_comps: Vec<_> = path.components().collect();
     let base_comps: Vec<_> = base.components().collect();
@@ -168,6 +173,13 @@ fn relative_from(path: &Path, base: &Path) -> PathBuf {
         .zip(base_comps.iter())
         .take_while(|(a, b)| a == b)
         .count();
+    let has_shared_dir = path_comps
+        .iter()
+        .take(common)
+        .any(|c| matches!(c, Component::Normal(_)));
+    if !has_shared_dir {
+        return path.to_path_buf();
+    }
     let mut out = PathBuf::new();
     for _ in common..base_comps.len() {
         out.push("..");
@@ -215,6 +227,22 @@ mod tests {
     fn normalize_path_preserves_single_leading_slash() {
         assert_eq!(normalize_path("/home/user/app.py"), "/home/user/app.py");
         assert_eq!(normalize_path("./app/mod.py"), "app/mod.py");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relative_from_keeps_absolute_when_only_root_is_shared() {
+        assert_eq!(
+            relative_from(Path::new("/tmp/case25"), Path::new("/home/user/workspace")),
+            PathBuf::from("/tmp/case25")
+        );
+        assert_eq!(
+            relative_from(
+                Path::new("/home/user/repo/fixtures/m1"),
+                Path::new("/home/user/repo/crates/async_doctor")
+            ),
+            PathBuf::from("../../fixtures/m1")
+        );
     }
 
     #[test]

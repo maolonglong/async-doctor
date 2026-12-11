@@ -185,9 +185,14 @@ impl RuleDoc {
     }
 }
 
-/// Look up a rule by id (`blocking-sleep`) or docs anchor (`#blocking-sleep`).
+/// Look up a rule by id (`blocking-sleep`), docs anchor (`#blocking-sleep`),
+/// or display badge (`candidate:blocking-cpu`, `advice:dangling-task`).
 pub fn rule_doc(id_or_anchor: &str) -> Option<&'static RuleDoc> {
-    let id = id_or_anchor.strip_prefix('#').unwrap_or(id_or_anchor);
+    let trimmed = id_or_anchor.strip_prefix('#').unwrap_or(id_or_anchor);
+    let id = trimmed
+        .strip_prefix("candidate:")
+        .or_else(|| trimmed.strip_prefix("advice:"))
+        .unwrap_or(trimmed);
     RULE_DOCS.iter().find(|r| r.id == id)
 }
 
@@ -232,11 +237,32 @@ pub static CANDIDATE_REASON_DOCS: &[CandidateReasonDoc] = &[
         body: "Reported as a candidate (omitted from exit status) to avoid noisy failures on cheap local stat calls. Inspect hot loops or NFS/overlay paths and offload when the filesystem can stall.",
     },
     CandidateReasonDoc {
+        reason: "cheap-path-op",
+        title: "Single non-loop filesystem mutation (`mkdir` / `touch` / `unlink`)",
+        rules: &["blocking-file"],
+        summary: "Single-shot local directory or path metadata mutation outside a loop; fast on local disk, but can stall on NFS/overlay filesystems.",
+        body: "Reported as a candidate (omitted from exit status) to avoid failing on one-off local `mkdir` / `touch` calls outside loops. Offload together with adjacent file I/O when running on a request path or network/container filesystem.",
+    },
+    CandidateReasonDoc {
+        reason: "tzdata-cold-load",
+        title: "Timezone database load (`zoneinfo.ZoneInfo`)",
+        rules: &["blocking-file"],
+        summary: "Reads tzdata from disk on cold cache miss; repeated lookups for the same key return cached instances.",
+        body: "Reported as a candidate (omitted from exit status) because `ZoneInfo(key)` caches loaded zones per process, so only the first lookup per timezone key reads disk. Preload known zones at startup or offload when timezone keys are unbounded user input.",
+    },
+    CandidateReasonDoc {
         reason: "short-lock",
-        title: "Short critical-section `threading.Lock` / `RLock`",
+        title: "Context-managed `threading.Lock` / `RLock` acquisition",
         rules: &["blocking-lock"],
-        summary: "Lock body contains no proven blocking IO, so contention depends on other OS threads.",
-        body: "Reported as a candidate (omitted from exit status) because an uncontended lock is fast, while cross-thread contention from worker threads can still stall the event loop. Keep `threading` locks when OS worker threads contend on the same state.",
+        summary: "`with threading.Lock()` / `RLock()` acquisition; contention depends on work held under the lock across OS threads, including callers of a `@contextmanager` wrapper.",
+        body: "Reported as a candidate (omitted from exit status) because uncontended in-memory critical sections are fast, while contention with worker threads or disk/network I/O inside the `with` body stalls the event loop. Keep `threading` locks when OS worker threads share the state, and offload the entire critical section as one unit when blocking I/O runs under the lock.",
+    },
+    CandidateReasonDoc {
+        reason: "thread-start-wait",
+        title: "OS thread creation and startup handshake (`threading.Thread.start`)",
+        rules: &["blocking-lock"],
+        summary: "`Thread.start()` spawns an OS thread and blocks on an internal startup event until the thread enters Python.",
+        body: "Reported as a candidate (omitted from exit status) because thread startup is usually brief, though under CPU/GIL contention or repeated per-request spawns it stalls the event loop. Prefer reusing a pool (`asyncio.to_thread` / `ThreadPoolExecutor`) or offloading thread startup when spawning per request.",
     },
     CandidateReasonDoc {
         reason: "cache-miss-dependent",
@@ -278,9 +304,11 @@ pub static CANDIDATE_REASON_DOCS: &[CandidateReasonDoc] = &[
     },
 ];
 
-/// Look up a candidate reason by name (`import-cold-load`, `short-lock`, etc.).
+/// Look up a candidate reason by name (`import-cold-load`, `short-lock`, etc.)
+/// or docs anchor (`#short-lock`).
 pub fn candidate_reason_doc(reason: &str) -> Option<&'static CandidateReasonDoc> {
-    CANDIDATE_REASON_DOCS.iter().find(|r| r.reason == reason)
+    let key = reason.strip_prefix('#').unwrap_or(reason);
+    CANDIDATE_REASON_DOCS.iter().find(|r| r.reason == key)
 }
 
 /// Docs anchor string for a rule id (always `#<id>`, even if unknown).

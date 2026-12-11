@@ -43,6 +43,14 @@ impl StdlibSinkTable {
             ("pathlib.PosixPath.", "pathlib.Path."),
             ("pathlib.WindowsPath.", "pathlib.Path."),
             (
+                "configparser.ConfigParser.",
+                "configparser.RawConfigParser.",
+            ),
+            (
+                "configparser.SafeConfigParser.",
+                "configparser.RawConfigParser.",
+            ),
+            (
                 "importlib_metadata.PathDistribution.",
                 "importlib.metadata.Distribution.",
             ),
@@ -143,6 +151,8 @@ impl SinkTable for StdlibSinkTable {
                 | "_hashlib"
                 | "_thread"
                 | "pathlib"
+                | "configparser"
+                | "logging"
                 | "importlib_metadata"
                 | "importlib_resources"
                 | "importlib"
@@ -251,6 +261,25 @@ fn stdlib_sink_map() -> &'static FxHashMap<&'static str, SinkHit> {
             ("Path.iterdir", "pathlib.Path.iterdir"),
             ("Path.glob", "pathlib.Path.glob"),
             ("Path.rglob", "pathlib.Path.rglob"),
+            ("RawConfigParser.read", "configparser.RawConfigParser.read"),
+            ("ConfigParser.read", "configparser.RawConfigParser.read"),
+            ("logging.FileHandler.__init__", "logging.FileHandler"),
+            (
+                "logging.handlers.RotatingFileHandler.__init__",
+                "logging.handlers.RotatingFileHandler",
+            ),
+            (
+                "logging.handlers.TimedRotatingFileHandler.__init__",
+                "logging.handlers.TimedRotatingFileHandler",
+            ),
+            (
+                "logging.handlers.WatchedFileHandler.__init__",
+                "logging.handlers.WatchedFileHandler",
+            ),
+            (
+                "logging.handlers.BaseRotatingHandler.__init__",
+                "logging.handlers.BaseRotatingHandler",
+            ),
             (
                 "Traversable.read_text",
                 "importlib.resources.abc.Traversable.read_text",

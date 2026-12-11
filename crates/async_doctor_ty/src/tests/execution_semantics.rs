@@ -591,3 +591,114 @@ async def retained_local_task(tasks: set):
         "got: {dangling:?}"
     );
 }
+
+#[test]
+fn round4_eval_sinks_configparser_hashlib_logging_which_flush_and_tar_getmembers() {
+    let dir = temp_project(&[(
+        "app.py",
+        r#"
+import configparser
+import functools
+import hashlib
+import io
+import logging
+import logging.handlers
+import shutil
+import tarfile
+import tempfile
+
+class Store:
+    def __init__(self, cfg: str):
+        self.cfg = cfg
+
+    @functools.cached_property
+    def settings(self) -> dict:
+        p = configparser.ConfigParser()
+        p.read(self.cfg)
+        return dict(p["main"])
+
+async def read_ini_via_cached_property(store: Store):
+    return store.settings
+
+async def read_ini_from_string_clean(raw: str):
+    p = configparser.ConfigParser()
+    p.read_string(raw)
+    return dict(p["main"])
+
+async def digest_disk_file(fh: io.BufferedReader):
+    return hashlib.file_digest(fh, "sha256").hexdigest()
+
+async def digest_bytesio_clean(data: bytes):
+    return hashlib.file_digest(io.BytesIO(data), "sha256").hexdigest()
+
+async def open_file_loggers(p: str):
+    h1 = logging.FileHandler(p)
+    h2 = logging.handlers.RotatingFileHandler(p)
+    return h1, h2
+
+async def delayed_file_logger_clean(p: str):
+    return logging.FileHandler(p, delay=True)
+
+async def lookup_binary_in_path(name: str):
+    return shutil.which(name)
+
+async def flush_disk_handles(fh: io.BufferedWriter):
+    fh.flush()
+    with tempfile.NamedTemporaryFile() as tmp:
+        tmp.flush()
+
+async def flush_bytesio_clean():
+    buf = io.BytesIO(b"abc")
+    buf.flush()
+
+async def tar_getmembers_disk(p: str):
+    with tarfile.open(p, "r") as tf:
+        return tf.getmembers()
+
+async def tar_getmembers_bytesio_clean(raw: bytes):
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r") as tf:
+        return tf.getmembers()
+"#,
+    )]);
+    let report = scan_path(&dir).unwrap();
+    let finding_entries: BTreeSet<&str> = report
+        .findings
+        .iter()
+        .map(|f| f.entry.name.as_str())
+        .collect();
+    let candidate_pairs: BTreeSet<(&str, &str)> = report
+        .candidates
+        .iter()
+        .map(|c| (c.entry.name.as_str(), c.reason.as_str()))
+        .collect();
+
+    for expected in [
+        "read_ini_via_cached_property",
+        "digest_disk_file",
+        "open_file_loggers",
+        "flush_disk_handles",
+        "tar_getmembers_disk",
+    ] {
+        assert!(
+            finding_entries.contains(expected),
+            "expected finding on {expected}; got findings={finding_entries:?}"
+        );
+    }
+    assert!(
+        candidate_pairs.contains(&("lookup_binary_in_path", "metadata")),
+        "shutil.which must emit metadata candidate: {candidate_pairs:?}"
+    );
+    for clean in [
+        "read_ini_from_string_clean",
+        "digest_bytesio_clean",
+        "delayed_file_logger_clean",
+        "flush_bytesio_clean",
+        "tar_getmembers_bytesio_clean",
+    ] {
+        assert!(
+            !finding_entries.contains(clean),
+            "clean control {clean} must not emit findings: {:?}",
+            report.findings
+        );
+    }
+}

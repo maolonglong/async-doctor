@@ -95,8 +95,9 @@ Sync HTTP, RPC, messaging, and cloud/AI/vector SDKs (`urllib`, `http.client`,
 
 ## blocking-subprocess
 
-`subprocess.run` / `Popen.wait` / `os.system` / `os.waitpid` wait on the
-event-loop thread (`subprocess.Popen(...)` construction itself is not a finding).
+`subprocess.run` / `Popen.wait` / `Popen.communicate` / `os.system` /
+`os.waitpid` wait on the event-loop thread (`subprocess.Popen(...)`
+construction itself is not a finding).
 
 **Notes:**
 
@@ -109,13 +110,17 @@ event-loop thread (`subprocess.Popen(...)` construction itself is not a finding)
 
 ## blocking-file
 
-`open`, `io.BufferedReader` / `io.FileIO`, raw fd ops (`os.open` / `read` /
-`write` / `pread` / `pwrite` / `fsync` / `fdatasync`), path read/write/mutation
+`open`, `io.BufferedReader` / `io.BufferedWriter` / `io.FileIO` (including
+concrete stream `.flush()`), raw fd ops (`os.open` / `read` / `write` / `pread`
+/ `pwrite` / `fsync` / `fdatasync`), path read/write/mutation
 (`pathlib.Path.read_text` / `write_text` / `mkdir` / `unlink` / `rename` /
-`replace` / `walk` / `touch`, `os.replace`), `importlib.resources` `Traversable`
-reads, `importlib.metadata` disk scans (`distributions` / `version` /
-`entry_points` / …; `importlib.import_module` is an `import-cold-load`
-candidate), `shutil` file and archive helpers, directory walks (`os.listdir` /
+`replace` / `walk` / `touch`, `os.replace`), `configparser.ConfigParser.read`,
+`hashlib.file_digest` (non-`BytesIO`), `logging.FileHandler` /
+`logging.handlers.*FileHandler` (excluding `delay=True`), `importlib.resources`
+`Traversable` reads, `importlib.metadata` disk scans (`distributions` /
+`version` / `entry_points` / …; `importlib.import_module` is an
+`import-cold-load` candidate), `shutil` file and archive helpers (`shutil.which`
+is a `metadata` candidate), directory walks (`os.listdir` /
 `pathlib.Path.iterdir` / `glob`), archives and compressed file streams
 (`zipfile` / `tarfile` / `gzip` / `bz2` / `lzma`), TLS certificate loading
 (`ssl.create_default_context`, `SSLContext.load_default_certs` /

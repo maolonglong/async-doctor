@@ -96,7 +96,12 @@ fn explain_without_rule_lists_every_rule_with_its_kind() {
     let out = bin().arg("explain").output().expect("run");
     assert!(out.status.success());
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(stdout.lines().count(), async_doctor_rules::RULE_DOCS.len());
+    // Rules table + blank line + "Candidate reasons:" header + every candidate reason doc.
+    assert_eq!(
+        stdout.lines().count(),
+        async_doctor_rules::RULE_DOCS.len() + 2 + async_doctor_rules::CANDIDATE_REASON_DOCS.len(),
+        "{stdout}"
+    );
     for (id, kind) in [
         ("blocking-sleep", "blocking"),
         ("unawaited-coroutine", "protocol"),
@@ -110,6 +115,27 @@ fn explain_without_rule_lists_every_rule_with_its_kind() {
             "{id} {kind}: {stdout}"
         );
     }
+    for reason in [
+        "cheap-path-op",
+        "thread-start-wait",
+        "tzdata-cold-load",
+        "short-lock",
+    ] {
+        assert!(
+            stdout.lines().any(|l| l
+                .split_whitespace()
+                .take(2)
+                .eq([reason, "candidate-reason"])),
+            "missing candidate reason {reason}: {stdout}"
+        );
+    }
+    let json_out = bin().args(["explain", "--json"]).output().expect("json");
+    assert!(json_out.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&json_out.stdout).unwrap();
+    assert_eq!(
+        v["candidateReasons"].as_array().unwrap().len(),
+        async_doctor_rules::CANDIDATE_REASON_DOCS.len()
+    );
 }
 
 #[test]
@@ -472,16 +498,34 @@ fn explain_supports_multiple_rules_deduplicated_and_grouped_text_shows_agent_com
 
 #[test]
 fn round3_cli_explain_reasons_why_fixes_and_grouped_text_clarity() {
-    // 1. `explain <candidate-reason>` works in both text and JSON.
+    // 1. `explain <candidate-reason>`, `#reason`, and badge prefixes (`candidate:` / `advice:`) work.
     let reason_txt = bin()
-        .args(["explain", "import-cold-load"])
+        .args([
+            "explain",
+            "import-cold-load",
+            "cheap-path-op",
+            "thread-start-wait",
+            "tzdata-cold-load",
+            "#metadata",
+            "candidate:blocking-cpu",
+            "advice:dangling-task",
+        ])
         .output()
         .expect("explain reason text");
     assert_eq!(reason_txt.status.code(), Some(0));
     let txt = String::from_utf8_lossy(&reason_txt.stdout);
-    assert!(txt.contains("import-cold-load"), "{txt}");
-    assert!(txt.contains("[candidate-reason]"), "{txt}");
-    assert!(txt.contains("blocking-file"), "{txt}");
+    for needle in [
+        "import-cold-load",
+        "cheap-path-op",
+        "thread-start-wait",
+        "tzdata-cold-load",
+        "metadata —",
+        "blocking-cpu —",
+        "dangling-task —",
+        "[candidate-reason]",
+    ] {
+        assert!(txt.contains(needle), "missing `{needle}` in:\n{txt}");
+    }
 
     let reason_json = bin()
         .args(["explain", "import-cold-load", "--json"])
@@ -536,6 +580,10 @@ fn round3_cli_explain_reasons_why_fixes_and_grouped_text_clarity() {
         out.contains("app.py:15  load_mod(name)"),
         "default candidate output must show editable first hop:\n{out}"
     );
+    assert!(
+        out.contains("explain: async-doctor explain blocking-db blocking-file import-cold-load"),
+        "Next: explain must include candidate reason ids:\n{out}"
+    );
     // Top choke, header, and by-entry all agree on 3 sink sites (connect, execute, fetchall).
     assert!(
         out.contains("Found 3 sink sites")
@@ -557,8 +605,28 @@ fn round3_cli_explain_reasons_why_fixes_and_grouped_text_clarity() {
         "why must match interior line of multiline call and show collapsed snippet:\n{why_ml_txt}"
     );
 
-    // `why` on clean line in existing file: no misleading path Hint, uses `--include-non-production`
-    // (never `--include-tests`), and JSON includes `complete` and `scope`.
+    // `why` on a candidate site includes the candidate reason explanation in both text and JSON.
+    let why_cand_txt = bin()
+        .args(["why", "app.py:7", "--path"])
+        .arg(dir.path())
+        .output()
+        .expect("why candidate text");
+    assert_eq!(why_cand_txt.status.code(), Some(0));
+    let wc_txt = String::from_utf8_lossy(&why_cand_txt.stdout);
+    assert!(
+        wc_txt.contains("Candidate reason `import-cold-load`"),
+        "why text must explain candidate reason inline:\n{wc_txt}"
+    );
+    let why_cand_json = bin()
+        .args(["why", "app.py:7", "--json", "--path"])
+        .arg(dir.path())
+        .output()
+        .expect("why candidate json");
+    assert_eq!(why_cand_json.status.code(), Some(0));
+    let wcv: serde_json::Value = serde_json::from_slice(&why_cand_json.stdout).unwrap();
+    assert_eq!(wcv["candidateReasons"][0]["reason"], "import-cold-load");
+
+    // `why` on clean production file: no misleading path Hint AND no noisy `--include-non-production` note.
     let why_clean = bin()
         .args(["why", "app.py:1", "--path"])
         .arg(dir.path())
@@ -571,8 +639,21 @@ fn round3_cli_explain_reasons_why_fixes_and_grouped_text_clarity() {
         "must not print path hint when file exists:\n{why_txt}"
     );
     assert!(
-        why_txt.contains("--include-non-production") && !why_txt.contains("--include-tests"),
-        "must suggest --include-non-production, never --include-tests:\n{why_txt}"
+        !why_txt.contains("--include-non-production"),
+        "must not print non-production note for production path app.py:\n{why_txt}"
+    );
+
+    // `why` on a non-production test file DOES suggest `--include-non-production` (never `--include-tests`).
+    let why_test_miss = bin()
+        .args(["why", "tests/test_app.py:4", "--path"])
+        .arg(dir.path())
+        .output()
+        .expect("why test miss");
+    assert_eq!(why_test_miss.status.code(), Some(0));
+    let wt_txt = String::from_utf8_lossy(&why_test_miss.stdout);
+    assert!(
+        wt_txt.contains("--include-non-production") && !wt_txt.contains("--include-tests"),
+        "must suggest --include-non-production on test path, never --include-tests:\n{wt_txt}"
     );
 
     let why_json = bin()

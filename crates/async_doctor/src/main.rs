@@ -70,6 +70,13 @@ fn main() -> ExitCode {
     match dispatch(cli) {
         Ok(code) => code,
         Err(err) => {
+            if err.chain().any(|cause| {
+                cause
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe)
+            }) {
+                return ExitCode::from(EXIT_OK as u8);
+            }
             if json_errors {
                 let doc = serde_json::json!({
                     "schemaVersion": SCHEMA_VERSION,

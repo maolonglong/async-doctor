@@ -132,6 +132,11 @@ pub fn write_report(report: &Report, opts: TextOptions) -> anyhow::Result<()> {
         if seen_rules.insert(c.rule.clone()) {
             next_rules.push(c.rule.clone());
         }
+        if async_doctor_rules::candidate_reason_doc(&c.reason).is_some()
+            && seen_rules.insert(c.reason.clone())
+        {
+            next_rules.push(c.reason.clone());
+        }
         if top_why.is_none() && !c.why.is_empty() {
             top_why = Some(c.why.clone());
         }

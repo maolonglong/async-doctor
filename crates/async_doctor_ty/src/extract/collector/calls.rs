@@ -361,6 +361,19 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             return CallWalkHint::NotOffload;
         }
 
+        // `logging.*FileHandler(..., delay=True)` defers opening the log file
+        // until the first record is emitted, so construction itself does not open disk.
+        if let Some(q) = func_ext_qual.as_deref()
+            && q.starts_with("logging.")
+            && q.contains("FileHandler")
+            && call.arguments.keywords.iter().any(|kw| {
+                kw.arg.as_ref().is_some_and(|a| a.as_str() == "delay")
+                    && matches!(&kw.value, Expr::BooleanLiteral(b) if b.value)
+            })
+        {
+            return CallWalkHint::NotOffload;
+        }
+
         if let Some(kind) = func_ext_qual
             .as_deref()
             .and_then(Self::offload_kind_from_qualname)

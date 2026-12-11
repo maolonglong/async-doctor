@@ -159,7 +159,10 @@ fn rule_doc_actionability_matches_rule_id_and_candidate_reasons_resolve() {
     for reason in [
         "import-cold-load",
         "metadata",
+        "cheap-path-op",
+        "tzdata-cold-load",
         "short-lock",
+        "thread-start-wait",
         "cache-miss-dependent",
         "conditional",
         "slow-kdf",
@@ -169,5 +172,31 @@ fn rule_doc_actionability_matches_rule_id_and_candidate_reasons_resolve() {
             .unwrap_or_else(|| panic!("missing candidate reason doc for `{reason}`"));
         assert!(doc.explain_text().contains("[candidate-reason]"));
         assert!(!doc.rules.is_empty());
+        assert_eq!(
+            candidate_reason_doc(&format!("#{reason}")).map(|d| d.reason),
+            Some(reason)
+        );
     }
+    // Every `candidate_reason` emitted by stdlib or third-party sink tables must have a doc.
+    for sink in crate::STDLIB_SINKS
+        .iter()
+        .chain(crate::THIRD_PARTY_SINKS.iter())
+    {
+        if let Some(reason) = sink.candidate_reason {
+            assert!(
+                candidate_reason_doc(reason).is_some(),
+                "sink `{}` uses undocumented candidate_reason `{reason}`",
+                sink.qualname
+            );
+        }
+    }
+    // Badge prefixes (`candidate:` / `advice:`) resolve to their underlying rule doc.
+    assert_eq!(
+        rule_doc("candidate:blocking-cpu").map(|d| d.id),
+        Some("blocking-cpu")
+    );
+    assert_eq!(
+        rule_doc("advice:dangling-task").map(|d| d.id),
+        Some("dangling-task")
+    );
 }

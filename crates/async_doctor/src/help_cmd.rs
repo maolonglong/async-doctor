@@ -35,9 +35,14 @@ pub fn run_explain(rules: &[String], format: WhyFormat) -> anyhow::Result<ExitCo
                 .iter()
                 .map(|doc| rule_doc_json(doc, !doc.fix.is_empty()))
                 .collect();
+            let reasons: Vec<_> = async_doctor_rules::CANDIDATE_REASON_DOCS
+                .iter()
+                .map(candidate_reason_json)
+                .collect();
             let doc = json!({
                 "schemaVersion": SCHEMA_VERSION,
                 "rules": docs,
+                "candidateReasons": reasons,
             });
             crate::write_json_stdout(&doc)?;
             return Ok(ExitCode::from(EXIT_OK as u8));
@@ -51,6 +56,14 @@ pub fn run_explain(rules: &[String], format: WhyFormat) -> anyhow::Result<ExitCo
                 doc.kind.label(),
                 doc.actionability.label(),
                 doc.summary
+            )?;
+        }
+        writeln!(out, "\nCandidate reasons:")?;
+        for r in async_doctor_rules::CANDIDATE_REASON_DOCS {
+            writeln!(
+                out,
+                "{:<26} {:<16} {}",
+                r.reason, "candidate-reason", r.summary
             )?;
         }
         return Ok(ExitCode::from(EXIT_OK as u8));
@@ -91,13 +104,7 @@ pub fn run_explain(rules: &[String], format: WhyFormat) -> anyhow::Result<ExitCo
         for entry in &resolved {
             match entry {
                 ExplainEntry::Rule(doc) => rule_docs.push(rule_doc_json(doc, !doc.fix.is_empty())),
-                ExplainEntry::Reason(r) => reason_docs.push(json!({
-                    "reason": r.reason,
-                    "title": r.title,
-                    "rules": r.rules,
-                    "summary": r.summary,
-                    "body": r.body,
-                })),
+                ExplainEntry::Reason(r) => reason_docs.push(candidate_reason_json(r)),
             }
         }
         let mut doc = json!({
@@ -121,6 +128,16 @@ pub fn run_explain(rules: &[String], format: WhyFormat) -> anyhow::Result<ExitCo
         }
     }
     Ok(ExitCode::from(EXIT_OK as u8))
+}
+
+fn candidate_reason_json(r: &async_doctor_rules::CandidateReasonDoc) -> serde_json::Value {
+    json!({
+        "reason": r.reason,
+        "title": r.title,
+        "rules": r.rules,
+        "summary": r.summary,
+        "body": r.body,
+    })
 }
 
 fn rule_doc_json(doc: &async_doctor_rules::RuleDoc, include_fix: bool) -> serde_json::Value {
@@ -220,6 +237,16 @@ pub fn run_why(
         *rule_corrections.entry(rule.clone()).or_insert(false) |= !fix.hint.is_empty();
     }
 
+    let mut distinct_reasons: Vec<&'static async_doctor_rules::CandidateReasonDoc> = Vec::new();
+    let mut seen_reason_ids: HashSet<&'static str> = HashSet::new();
+    for c in &matches.candidates {
+        if let Some(doc) = async_doctor_rules::candidate_reason_doc(&c.reason)
+            && seen_reason_ids.insert(doc.reason)
+        {
+            distinct_reasons.push(doc);
+        }
+    }
+
     if matches!(format, WhyFormat::Json) {
         let rules: Vec<_> = rule_corrections
             .iter()
@@ -247,6 +274,15 @@ pub fn run_why(
             "advice": matches.advice,
             "rules": rules,
         });
+        if !distinct_reasons.is_empty() {
+            doc["candidateReasons"] = json!(
+                distinct_reasons
+                    .iter()
+                    .copied()
+                    .map(candidate_reason_json)
+                    .collect::<Vec<_>>()
+            );
+        }
         if surfaced_from_hidden_unresolved {
             doc["surfacedFromHiddenUnresolved"] = json!(true);
         }
@@ -272,7 +308,10 @@ pub fn run_why(
                 "Hint: paths are reported relative to the scan root; try the path from JSON output."
             )?;
         }
-        if !include_non_production && report.omitted_non_production_entries > 0 {
+        if !include_non_production
+            && report.omitted_non_production_entries > 0
+            && async_doctor_core::is_non_production_entry_path(&file)
+        {
             writeln!(
                 out,
                 "Note: {} non-production entry/entries (tests/docs/examples) were omitted; rerun with --include-non-production if this path is under tests.",
@@ -407,6 +446,14 @@ pub fn run_why(
                 group.len() - shown
             )?;
         }
+    }
+
+    for reason_doc in distinct_reasons {
+        writeln!(
+            out,
+            "Candidate reason `{}` — {}\n  {}\n  {}\n",
+            reason_doc.reason, reason_doc.title, reason_doc.summary, reason_doc.body
+        )?;
     }
 
     for doc in distinct_docs {
