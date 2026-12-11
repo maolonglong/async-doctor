@@ -273,6 +273,31 @@ pub struct SinkSiteSummary {
     pub sample_sync_caller: Option<String>,
 }
 
+/// Entry-level decision summary: groups findings by the async entry that reaches them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EntrySummary {
+    pub file: String,
+    pub line: u32,
+    pub name: String,
+    pub label: EntryLabel,
+    pub finding_count: u32,
+    pub sink_site_count: u32,
+    pub rules: Vec<String>,
+}
+
+/// Strongest shared intermediate project hop across all findings (may span multiple groups).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GlobalChokePoint {
+    pub file: String,
+    pub line: u32,
+    pub text: String,
+    pub finding_count: u32,
+    pub entry_count: u32,
+    pub site_count: u32,
+    pub group_count: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
@@ -325,9 +350,21 @@ pub struct Report {
     /// Inline ignore comments that did not suppress anything.
     #[serde(default)]
     pub unused_suppressions: Vec<UnusedSuppression>,
+    /// Findings suppressed by matching inline ignore comments (`0` omitted).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub suppressed_findings: u32,
+    /// Candidates suppressed by matching inline ignore comments (`0` omitted).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub suppressed_candidates: u32,
+    /// Advice items suppressed by matching inline ignore comments (`0` omitted).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub suppressed_advice: u32,
     /// Sink sites ranked by entry count.
     #[serde(default)]
     pub sink_sites: Vec<SinkSiteSummary>,
+    /// Entry-level summary of affected async entries (omitted when no findings).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entry_summaries: Vec<EntrySummary>,
     /// Number of first-party Python files scanned.
     #[serde(default)]
     pub file_count: u32,
@@ -376,7 +413,11 @@ impl Report {
             omitted_advice: 0,
             unresolved_summary: Vec::new(),
             unused_suppressions: Vec::new(),
+            suppressed_findings: 0,
+            suppressed_candidates: 0,
+            suppressed_advice: 0,
             sink_sites: Vec::new(),
+            entry_summaries: Vec::new(),
             file_count: 0,
             async_entry_count: 0,
             ignore_candidate_files: None,
@@ -463,6 +504,7 @@ impl Report {
             }
         }
         self.sink_sites = refreshed;
+        self.entry_summaries = crate::sink_sites::summarize_entries(&self.findings);
         self.refresh_score();
     }
 

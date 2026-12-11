@@ -443,6 +443,37 @@ fn sink_sites_report_sync_caller_fan_in_and_omit_when_zero() {
     assert_eq!(shared_site.sync_caller_count, 2);
     assert_eq!(shared_site.sample_sync_caller.as_deref(), Some("cli.py:12"));
 
+    // Non-production test sync callers are excluded by default and included with `include_non_production`.
+    let test_only_helper = fn_fact(1, "helper", false, "helpers.py", 10);
+    let test_caller = fn_fact(2, "test_helper", false, "tests/test_helpers.py", 5);
+    let test_facts = base_facts(
+        vec![
+            route_fact(0, "route", "routes.py", 1),
+            test_only_helper,
+            test_caller,
+        ],
+        vec![
+            proj_edge(0, 1, "routes.py", 3, "helper()"),
+            ext_edge(1, "time.sleep", "helpers.py", 12, "time.sleep(1)"),
+            proj_edge(2, 1, "tests/test_helpers.py", 7, "helper()"),
+        ],
+    );
+    let prod_only = analyze(&test_facts, &Wave1Sinks);
+    assert_eq!(prod_only.sink_sites[0].sync_caller_count, 0);
+    let with_tests = async_doctor_core::analyze_with_options(
+        &test_facts,
+        &Wave1Sinks,
+        async_doctor_core::AnalyzeOptions {
+            include_non_production: true,
+            show_unresolved: false,
+        },
+    );
+    assert_eq!(with_tests.sink_sites[0].sync_caller_count, 1);
+    assert_eq!(
+        with_tests.sink_sites[0].sample_sync_caller.as_deref(),
+        Some("tests/test_helpers.py:7")
+    );
+
     let pure_async_site = report.sink_sites.iter().find(|s| s.line == 42).unwrap();
     assert_eq!(pure_async_site.sync_caller_count, 0);
     assert_eq!(pure_async_site.sample_sync_caller, None);

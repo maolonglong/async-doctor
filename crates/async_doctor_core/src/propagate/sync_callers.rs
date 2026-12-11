@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::graph::{CalleeRef, FunctionId, ProjectFacts};
+use crate::graph::{CalleeRef, FunctionId, ProjectFacts, is_non_production_entry_path};
 use crate::report::{Finding, SinkSiteSummary};
 
 use super::{AsyncTwinHit, SinkTable};
@@ -17,11 +17,12 @@ pub(super) struct SyncCallerIndex {
 }
 
 impl SyncCallerIndex {
-    pub(super) fn new(facts: &ProjectFacts) -> Self {
+    pub(super) fn new(facts: &ProjectFacts, include_non_production: bool) -> Self {
         let edges_by_caller = build_edges_by_caller(facts);
         let callers_of = build_callee_index(facts);
         let async_reachable = functions_reachable_from_async_entries(facts, &edges_by_caller);
-        let sync_only_callers = sync_non_async_reachable_callers(facts, &async_reachable);
+        let sync_only_callers =
+            sync_non_async_reachable_callers(facts, &async_reachable, include_non_production);
         Self {
             edges_by_caller,
             callers_of,
@@ -324,10 +325,17 @@ fn functions_reachable_from_async_entries(
     reach
 }
 
-fn sync_non_async_reachable_callers(facts: &ProjectFacts, async_reachable: &[bool]) -> Vec<bool> {
+fn sync_non_async_reachable_callers(
+    facts: &ProjectFacts,
+    async_reachable: &[bool],
+    include_non_production: bool,
+) -> Vec<bool> {
     let mut out = vec![false; facts.functions.len()];
     for f in &facts.functions {
         if f.is_async || f.is_third_party {
+            continue;
+        }
+        if !include_non_production && is_non_production_entry_path(&f.file) {
             continue;
         }
         let idx = f.id.index();

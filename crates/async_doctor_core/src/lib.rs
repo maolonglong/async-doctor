@@ -20,8 +20,12 @@ pub use propagate::{
 };
 pub use report::{
     Advice, AdviceCategory, Candidate, ChainStep, EXIT_ERROR, EXIT_FINDINGS, EXIT_OK, Entry,
-    EntryLabel, Finding, Fix, Location, Report, SCHEMA_VERSION, ScanScope, ScopeMode, ScopeStatus,
-    SinkSiteSummary, TOOL_VERSION, UnresolvedPattern, UnusedSuppression,
+    EntryLabel, EntrySummary, Finding, Fix, GlobalChokePoint, Location, Report, SCHEMA_VERSION,
+    ScanScope, ScopeMode, ScopeStatus, SinkSiteSummary, TOOL_VERSION, UnresolvedPattern,
+    UnusedSuppression,
 };
 pub use rule::RuleId;
-pub use sink_sites::{group_choke_point, primary_sink_step, summarize as summarize_sink_sites};
+pub use sink_sites::{
+    global_choke_point, group_choke_point, primary_sink_step, summarize as summarize_sink_sites,
+    summarize_entries,
+};

@@ -150,21 +150,25 @@ pub fn apply_scoped(
         findings.push(f);
     }
     let mut candidates = Vec::new();
+    let mut suppressed_candidates = 0u32;
     for c in std::mem::take(&mut report.candidates) {
         if let Some(sup) =
             matching_suppression(&c.rule, &c.entry.file, c.entry.line, &c.chain, &by_file)
         {
             used.insert((sup.file.clone(), sup.line, sup.rule.clone()));
+            suppressed_candidates += 1;
             continue;
         }
         candidates.push(c);
     }
     let mut advice = Vec::new();
+    let mut suppressed_advice = 0u32;
     for a in std::mem::take(&mut report.advice) {
         if let Some(sup) =
             matching_suppression(&a.rule, &a.entry.file, a.entry.line, &a.chain, &by_file)
         {
             used.insert((sup.file.clone(), sup.line, sup.rule.clone()));
+            suppressed_advice += 1;
             continue;
         }
         advice.push(a);
@@ -195,6 +199,9 @@ pub fn apply_scoped(
     report.candidates = candidates;
     report.advice = advice;
     report.unused_suppressions = unused;
+    report.suppressed_findings = suppressed_findings;
+    report.suppressed_candidates = suppressed_candidates;
+    report.suppressed_advice = suppressed_advice;
     Ok(SuppressOutcome {
         report,
         suppressed_findings,

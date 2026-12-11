@@ -125,28 +125,22 @@ pub fn write_report(report: &Report, opts: TextOptions) -> anyhow::Result<()> {
         }
     }
 
-    let has_trailing_meta = !report.candidates.is_empty()
-        || report.omitted_non_production_entries > 0
-        || report.hidden_unresolved_candidates > 0;
-    if !report.advice.is_empty() && has_trailing_meta {
-        writeln!(out)?;
+    let candidates_collapsed =
+        grouped::write_candidates_section(&mut out, report, opts.expand, &pal)?;
+    collapsed |= candidates_collapsed;
+    for c in &report.candidates {
+        if seen_rules.insert(c.rule.clone()) {
+            next_rules.push(c.rule.clone());
+        }
+        if top_why.is_none() && !c.why.is_empty() {
+            top_why = Some(c.why.clone());
+        }
     }
 
-    if !report.candidates.is_empty() {
-        let dim = pal.dim;
-        writeln!(
-            out,
-            "{dim}({} candidate(s) omitted from exit status){dim:#}",
-            report.candidates.len()
-        )?;
-        for c in &report.candidates {
-            if seen_rules.insert(c.rule.clone()) {
-                next_rules.push(c.rule.clone());
-            }
-            if top_why.is_none() && !c.why.is_empty() {
-                top_why = Some(c.why.clone());
-            }
-        }
+    let has_trailing_meta =
+        report.omitted_non_production_entries > 0 || report.hidden_unresolved_candidates > 0;
+    if (!report.advice.is_empty() || !report.candidates.is_empty()) && has_trailing_meta {
+        writeln!(out)?;
     }
     if report.omitted_non_production_entries > 0 {
         let dim = pal.dim;
@@ -523,18 +517,42 @@ fn extract_python_version(env: &ScanEnvironment) -> Option<String> {
     None
 }
 
-/// Canonical sink qualname for group headers: `blocking sink \`X\`` on the
-/// primary sink hop. Falls back to the call text when absent.
+/// Extract the canonical qualname from a sink/protocol step's `resolution`.
+fn resolution_qualname(resolution: &str) -> Option<&str> {
+    resolution
+        .strip_prefix("blocking sink `")
+        .or_else(|| resolution.strip_prefix("protocol error `"))
+        .and_then(|r| r.split_once('`').map(|(qualname, _)| qualname))
+}
+
+/// Canonical sink qualname for group headers: `blocking sink \`X\`` (or
+/// `protocol error \`X\``) on the primary sink hop. Falls back to the call text.
 pub(crate) fn sink_label(f: &Finding) -> Option<&str> {
     async_doctor_core::primary_sink_step(f).map(|(_, s)| {
-        s.resolution
-            .strip_prefix("blocking sink `")
-            .and_then(|r| r.split_once('`').map(|(qualname, _)| qualname))
-            .unwrap_or_else(|| {
-                let t = s.text.trim();
-                t.split('(').next().unwrap_or(t).trim()
-            })
+        resolution_qualname(&s.resolution).unwrap_or_else(|| {
+            let t = s.text.trim();
+            t.split('(').next().unwrap_or(t).trim()
+        })
     })
+}
+
+/// All distinct sink labels in a finding's chain, preserving primary + merged
+/// follow-up operations (e.g. `builtins.open` + `io.BufferedWriter.write`).
+pub(crate) fn all_sink_labels(f: &Finding) -> Vec<&str> {
+    let mut out = Vec::new();
+    for step in &f.chain {
+        if let Some(q) = resolution_qualname(&step.resolution)
+            && !out.contains(&q)
+        {
+            out.push(q);
+        }
+    }
+    if out.is_empty()
+        && let Some(primary) = sink_label(f)
+    {
+        out.push(primary);
+    }
+    out
 }
 
 pub fn entry_headline(finding: &Finding) -> String {
@@ -709,7 +727,7 @@ pub fn write_candidate(out: &mut impl Write, candidate: &Candidate) -> anyhow::R
     Ok(())
 }
 
-fn write_chain(
+pub(super) fn write_chain(
     out: &mut impl Write,
     chain: &[async_doctor_core::ChainStep],
     indent: &str,

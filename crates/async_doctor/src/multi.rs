@@ -212,6 +212,9 @@ pub fn merge_reports(reports: Vec<Report>) -> Report {
             .saturating_add(r.omitted_non_production_entries);
         merged.skipped.extend(r.skipped);
         merged.unused_suppressions.extend(r.unused_suppressions);
+        merged.suppressed_findings += r.suppressed_findings;
+        merged.suppressed_candidates += r.suppressed_candidates;
+        merged.suppressed_advice += r.suppressed_advice;
         merged
             .location_less_candidates
             .extend(r.location_less_candidates);

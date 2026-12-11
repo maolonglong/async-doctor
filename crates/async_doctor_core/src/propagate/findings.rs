@@ -48,7 +48,7 @@ pub(super) fn collect_seed_diagnostics(
     reverse: &[Vec<usize>],
     class_inits: &ClassInitIndex<'_>,
 ) -> SeedDiagnostics {
-    let seeds = collect_seeds(facts, sinks);
+    let seeds = collect_seeds(facts, sinks, options.show_unresolved);
 
     // Pre-index first callable-passing edge per (caller, callee) so context_from_caller
     // binding lookup is O(1) instead of an O(E) scan per hop.
@@ -93,7 +93,7 @@ pub(super) fn collect_seed_diagnostics(
                     "https://github.com/maolonglong/async-doctor/blob/main/docs/rules.md{docs_anchor}"
                 );
                 Some((
-                    format!("blocking sink `{}`", hit.sink_qualname),
+                    sink_resolution(hit),
                     fix_group_id(hit.rule, hit.sink_qualname),
                     docs_anchor,
                     docs_url,
@@ -450,7 +450,17 @@ pub(super) fn collect_seed_diagnostics(
     }
 }
 
-fn collect_seeds(facts: &ProjectFacts, sinks: &dyn SinkTable) -> Vec<Seed> {
+fn collect_seeds(facts: &ProjectFacts, sinks: &dyn SinkTable, show_unresolved: bool) -> Vec<Seed> {
+    let resolved_sites: FxHashSet<(FunctionId, &str, u32, u32)> = if show_unresolved {
+        facts
+            .edges
+            .iter()
+            .filter(|e| matches!(e.callee, CalleeRef::Project(_) | CalleeRef::External { .. }))
+            .map(|e| (e.caller, e.file.as_str(), e.line, e.occurrence))
+            .collect()
+    } else {
+        FxHashSet::default()
+    };
     let mut seeds = Vec::new();
     for (idx, edge) in facts.edges.iter().enumerate() {
         if edge.is_offload_wrapper {
@@ -530,8 +540,41 @@ fn collect_seeds(facts: &ProjectFacts, sinks: &dyn SinkTable) -> Vec<Seed> {
                     },
                 });
             }
-            CalleeRef::Project(_) | CalleeRef::Offload(_) | CalleeRef::ParamInvoke { .. } => {}
+            CalleeRef::ParamInvoke { .. } => {
+                if show_unresolved
+                    && !resolved_sites.contains(&(
+                        edge.caller,
+                        edge.file.as_str(),
+                        edge.line,
+                        edge.occurrence,
+                    ))
+                {
+                    seeds.push(Seed {
+                        edge_idx: idx,
+                        kind: SeedKind::Unresolved {
+                            reason: "dynamic-callback".to_string(),
+                        },
+                    });
+                }
+            }
+            CalleeRef::Project(_) | CalleeRef::Offload(_) => {}
         }
     }
     seeds
+}
+
+fn sink_resolution(hit: &SinkHit) -> String {
+    match hit.rule {
+        "sync-with-async-cm" => {
+            "protocol error `sync-with-async-cm` (async-only context manager)".to_string()
+        }
+        "sync-for-async-iterable" => {
+            "protocol error `sync-for-async-iterable` (async-only iterable)".to_string()
+        }
+        "unawaited-coroutine" => {
+            "protocol error `unawaited-coroutine` (unawaited coroutine)".to_string()
+        }
+        "nested-event-loop" => "protocol error `nested-event-loop` (nested event loop)".to_string(),
+        _ => format!("blocking sink `{}`", hit.sink_qualname),
+    }
 }

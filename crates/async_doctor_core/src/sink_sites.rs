@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use rustc_hash::FxHashMap;
 use sha2::{Digest, Sha256};
 
-use crate::report::{ChainStep, Finding, SinkSiteSummary};
+use crate::report::{ChainStep, EntrySummary, Finding, GlobalChokePoint, SinkSiteSummary};
 
 /// Return the `(index, step)` of the primary sink hop in `f.chain`.
 ///
@@ -261,6 +261,134 @@ pub fn group_choke_point(findings: &[&Finding]) -> Option<(String, u32, String, 
     } else {
         None
     }
+}
+
+/// Group findings by the async entry that reaches them (largest entries first).
+pub fn summarize_entries(findings: &[Finding]) -> Vec<EntrySummary> {
+    struct EntryAcc<'a> {
+        file: &'a str,
+        line: u32,
+        name: &'a str,
+        label: crate::report::EntryLabel,
+        finding_count: u32,
+        sites: BTreeSet<(&'a str, u32)>,
+        rules: BTreeSet<&'a str>,
+    }
+
+    let mut by_entry: FxHashMap<(&str, u32, &str), EntryAcc<'_>> = FxHashMap::default();
+    for f in findings {
+        let key = (f.entry.file.as_str(), f.entry.line, f.entry.name.as_str());
+        let acc = by_entry.entry(key).or_insert_with(|| EntryAcc {
+            file: f.entry.file.as_str(),
+            line: f.entry.line,
+            name: f.entry.name.as_str(),
+            label: f.entry.label,
+            finding_count: 0,
+            sites: BTreeSet::new(),
+            rules: BTreeSet::new(),
+        });
+        acc.finding_count += 1;
+        acc.rules.insert(f.rule.as_str());
+        if let Some((_, sink)) = primary_sink_step(f) {
+            acc.sites.insert((sink.file.as_str(), sink.line));
+        }
+    }
+
+    let mut out: Vec<EntrySummary> = by_entry
+        .into_values()
+        .map(|acc| EntrySummary {
+            file: acc.file.to_string(),
+            line: acc.line,
+            name: acc.name.to_string(),
+            label: acc.label,
+            finding_count: acc.finding_count,
+            sink_site_count: acc.sites.len() as u32,
+            rules: acc.rules.into_iter().map(str::to_string).collect(),
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        b.finding_count
+            .cmp(&a.finding_count)
+            .then_with(|| b.sink_site_count.cmp(&a.sink_site_count))
+            .then_with(|| a.file.cmp(&b.file))
+            .then_with(|| a.line.cmp(&b.line))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    out
+}
+
+/// Strongest shared intermediate project hop across all findings (may span multiple groups).
+pub fn global_choke_point(findings: &[Finding]) -> Option<GlobalChokePoint> {
+    if findings.len() < 2 {
+        return None;
+    }
+    struct HopAcc<'a> {
+        findings: u32,
+        entries: BTreeSet<(&'a str, &'a str)>,
+        sites: BTreeSet<(&'a str, u32)>,
+        groups: BTreeSet<&'a str>,
+        last_f_idx: usize,
+    }
+    let mut hops: FxHashMap<(&str, u32, &str), HopAcc<'_>> = FxHashMap::default();
+    for (f_idx, f) in findings.iter().enumerate() {
+        let Some((sink_idx, sink_step)) = primary_sink_step(f) else {
+            continue;
+        };
+        if sink_idx < 1 {
+            continue;
+        }
+        for step in &f.chain[..sink_idx] {
+            if step.third_party {
+                continue;
+            }
+            let key = (step.file.as_str(), step.line, step.text.as_str());
+            let acc = hops.entry(key).or_insert_with(|| HopAcc {
+                findings: 0,
+                entries: BTreeSet::new(),
+                sites: BTreeSet::new(),
+                groups: BTreeSet::new(),
+                last_f_idx: usize::MAX,
+            });
+            if acc.last_f_idx != f_idx {
+                acc.findings += 1;
+                acc.last_f_idx = f_idx;
+            }
+            acc.entries
+                .insert((f.entry.file.as_str(), f.entry.name.as_str()));
+            acc.sites.insert((sink_step.file.as_str(), sink_step.line));
+            acc.groups.insert(f.fix.fix_group_id.as_str());
+        }
+    }
+
+    let mut best: Option<((&str, u32, &str), HopAcc<'_>)> = None;
+    for (key, acc) in hops {
+        if acc.findings < 2 {
+            continue;
+        }
+        let better = match &best {
+            None => true,
+            Some((bkey, bacc)) => {
+                acc.findings > bacc.findings
+                    || (acc.findings == bacc.findings && acc.sites.len() > bacc.sites.len())
+                    || (acc.findings == bacc.findings
+                        && acc.sites.len() == bacc.sites.len()
+                        && key < *bkey)
+            }
+        };
+        if better {
+            best = Some((key, acc));
+        }
+    }
+    let ((file, line, text), acc) = best?;
+    Some(GlobalChokePoint {
+        file: file.to_string(),
+        line,
+        text: text.to_string(),
+        finding_count: acc.findings,
+        entry_count: acc.entries.len() as u32,
+        site_count: acc.sites.len() as u32,
+        group_count: acc.groups.len() as u32,
+    })
 }
 
 #[cfg(test)]

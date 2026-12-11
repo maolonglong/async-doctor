@@ -4,14 +4,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 
 use async_doctor_core::{
-    Finding, Report, SinkSiteSummary, group_choke_point, summarize_sink_sites,
+    Candidate, EntrySummary, Finding, GlobalChokePoint, Report, SinkSiteSummary,
+    global_choke_point, group_choke_point, summarize_entries, summarize_sink_sites,
 };
 
 use super::style::Palette;
-use super::{sink_label, write_finding_indented};
+use super::{all_sink_labels, write_chain, write_finding_indented};
 
 const TOP_CLUSTERS_SHOWN: usize = 8;
 const TOP_GROUPS_SHOWN: usize = 10;
+const TOP_ENTRIES_SHOWN: usize = 5;
+const TOP_CANDIDATES_SHOWN: usize = 5;
 
 pub(super) struct GroupedOutcome {
     pub collapsed: bool,
@@ -77,8 +80,27 @@ pub(super) fn write_grouped(
         )?;
     }
 
-    if let Some(top) = sites.first().filter(|s| s.finding_count > 1) {
+    let top_global_choke = global_choke_point(findings);
+    let top_site = sites.first().filter(|s| s.finding_count > 1);
+    let prefer_global_choke = top_global_choke.as_ref().is_some_and(|gc| {
+        gc.group_count > 1 || top_site.is_none_or(|s| gc.finding_count > s.finding_count)
+    });
+    if prefer_global_choke && let Some(gc) = &top_global_choke {
+        write_global_choke_callout(out, gc, total_findings, pal)?;
+    } else if let Some(top) = top_site {
         write_top_site_callout(out, top, pal)?;
+    }
+    if total_groups > 1 && total_entries < total_findings {
+        let computed_entries;
+        let entry_summaries: &[EntrySummary] = if !report.entry_summaries.is_empty() {
+            &report.entry_summaries
+        } else {
+            computed_entries = summarize_entries(findings);
+            &computed_entries
+        };
+        if !entry_summaries.is_empty() {
+            write_entry_summary(out, entry_summaries, pal)?;
+        }
     }
     writeln!(out)?;
 
@@ -122,7 +144,7 @@ pub(super) fn write_grouped(
         let mut group_sink_labels: BTreeSet<&str> = BTreeSet::new();
         for f in &group {
             group_entries.insert(f.entry.name.as_str());
-            if let Some(s) = sink_label(f) {
+            for s in all_sink_labels(f) {
                 group_sink_labels.insert(s);
             }
         }
@@ -221,7 +243,7 @@ pub(super) fn write_grouped(
                 let note = format_sync_callers_note(site);
                 writeln!(
                     out,
-                    "  {dim}sync callers:{}{dim:#}",
+                    "  {dim}sync callers: {}{dim:#}",
                     note.trim_start_matches("; ")
                 )?;
             }
@@ -269,6 +291,66 @@ fn format_sync_callers_note(site: &SinkSiteSummary) -> String {
         }
         _ => format!("; {} sync caller{caller_s}", site.sync_caller_count),
     }
+}
+
+fn write_global_choke_callout(
+    out: &mut impl Write,
+    gc: &GlobalChokePoint,
+    total_findings: usize,
+    pal: &Palette,
+) -> anyhow::Result<()> {
+    let ck = pal.choke;
+    let dim = pal.dim;
+    let prefix = if pal.rich {
+        format!("  {ck}●{ck:#} ")
+    } else {
+        String::new()
+    };
+    let entry_s = if gc.entry_count == 1 { "y" } else { "ies" };
+    let site_s = if gc.site_count == 1 { "" } else { "s" };
+    let call = truncate_call(&gc.text, 52);
+    writeln!(
+        out,
+        "{prefix}{ck}Top choke:{ck:#} {}:{}  {call}  {dim}(in {}/{total_findings} findings across {} entr{entry_s}, {} sink site{site_s}){dim:#}",
+        gc.file, gc.line, gc.finding_count, gc.entry_count, gc.site_count,
+    )?;
+    Ok(())
+}
+
+fn write_entry_summary(
+    out: &mut impl Write,
+    entries: &[EntrySummary],
+    pal: &Palette,
+) -> anyhow::Result<()> {
+    let dim = pal.dim;
+    let loc = pal.loc;
+    writeln!(out, "  {dim}by entry:{dim:#}")?;
+    for entry in entries.iter().take(TOP_ENTRIES_SHOWN) {
+        let kind = match entry.label {
+            async_doctor_core::EntryLabel::Other => String::new(),
+            other => format!("{} ", other.as_str()),
+        };
+        let f_s = if entry.finding_count == 1 { "" } else { "s" };
+        let s_s = if entry.sink_site_count == 1 { "" } else { "s" };
+        writeln!(
+            out,
+            "    {loc}{}:{}{loc:#}  {kind}async def {}  {dim}— {} finding{f_s}, {} sink site{s_s} ({}){dim:#}",
+            entry.file,
+            entry.line,
+            entry.name,
+            entry.finding_count,
+            entry.sink_site_count,
+            entry.rules.join(", "),
+        )?;
+    }
+    if entries.len() > TOP_ENTRIES_SHOWN {
+        writeln!(
+            out,
+            "    {dim}… {} more entry/entries{dim:#}",
+            entries.len() - TOP_ENTRIES_SHOWN
+        )?;
+    }
+    Ok(())
 }
 
 fn write_top_site_callout(
@@ -408,4 +490,84 @@ fn truncate_call(text: &str, max: usize) -> String {
         s.push('…');
         s
     }
+}
+
+pub(super) fn write_candidates_section(
+    out: &mut impl Write,
+    report: &Report,
+    expand: bool,
+    pal: &Palette,
+) -> anyhow::Result<bool> {
+    if report.candidates.is_empty() {
+        return Ok(false);
+    }
+    let total = report.candidates.len();
+    let b = pal.bold;
+    let dim = pal.dim;
+    let collapsed = !expand && total > TOP_CANDIDATES_SHOWN;
+    writeln!(out)?;
+    if !collapsed {
+        writeln!(
+            out,
+            "{b}Candidates ({total}){b:#} {dim}— omitted from exit status:{dim:#}"
+        )?;
+        for c in &report.candidates {
+            write_candidate_compact(out, c, expand, pal)?;
+        }
+    } else {
+        writeln!(
+            out,
+            "{b}Candidates ({total}){b:#} {dim}— showing top {TOP_CANDIDATES_SHOWN} (pass --expand for all); omitted from exit status:{dim:#}"
+        )?;
+        for c in report.candidates.iter().take(TOP_CANDIDATES_SHOWN) {
+            write_candidate_compact(out, c, false, pal)?;
+        }
+    }
+    Ok(collapsed)
+}
+
+fn write_candidate_compact(
+    out: &mut impl Write,
+    candidate: &Candidate,
+    expand: bool,
+    pal: &Palette,
+) -> anyhow::Result<()> {
+    let r = pal.rule_candidate;
+    let dim = pal.dim;
+    let loc = pal.loc;
+    let badge = pal.link(
+        &candidate.docs_url,
+        &format!("[candidate:{}]", candidate.rule),
+    );
+    let prefix = if pal.rich {
+        format!("  {r}?{r:#} ")
+    } else {
+        "  ".to_string()
+    };
+    writeln!(
+        out,
+        "{prefix}{r}{badge}{r:#} {dim}({}){dim:#}  async def {}  {}:{}",
+        candidate.reason, candidate.entry.name, candidate.entry.file, candidate.entry.line
+    )?;
+    if expand {
+        write_chain(out, &candidate.chain, "    ", true, pal)?;
+    } else if let Some(last) = candidate.chain.last() {
+        let hops = if candidate.chain.len() > 1 {
+            "… → "
+        } else {
+            ""
+        };
+        let call = truncate_call(&last.text, 64);
+        let res = if last.resolution.is_empty() {
+            String::new()
+        } else {
+            format!("  ({})", last.resolution)
+        };
+        writeln!(
+            out,
+            "    {dim}└─ {hops}{dim:#}{loc}{}:{}{loc:#}  {call}{dim}{res}{dim:#}",
+            last.file, last.line
+        )?;
+    }
+    Ok(())
 }

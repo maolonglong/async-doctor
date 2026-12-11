@@ -149,7 +149,11 @@ fn analyze_materialized(
         omitted_advice: 0,
         unresolved_summary: Vec::new(),
         unused_suppressions: Vec::new(),
+        suppressed_findings: 0,
+        suppressed_candidates: 0,
+        suppressed_advice: 0,
         sink_sites: Vec::new(),
+        entry_summaries: Vec::new(),
         file_count,
         async_entry_count,
         ignore_candidate_files: None,
@@ -312,7 +316,7 @@ fn analyze_materialized(
         .partition(|c| !(c.entry.file.is_empty() && c.chain.is_empty()));
     report.candidates = located;
     report.location_less_candidates.extend(location_less);
-    let sync_callers = SyncCallerIndex::new(facts);
+    let sync_callers = SyncCallerIndex::new(facts, options.include_non_production);
     report.advice = collect_offload_twin_advice(
         facts,
         sinks,
@@ -380,6 +384,7 @@ fn analyze_materialized(
     });
 
     report.sink_sites = sync_callers.summarize_sink_sites(facts, &report.findings);
+    report.entry_summaries = crate::sink_sites::summarize_entries(&report.findings);
     report.refresh_score();
     report
 }
