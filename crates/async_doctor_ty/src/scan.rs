@@ -27,35 +27,28 @@ pub struct ScanOptions {
     pub cache_dir: Option<PathBuf>,
 }
 
-/// Scan a project directory or a single `.py` file with default options.
-pub fn scan_path(path: &Path) -> anyhow::Result<Report> {
-    scan_path_with_options(path, AnalyzeOptions::default())
+impl ScanOptions {
+    /// Set grading and reporting options.
+    pub fn with_analyze(mut self, analyze: AnalyzeOptions) -> Self {
+        self.analyze = analyze;
+        self
+    }
+
+    /// Set an explicit Python interpreter or virtual-environment prefix.
+    pub fn with_python(mut self, python: impl Into<PathBuf>) -> Self {
+        self.python = Some(python.into());
+        self
+    }
+
+    /// Set an explicit cache directory override.
+    pub fn with_cache_dir(mut self, cache_dir: impl Into<PathBuf>) -> Self {
+        self.cache_dir = Some(cache_dir.into());
+        self
+    }
 }
 
-/// Scan with explicit grading/reporting options (CLI flags).
-pub fn scan_path_with_options(path: &Path, options: AnalyzeOptions) -> anyhow::Result<Report> {
-    scan_path_with_options_and_cache(path, options, None)
-}
-
-/// Scan with an explicit third-party package cache directory.
-///
-/// Tests must pass an isolated `cache_dir` instead of mutating process-wide
-/// `XDG_CACHE_HOME` (races under parallel `cargo test`).
-pub fn scan_path_with_cache(path: &Path, cache_dir: Option<&Path>) -> anyhow::Result<Report> {
-    scan_path_with_options_and_cache(path, AnalyzeOptions::default(), cache_dir)
-}
-
-/// Scan with grading options and an explicit cache directory.
-pub fn scan_path_with_options_and_cache(
-    path: &Path,
-    options: AnalyzeOptions,
-    cache_dir: Option<&Path>,
-) -> anyhow::Result<Report> {
-    scan_path_with_options_cache_budget(path, options, None, cache_dir, DEFAULT_FOLLOW_BUDGET)
-}
-
-/// Scan with unified [`ScanOptions`] (including `--python` and optional `cache_dir`).
-pub fn scan_path_with_scan_options(path: &Path, options: &ScanOptions) -> anyhow::Result<Report> {
+/// Scan a project directory or a single `.py` file with explicit [`ScanOptions`].
+pub fn scan(path: &Path, options: &ScanOptions) -> anyhow::Result<Report> {
     scan_path_with_options_cache_budget(
         path,
         options.analyze,
@@ -65,10 +58,38 @@ pub fn scan_path_with_scan_options(path: &Path, options: &ScanOptions) -> anyhow
     )
 }
 
+/// Scan a project directory or a single `.py` file with default [`ScanOptions`].
+pub fn scan_path(path: &Path) -> anyhow::Result<Report> {
+    scan(path, &ScanOptions::default())
+}
+
+/// Test helper: scan with explicit grading/reporting options.
+#[cfg(test)]
+pub(crate) fn scan_path_with_options(
+    path: &Path,
+    options: AnalyzeOptions,
+) -> anyhow::Result<Report> {
+    scan(path, &ScanOptions::default().with_analyze(options))
+}
+
+/// Test helper: scan with an isolated cache directory instead of mutating
+/// process-wide `XDG_CACHE_HOME` under parallel `cargo test`.
+#[cfg(test)]
+pub(crate) fn scan_path_with_cache(
+    path: &Path,
+    cache_dir: Option<&Path>,
+) -> anyhow::Result<Report> {
+    let mut opts = ScanOptions::default();
+    if let Some(dir) = cache_dir {
+        opts = opts.with_cache_dir(dir);
+    }
+    scan(path, &opts)
+}
+
 /// Scan with an explicit cache directory and injectable follow budget.
 ///
-/// Test seam only — production callers use [`scan_path_with_cache`] (default
-/// budget). Avoids process-global env mutation under parallel `cargo test`.
+/// Test seam only — production callers use [`scan`] (default budget).
+/// Avoids process-global env mutation under parallel `cargo test`.
 #[cfg(test)]
 pub(crate) fn scan_path_with_cache_budget(
     path: &Path,

@@ -73,7 +73,7 @@ pub fn run_why(
         python: resolved_python,
         cache_dir: None,
     };
-    let mut report = async_doctor_ty::scan_path_with_scan_options(&abs_path, &scan_opts)
+    let mut report = async_doctor_ty::scan(&abs_path, &scan_opts)
         .with_context(|| format!("failed to scan `{}`", abs_path.display()))?;
     // Same rewrite and inline-suppression pass the default scan applies.
     crate::rewrite_why_commands(&mut report, path, python);

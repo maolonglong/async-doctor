@@ -185,7 +185,7 @@ fn run_scan(cli: Cli) -> anyhow::Result<ExitCode> {
         ));
         (report, 0u32, t_start.elapsed())
     } else {
-        let mut report = async_doctor_ty::scan_path_with_scan_options(&path, &scan_opts)
+        let mut report = async_doctor_ty::scan(&path, &scan_opts)
             .with_context(|| format!("failed to scan `{}`", path.display()))?;
         let elapsed = t_start.elapsed();
 

@@ -6,7 +6,7 @@ use std::fs;
 use async_doctor_core::AnalyzeOptions;
 
 use super::helpers::{advice_shared_venv, fresh_cache_dir, temp_project};
-use crate::{ScanOptions, scan_path_with_scan_options};
+use crate::{ScanOptions, scan};
 
 #[test]
 fn scan_options_python_threads_through_db_cache_and_twin_resolve() {
@@ -24,7 +24,7 @@ fn scan_options_python_threads_through_db_cache_and_twin_resolve() {
     let cache = fresh_cache_dir("scan-opts-python");
     let venv = advice_shared_venv();
 
-    let no_py = scan_path_with_scan_options(
+    let no_py = scan(
         &proj,
         &ScanOptions {
             analyze: AnalyzeOptions::default(),
@@ -39,7 +39,7 @@ fn scan_options_python_threads_through_db_cache_and_twin_resolve() {
         vec!["httpx".to_string(), "requests".to_string()]
     );
 
-    let with_py_cold = scan_path_with_scan_options(
+    let with_py_cold = scan(
         &proj,
         &ScanOptions {
             analyze: AnalyzeOptions::default(),
@@ -60,7 +60,7 @@ fn scan_options_python_threads_through_db_cache_and_twin_resolve() {
         with_py_cold.advice
     );
 
-    let with_py_warm = scan_path_with_scan_options(
+    let with_py_warm = scan(
         &proj,
         &ScanOptions {
             analyze: AnalyzeOptions::default(),
@@ -112,8 +112,8 @@ fn interpreter_symlink_preserves_selected_venv_across_scan_paths() {
     let expected_venv = dunce::canonicalize(&venv).unwrap();
     let expected_python = expected_venv.join("bin/python");
     for target in [&project, &project.join("app.py"), &empty] {
-        let cold = scan_path_with_scan_options(target, &options).unwrap();
-        let warm = scan_path_with_scan_options(target, &options).unwrap();
+        let cold = scan(target, &options).unwrap();
+        let warm = scan(target, &options).unwrap();
         assert_eq!(cold.environment.origin, "--python");
         assert_eq!(
             cold.environment.prefix.as_deref(),
@@ -149,7 +149,7 @@ fn interpreter_symlink_preserves_selected_venv_across_scan_paths() {
         ..options
     };
     for _ in 0..2 {
-        let report = scan_path_with_scan_options(&empty, &options).unwrap();
+        let report = scan(&empty, &options).unwrap();
         assert_eq!(
             report.environment.prefix.as_deref(),
             dunce::canonicalize(&base).unwrap().to_str()
@@ -177,8 +177,8 @@ fn ignore_candidate_files_are_isolated_per_report_across_interleaved_scans() {
 
     // Interleave: scan A (cold), then scan B (cold) BEFORE inspecting A's ignore candidates.
     // A process-global Mutex side-channel would have overwritten A with B.
-    let cold_a = scan_path_with_scan_options(&proj_a, &opts).unwrap();
-    let cold_b = scan_path_with_scan_options(&proj_b, &opts).unwrap();
+    let cold_a = scan(&proj_a, &opts).unwrap();
+    let cold_b = scan(&proj_b, &opts).unwrap();
 
     let cands_a = cold_a
         .ignore_candidate_files
@@ -194,8 +194,8 @@ fn ignore_candidate_files_are_isolated_per_report_across_interleaved_scans() {
     assert!(cands_b.is_empty(), "{cands_b:?}");
 
     // Warm hits must also populate identical `ignore_candidate_files`.
-    let warm_a = scan_path_with_scan_options(&proj_a, &opts).unwrap();
-    let warm_b = scan_path_with_scan_options(&proj_b, &opts).unwrap();
+    let warm_a = scan(&proj_a, &opts).unwrap();
+    let warm_b = scan(&proj_b, &opts).unwrap();
     assert_eq!(warm_a.ignore_candidate_files, cold_a.ignore_candidate_files);
     assert_eq!(warm_b.ignore_candidate_files, cold_b.ignore_candidate_files);
 
