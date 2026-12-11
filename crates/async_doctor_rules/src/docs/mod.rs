@@ -91,6 +91,22 @@ impl Actionability {
             Self::ReportOnly => "report-only",
         }
     }
+
+    /// Plain-English decision boundary printed in `explain` output so callers
+    /// that did not load `SKILL.md` still see what the tier means.
+    pub const fn meaning(self) -> &'static str {
+        match self {
+            Self::LocalFix => {
+                "Safe same-object protocol edit when the containing function is already `async def`."
+            }
+            Self::GuidedTradeoff => {
+                "Inspect callers, lifetime, and contracts before editing; waive or withhold when an edit would change behavior."
+            }
+            Self::ReportOnly => {
+                "Proves the pattern, not intent or ownership; establish intent first or leave unchanged and ask."
+            }
+        }
+    }
 }
 
 /// Stable documentation for one built-in rule.
@@ -137,13 +153,14 @@ impl RuleDoc {
             format!("\n\nHow to fix\n{}", self.fix)
         };
         format!(
-            "{id} — {title} [{kind}] [{actionability}]\n\n{summary}\n\nWhy it matters\n{body}\n\n\
+            "{id} — {title} [{kind}] [{actionability}]\n\n{summary}\n\nActionability\n{actionability}: {actionability_meaning}\n\nWhy it matters\n{body}\n\n\
              What this proves\n{boundary}\n\nCheck before editing\n{check}{guardrails}{correction}\n\n\
              Docs: {url}\n",
             id = self.id,
             title = self.title,
             kind = self.kind.label(),
             actionability = self.actionability.label(),
+            actionability_meaning = self.actionability.meaning(),
             summary = self.summary,
             body = self.body,
             boundary = self.kind.evidence_boundary(),

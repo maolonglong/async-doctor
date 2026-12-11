@@ -19,8 +19,8 @@ This can increase latency and cause timeouts in otherwise unrelated work.",
 - Why the sleep exists: backoff, rate limit, polling interval, or a deliberate stall.\n\
 - Which sync and async callers share the containing function (`sampleSyncCaller`, plus external and dynamic callers).",
         do_not: "\
-- Do not convert a helper with synchronous callers to `async def` without migrating every sync caller.\n\
-- Do not delete an intentional backoff or rate-limit delay without checking caller retry semantics.",
+- Keep a shared sync helper synchronous when sync callers depend on it; offload at the async call site or migrate every caller together.\n\
+- Preserve intentional backoff or rate-limit delays when replacing the wait mechanism; do not delete the delay.",
     },
     RuleDoc {
         id: "blocking-socket",
@@ -38,8 +38,8 @@ the synchronous call returns.",
 - Who creates and owns the socket / SSL object, and its timeout settings.\n\
 - Whether sync code or other threads share that object.",
         do_not: "\
-- Do not pass a stateful socket or TLS connection across threads when another task or thread can read/write it concurrently.\n\
-- Do not convert a helper with synchronous callers to `async def` without updating its sync callers.",
+- Keep a stateful socket or TLS connection confined to one owning task or thread; do not dispatch concurrent reads/writes on the same handle across worker threads.\n\
+- Keep a shared sync helper synchronous when sync callers depend on it; migrate every caller together if changing its signature.",
     },
     RuleDoc {
         id: "blocking-http",
@@ -59,8 +59,8 @@ cannot make progress on that loop during the wait.",
 - In FastAPI/Starlette, whether a pure-sync `async def` route should simply be a plain `def` route (run in AnyIO's threadpool).\n\
 - What the installed SDK version documents about its async client, if it has one.",
         do_not: "\
-- Do not convert a shared sync helper to `async def` and break synchronous callers.\n\
-- Do not swap a sync SDK client for an async twin without verifying event hooks, auth, retries, timeouts, and shutdown lifecycle.",
+- Keep a shared sync helper synchronous when sync callers depend on it; offload at the async call site or migrate every caller together.\n\
+- Verify event hooks, auth, retries, timeouts, and shutdown lifecycle before swapping a sync SDK client for an async twin.",
     },
     RuleDoc {
         id: "blocking-subprocess",
@@ -77,7 +77,7 @@ state and the operation being performed.",
 - Expected child duration and output volume.\n\
 - What cancelling the async entry should do to the child: kill, wait, or detach.",
         do_not: "\
-- Do not blindly wrap long-running child processes in `asyncio.to_thread` if cancelling the request must terminate the child (`to_thread` cannot cancel a running `subprocess.run` and holds a worker thread until exit).",
+- When cancelling the async caller must terminate a long-running child process, use `asyncio.create_subprocess_exec` (or AnyIO `open_process`) instead of `asyncio.to_thread(subprocess.run, ...)`, which cannot cancel the child and holds a worker thread until exit.",
     },
     RuleDoc {
         id: "blocking-file",
@@ -97,8 +97,8 @@ until the synchronous call returns.",
 - File size, filesystem (local, network, container overlay), and whether the IO runs once at startup, on a rare cache miss, or per request.\n\
 - Whether a file handle opened in one thread is used in another.",
         do_not: "\
-- Do not wrap `@functools.lru_cache` / `@functools.cache` or one-time startup config reads in per-request `asyncio.to_thread` (that turns a nanosecond cache hit into threadpool overhead on every request; prefer startup preloading or a reasoned `# async-doctor: ignore[blocking-file]: <reason>`).\n\
-- Do not pass an open file handle across threads concurrently.",
+- Keep `@functools.lru_cache` / `@functools.cache` and one-time startup config reads off per-request `asyncio.to_thread` (wrapping turns a nanosecond cache hit into threadpool overhead on every call; preload at startup or waive with `# async-doctor: ignore[blocking-file]: <reason>`).\n\
+- Keep an open file handle on one thread; open, read/write, and close inside the same worker if offloading.",
     },
     RuleDoc {
         id: "blocking-lock",
@@ -117,7 +117,7 @@ completion; this does not make their receiver or argument evaluation safe.",
         check: "\
 - Which threads contend on the lock, queue, or future, and whether the awaited work can still be running when the loop reaches this call.",
         do_not: "\
-- Do not replace a `threading.Lock` shared with OS worker threads by `asyncio.Lock` (an `asyncio.Lock` does not synchronize across threads).",
+- Keep thread synchronization on `threading` primitives when OS worker threads contend on the same lock; `asyncio.Lock` only coordinates coroutines on one event loop.",
     },
     RuleDoc {
         id: "blocking-db",
@@ -138,8 +138,8 @@ diagnosis does not establish a safe driver, ownership, or transaction change.",
 - In FastAPI/Starlette, whether a pure-sync `async def` route should simply become a plain `def` route (run in AnyIO's threadpool).\n\
 - What the installed driver version documents about cross-thread use and its async API.",
         do_not: "\
-- Do not pass a main-thread `sqlite3.Connection` or `sqlalchemy.orm.Session` across a worker-thread boundary (open, query, commit/rollback, and close must stay on one thread, or use an async driver/session).\n\
-- Do not convert a shared sync DB helper to `async def` without migrating every sync caller.",
+- Keep a main-thread `sqlite3.Connection` or `sqlalchemy.orm.Session` on its creating thread from open through commit/rollback and close; create the handle inside the worker or use an async driver/session.\n\
+- Keep a shared sync DB helper synchronous when sync callers depend on it; migrate every caller together if changing its signature.",
     },
     RuleDoc {
         id: "blocking-cpu",
@@ -158,7 +158,7 @@ code by default.",
 - Configured cost parameters (rounds, memory) and how often the hot path calls it.\n\
 - Whether the underlying implementation releases the GIL (OpenSSL `pbkdf2_hmac`/`scrypt`, C `bcrypt`/`argon2` do; pure-Python CPU loops do not).",
         do_not: "\
-- Do not assume `asyncio.to_thread` unblocks pure-Python CPU work (threads only help GIL-releasing extensions; pure-Python CPU needs a process pool or separate worker).",
+- Offload pure-Python CPU work to a process pool or separate worker rather than `asyncio.to_thread`; worker threads only unblock GIL-releasing C/OpenSSL extensions.",
     },
     RuleDoc {
         id: "unresolved-call",
@@ -175,7 +175,7 @@ by themselves.",
 - `environment.unresolvedThirdPartyModules`: rerun with the project venv active when packages are missing.\n\
 - The dispatch site: which concrete callee runs, read from the code.",
         do_not: "\
-- Do not wrap an unresolved dynamic call in `asyncio.to_thread` before confirming what callee runs at runtime.",
+- Identify the concrete runtime callee before wrapping an unresolved dynamic call in `asyncio.to_thread` or changing its callers.",
     },
     RuleDoc {
         id: "offload-has-async-twin",
@@ -194,7 +194,7 @@ offload. It is advice only and never fails the exit code.",
         check: "\
 - The offload already keeps this work off the loop. Compare the async API's timeouts, retries, event hooks, connection pooling, and error types before treating availability as a reason to change.",
         do_not: "\
-- Do not rewrite a working, already-offloaded sync client solely to clear this advice, especially when sync hooks, custom transports, or sync callers depend on it.",
+- Leave a working, already-offloaded sync client unchanged when sync hooks, custom transports, or sync callers depend on it; clearing this advice is optional.",
     },
     RuleDoc {
         id: "nested-event-loop",
@@ -215,7 +215,7 @@ remain findings with normal branch conditions.",
 - Whether production reaches the function with a running loop, or only from a CLI, script, or worker thread.\n\
 - Who should own the event loop for this call.",
         do_not: "\
-- Do not reach for `nest_asyncio` monkey-patching as a band-aid in application code without explicit architectural approval.",
+- Resolve event-loop ownership directly (await on the current loop or separate the CLI/worker entry) instead of monkey-patching with `nest_asyncio`.",
     },
     RuleDoc {
         id: "offload-coroutine",
@@ -233,7 +233,7 @@ not during offload.",
         check: "\
 - Whether the target's work belongs on the loop (awaited) or in a sync function for the worker, across every caller of the target.",
         do_not: "\
-- Do not wrap the coroutine in `asyncio.run(...)` inside a worker thread unless a separate loop is explicitly intended; check whether simply awaiting the coroutine on the current loop is right.",
+- Await the coroutine on the current loop (or move sync work to a sync helper) instead of wrapping it in `asyncio.run(...)` inside a worker thread unless a separate loop is explicitly intended.",
     },
     RuleDoc {
         id: "sync-with-async-cm",
@@ -257,7 +257,7 @@ A coroutine object is not a context manager; those sites report\n\
 - The object at the `with` is the async-only type named in the chain.\n\
 - The containing function is already `async def`; otherwise the local correction does not apply.",
         do_not: "\
-- Do not convert a sync `def` helper to `async def` solely to apply `async with` without checking all synchronous callers.",
+- Keep a sync `def` helper synchronous unless every synchronous caller is migrated together; do not convert `def` to `async def` solely to write `async with`.",
     },
     RuleDoc {
         id: "sync-for-async-iterable",
@@ -280,7 +280,7 @@ not implement either iteration protocol; those sites report `unawaited-coroutine
 - The iterated object is the async-only type named in the chain.\n\
 - The containing function is already `async def`; otherwise the local correction does not apply.",
         do_not: "\
-- Do not convert a sync `def` helper to `async def` solely to apply `async for` without checking all synchronous callers.",
+- Keep a sync `def` helper synchronous unless every synchronous caller is migrated together; do not convert `def` to `async def` solely to write `async for`.",
     },
     RuleDoc {
         id: "eager-offload-call",
@@ -298,7 +298,7 @@ event loop and then passes its non-callable return value to the worker, raising\
         check: "\
 - Whether the call returns the callable intended for the worker (a factory), or the call itself was meant to run in the worker.",
         do_not: "\
-- Do not rewrite `to_thread(factory(x))` into `to_thread(factory, x)` if `factory(x)` was intended to return a callable.",
+- Leave `to_thread(factory(x))` intact when `factory(x)` intentionally returns the callable to run in the worker.",
     },
     RuleDoc {
         id: "unawaited-coroutine",
@@ -319,7 +319,7 @@ scheduling or resource lifetime.",
 - The discarded object is the coroutine from the resolved `async def`.\n\
 - From the callers: whether its work should be awaited, scheduled with an owner, or not started.",
         do_not: "\
-- Do not blindly add `await` without checking whether the coroutine was meant to run concurrently or whether an exception should fail the caller.",
+- Verify whether the coroutine belongs inline (`await`) or in a managed background task before editing; adding `await` couples its latency and errors into the caller.",
     },
     RuleDoc {
         id: "dangling-task",
@@ -338,7 +338,7 @@ fails the exit code.",
         check: "\
 - Who should own the task's lifetime and exceptions (a retained task set with `add_done_callback(discard)`, FastAPI `BackgroundTasks`, a lifespan `TaskGroup`, or the caller), and whether shutdown must wait for it.",
         do_not: "\
-- Do not blindly replace a fire-and-forget `create_task(...)` with inline `await ...` on a request hot path unless callers accept coupling the background task's latency and failures into the response.",
+- Keep fire-and-forget work off the request hot path unless callers accept coupling its latency and failures into the response; retain the `Task` in a set with `add_done_callback(discard)`, use FastAPI `BackgroundTasks`, or run it in a lifespan `TaskGroup` instead of replacing `create_task(...)` with inline `await`.",
     },
     RuleDoc {
         id: "ephemeral-async-client",
@@ -357,7 +357,7 @@ advice and never fails the exit code.",
         check: "\
 - Whether a long-lived client already exists (app state, lifespan, dependency injection), and whether per-request settings (auth headers, cookies, base URL, proxies) require isolation.",
         do_not: "\
-- Do not hoist an `AsyncClient` / `ClientSession` with per-request `headers`, `cookies`, `auth`, or tenant proxies into a shared singleton (`httpx.AsyncClient` and `aiohttp.ClientSession` maintain shared cookie jars that leak across users).",
+- Keep clients with per-request `headers`, `cookies`, `auth`, or tenant proxies isolated per request (`httpx.AsyncClient` and `aiohttp.ClientSession` maintain shared cookie jars that leak across users); hoist into app lifespan state only when configuration is safe to share.",
     },
     RuleDoc {
         id: "shared-async-session",
@@ -375,7 +375,7 @@ runtime). This is correctness advice and never fails the exit code.",
         check: "\
 - That the same session object reaches concurrently running tasks, and its transaction scope (whether each concurrent task needs its own session from `async_sessionmaker` / pool or must run sequentially).",
         do_not: "\
-- Do not add a single `asyncio.Lock` around one shared `AsyncSession` without checking transaction rollback and interleaving semantics.",
+- Give each concurrent task its own session from `async_sessionmaker`/pool or run queries sequentially instead of wrapping one shared `AsyncSession` in an `asyncio.Lock` without checking transaction rollback and interleaving semantics.",
     },
     RuleDoc {
         id: "offload-stateful-session",
@@ -396,7 +396,7 @@ This is correctness advice and never fails the exit code.",
         check: "\
 - Which thread created the session / connection, and what the installed driver documents about cross-thread use.",
         do_not: "\
-- Do not silence `sqlite3` thread errors by blindly setting `check_same_thread=False` while sharing one connection concurrently across threads.",
+- Keep connection open/use/close on one thread (or use an async driver/session) instead of silencing `sqlite3` errors with `check_same_thread=False` on a handle shared across threads.",
     },
     RuleDoc {
         id: "useless-local-async-lock",
@@ -416,6 +416,6 @@ helper tasks are excluded. This is correctness advice and never fails the exit c
         check: "\
 - What the lock was meant to protect, and which concurrent callers must share one instance.",
         do_not: "\
-- Do not merely delete the lock without verifying whether a shared lock on the owning instance, key, or app state was actually required for correctness.",
+- Verify whether a shared lock on the owning instance, key, or app state is required for correctness before deleting the local lock.",
     },
 ];

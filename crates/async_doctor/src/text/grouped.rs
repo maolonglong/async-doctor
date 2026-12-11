@@ -291,8 +291,7 @@ fn write_top_sink_clusters(
             let findings_n: u32 = cluster.iter().map(|s| s.finding_count).sum();
             writeln!(
                 out,
-                "    {clusters_shown}. {} sites — same {entries} entr{}; all must be fixed \
-                 (fixing one line does not clear the others):",
+                "    {clusters_shown}. {} sites — same {entries} entr{} (clearing one site leaves the others reported):",
                 cluster.len(),
                 if entries == 1 { "y" } else { "ies" }
             )?;
