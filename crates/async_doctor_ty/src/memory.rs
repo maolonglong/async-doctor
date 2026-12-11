@@ -93,8 +93,42 @@ fn macos_rss_bytes() -> Option<u64> {
 
 #[cfg(target_os = "linux")]
 fn linux_rss_bytes() -> Option<u64> {
-    let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
-    let resident_pages: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
-    // 4 KiB standard page size on x86_64/aarch64 Linux; sufficient for soft wave threshold.
-    Some(resident_pages.saturating_mul(4096))
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    parse_proc_status_vm_rss_bytes(&status)
+}
+
+/// Parse `VmRSS:` (reported in KiB, independent of kernel page size) from
+/// Linux `/proc/self/status`.
+#[cfg(any(target_os = "linux", test))]
+fn parse_proc_status_vm_rss_bytes(status: &str) -> Option<u64> {
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("VmRSS:") {
+            let kb: u64 = rest.split_whitespace().next()?.parse().ok()?;
+            return Some(kb.saturating_mul(1024));
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_proc_status_vm_rss_is_page_size_independent() {
+        let sample =
+            "Name:\tasync-doctor\nVmSize:\t  512000 kB\nVmRSS:\t  123456 kB\nThreads:\t4\n";
+        assert_eq!(parse_proc_status_vm_rss_bytes(sample), Some(123_456 * 1024));
+        assert_eq!(
+            parse_proc_status_vm_rss_bytes("Name:\tasync-doctor\n"),
+            None
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn current_rss_bytes_reports_nonzero_on_supported_os() {
+        let rss = current_rss_bytes().expect("RSS available on Linux/macOS");
+        assert!(rss > 0, "expected positive RSS, got {rss}");
+    }
 }

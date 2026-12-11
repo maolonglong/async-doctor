@@ -267,12 +267,34 @@ impl PackageCache {
 
 /// Resolve the default async-doctor user cache directory root.
 pub fn default_cache_root() -> PathBuf {
-    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME")
-        && !xdg.is_empty()
-    {
+    resolve_default_cache_root(
+        std::env::var_os("XDG_CACHE_HOME"),
+        std::env::var_os("LOCALAPPDATA"),
+        std::env::var_os("HOME"),
+        std::env::var_os("USERPROFILE"),
+        cfg!(windows),
+    )
+}
+
+fn resolve_default_cache_root(
+    xdg_cache_home: Option<std::ffi::OsString>,
+    local_app_data: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+    user_profile: Option<std::ffi::OsString>,
+    is_windows: bool,
+) -> PathBuf {
+    if let Some(xdg) = xdg_cache_home.filter(|v| !v.is_empty()) {
         return PathBuf::from(xdg).join("async-doctor");
     }
-    if let Ok(home) = std::env::var("HOME") {
+    if is_windows {
+        if let Some(local) = local_app_data.filter(|v| !v.is_empty()) {
+            return PathBuf::from(local).join("async-doctor").join("cache");
+        }
+        if let Some(profile) = user_profile.filter(|v| !v.is_empty()) {
+            return PathBuf::from(profile).join(".cache").join("async-doctor");
+        }
+    }
+    if let Some(home) = home.filter(|v| !v.is_empty()) {
         return PathBuf::from(home).join(".cache").join("async-doctor");
     }
     std::env::temp_dir().join("async-doctor-cache")
@@ -718,6 +740,41 @@ mod tests {
         assert!(
             keep_file.exists(),
             "symlink target outside cache must survive"
+        );
+    }
+
+    #[test]
+    fn default_cache_root_respects_xdg_and_windows_localappdata() {
+        let os = std::ffi::OsString::from;
+        assert_eq!(
+            resolve_default_cache_root(
+                Some(os("/xdg")),
+                Some(os("C:/Local")),
+                Some(os("/home")),
+                None,
+                true
+            ),
+            PathBuf::from("/xdg").join("async-doctor")
+        );
+        assert_eq!(
+            resolve_default_cache_root(
+                None,
+                Some(os("C:/Local")),
+                None,
+                Some(os("C:/Users/u")),
+                true
+            ),
+            PathBuf::from("C:/Local").join("async-doctor").join("cache")
+        );
+        assert_eq!(
+            resolve_default_cache_root(None, None, None, Some(os("C:/Users/u")), true),
+            PathBuf::from("C:/Users/u")
+                .join(".cache")
+                .join("async-doctor")
+        );
+        assert_eq!(
+            resolve_default_cache_root(None, Some(os("C:/Local")), Some(os("/home")), None, false),
+            PathBuf::from("/home").join(".cache").join("async-doctor")
         );
     }
 }
