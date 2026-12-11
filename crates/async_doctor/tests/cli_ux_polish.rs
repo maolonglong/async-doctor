@@ -1,7 +1,7 @@
 //! Integration tests for P0/P1/P2 CLI UX polish, ergonomics, JSON contract, and multi-agent skills.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use tempfile::TempDir;
@@ -436,7 +436,10 @@ fn install_skill_detects_existing_agent_directories_without_creating_unused_ones
     {
         for dir in [".claude", ".cursor", ".opencode"] {
             let target = fs::read_link(tmp.path().join(dir).join("skills/async-doctor")).unwrap();
-            assert_eq!(target, PathBuf::from("../../.agents/skills/async-doctor"));
+            assert_eq!(
+                target,
+                std::path::PathBuf::from("../../.agents/skills/async-doctor")
+            );
         }
     }
 }
