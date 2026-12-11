@@ -214,8 +214,13 @@ fn text_default_is_grouped_expand_lists_all() {
     assert!(!stdout.contains("fix:"), "{stdout}");
     assert!(!stdout.contains("Top fix:"), "{stdout}");
     assert!(!stdout.contains("clears "), "{stdout}");
-    assert!(stdout.contains("top sinks"), "{stdout}");
-    assert!(stdout.contains("https://github.com/maolonglong/async-doctor"));
+    // Single-site groups stay concise: no redundant `top sinks` wrapper or repeated per-group `docs:` URLs.
+    assert!(!stdout.contains("top sinks"), "{stdout}");
+    assert!(!stdout.contains("  docs: https://"), "{stdout}");
+    assert!(
+        stdout.contains("explain: async-doctor explain blocking-sleep"),
+        "{stdout}"
+    );
     assert!(
         !stdout.contains("other  handler"),
         "entry kind 'other' must not print: {stdout}"

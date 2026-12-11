@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 
 #[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq)]
 pub enum Format {
@@ -12,6 +12,17 @@ pub enum Format {
     Sarif,
     /// GitHub-Flavored Markdown (step summaries / PR comments).
     Markdown,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq, Default)]
+pub enum ColorWhen {
+    /// Use rich colored output on interactive terminals; plain text when piped or in CI/agents.
+    #[default]
+    Auto,
+    /// Always emit ANSI colors, score bar, and hyperlinks.
+    Always,
+    /// Disable ANSI styling and decorations.
+    Never,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq, Default)]
@@ -30,10 +41,21 @@ pub enum WhyFormat {
     Json,
 }
 
+const AFTER_HELP: &str = "\
+Examples:
+  async-doctor .                         Scan the current project
+  async-doctor src/api.py src/db.py      Scan specific files or directories
+  async-doctor --changed .               Scan findings touching branch changes
+  async-doctor --staged .                Scan findings touching staged changes (pre-commit)
+  async-doctor --json .                  Machine-readable JSON output
+  async-doctor explain blocking-db       Inspect a rule's evidence boundary and guardrails
+  async-doctor why app.py:42 --path .    Trace every call chain touching a file:line";
+
 #[derive(Parser, Debug)]
 #[command(
     name = "async-doctor",
     version,
+    disable_version_flag = true,
     about = "Your agent blocks the event loop. This catches it.",
     long_about = "Detect sync/blocking IO reachable from Python async def code.\n\
                   Zero-config: point at a project directory and run.\n\n\
@@ -42,24 +64,56 @@ pub enum WhyFormat {
                     1 = findings present (or unused suppressions)\n\
                     2 = tool error\n\
                   Incomplete analysis sets complete=false; it does not use exit 2.",
+    after_help = AFTER_HELP,
     args_conflicts_with_subcommands = true,
     subcommand_negates_reqs = true
 )]
 pub struct Cli {
+    /// Print version
+    #[arg(
+        short = 'v',
+        short_alias = 'V',
+        long = "version",
+        action = ArgAction::Version
+    )]
+    _version: Option<bool>,
+
     #[command(subcommand)]
     pub command: Option<Command>,
 
-    /// Project directory or a single `.py` file to scan (default: current directory).
-    #[arg(default_value = ".")]
-    pub path: PathBuf,
+    /// Project directories or `.py` files to scan (default: current directory).
+    #[arg(value_name = "PATH")]
+    pub paths: Vec<PathBuf>,
 
     /// Python interpreter or virtualenv prefix to use for module and async-twin resolution.
     #[arg(long, value_name = "PATH")]
     pub python: Option<PathBuf>,
 
     /// Output format.
-    #[arg(long, value_enum, default_value_t = Format::Text)]
+    #[arg(long, value_enum, default_value_t = Format::Text, conflicts_with = "json")]
     pub format: Format,
+
+    /// Shorthand for `--format json`.
+    #[arg(long, conflicts_with = "format")]
+    pub json: bool,
+
+    /// Control colored terminal output (`auto`, `always`, `never`).
+    #[arg(
+        long,
+        value_enum,
+        default_value_t = ColorWhen::Auto,
+        value_name = "WHEN",
+        conflicts_with = "no_color"
+    )]
+    pub color: ColorWhen,
+
+    /// Shorthand for `--color never`.
+    #[arg(long, conflicts_with = "color")]
+    pub no_color: bool,
+
+    /// Include full environment paths (prefix, interpreter, site-packages) in text output.
+    #[arg(long)]
+    pub verbose: bool,
 
     /// Include entries under tests/, docs/, examples/, scripts/, and hidden dirs.
     #[arg(long)]
@@ -95,9 +149,17 @@ pub struct Cli {
         num_args = 0..=1,
         default_missing_value = "AUTO",
         require_equals = true,
-        value_name = "GIT_REF"
+        value_name = "GIT_REF",
+        conflicts_with = "staged"
     )]
     pub changed: Option<String>,
+
+    /// Report only findings whose chain touches git staged (`--cached`) changes.
+    ///
+    /// Analysis still covers the whole project; only reporting is filtered.
+    /// Useful in pre-commit hooks.
+    #[arg(long, conflicts_with = "changed")]
+    pub staged: bool,
 
     /// Exit-code policy when findings or unused suppressions remain.
     #[arg(long, value_enum, default_value_t = FailOn::Findings, value_name = "LEVEL")]
@@ -109,8 +171,8 @@ pub struct Cli {
     pub baseline: Option<PathBuf>,
 
     /// Write current findings' stable ids to FILE (after suppressions; before
-    /// `--baseline` filtering). Incompatible with `--changed` (would write a
-    /// partial set).
+    /// `--baseline` filtering). Incompatible with `--changed` or `--staged`
+    /// (would write a partial set).
     #[arg(long, value_name = "FILE")]
     pub write_baseline: Option<PathBuf>,
 
@@ -121,12 +183,51 @@ pub struct Cli {
     pub max_findings: Option<usize>,
 }
 
+impl Cli {
+    pub fn effective_format(&self) -> Format {
+        if self.json { Format::Json } else { self.format }
+    }
+
+    pub fn effective_color(&self) -> ColorWhen {
+        if self.no_color {
+            ColorWhen::Never
+        } else {
+            self.color
+        }
+    }
+
+    pub fn effective_paths(&self) -> Vec<PathBuf> {
+        if self.paths.is_empty() {
+            vec![PathBuf::from(".")]
+        } else {
+            self.paths.clone()
+        }
+    }
+
+    pub fn wants_json_output(&self) -> bool {
+        match &self.command {
+            None => matches!(self.effective_format(), Format::Json),
+            Some(Command::Explain { format, json, .. }) => {
+                *json || matches!(format, WhyFormat::Json)
+            }
+            Some(Command::Why { format, json, .. }) => *json || matches!(format, WhyFormat::Json),
+            _ => false,
+        }
+    }
+}
+
 #[derive(Subcommand, Debug)]
 pub enum Command {
     /// Print one or more rules' explanation, evidence boundary, pre-edit checks, and Do-not guardrails; list rules when no id is given.
     Explain {
         /// Rule ids or docs anchors (`blocking-sleep` or `#blocking-sleep`).
         rules: Vec<String>,
+        /// Output format (`text` or `json`).
+        #[arg(long, value_enum, default_value_t = WhyFormat::Text, conflicts_with = "json")]
+        format: WhyFormat,
+        /// Shorthand for `--format json`.
+        #[arg(long, conflicts_with = "format")]
+        json: bool,
     },
     /// Explain findings that touch a file:line site (re-scans the project).
     Why {
@@ -139,8 +240,11 @@ pub enum Command {
         #[arg(long, value_name = "PATH")]
         python: Option<PathBuf>,
         /// Output format (`text` or `json`).
-        #[arg(long, value_enum, default_value_t = WhyFormat::Text)]
+        #[arg(long, value_enum, default_value_t = WhyFormat::Text, conflicts_with = "json")]
         format: WhyFormat,
+        /// Shorthand for `--format json`.
+        #[arg(long, conflicts_with = "format")]
+        json: bool,
         /// Show every matching chain when >5 entries share a sink/rule.
         #[arg(long)]
         expand: bool,
@@ -153,7 +257,7 @@ pub enum Command {
     },
     /// Print the agent triage playbook bundled with this binary (Markdown).
     Playbook,
-    /// Install the bundled async-doctor agent skill (.agents/skills + .claude/skills symlink).
+    /// Install the bundled async-doctor agent skill (.agents/skills + detected agent dirs).
     InstallSkill {
         /// Target project directory (default: current directory).
         #[arg(long, default_value = ".")]

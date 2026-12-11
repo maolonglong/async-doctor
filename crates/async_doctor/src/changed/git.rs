@@ -10,6 +10,28 @@ use crate::paths::normalize_path;
 
 use super::{ChangedFiles, ChangedLines};
 
+/// Resolve staged (`--cached`) paths and NEW-side line ranges relative to `repo_root`.
+pub(super) fn collect_staged_files(repo_root: &Path) -> anyhow::Result<ChangedFiles> {
+    let repo_root = repo_root
+        .canonicalize()
+        .with_context(|| format!("canonicalize {}", repo_root.display()))?;
+    let mut files = ChangedFiles::new();
+    collect_diff_ranges(
+        &repo_root,
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "-U0",
+            "--diff-filter=ACMR",
+            "--cached",
+        ],
+        &mut files,
+    )?;
+    Ok(files)
+}
+
 /// Resolve changed paths and NEW-side line ranges relative to `repo_root`.
 ///
 /// `git_ref` is `None` for the default (merge-base with the default branch).

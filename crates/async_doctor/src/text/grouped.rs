@@ -13,11 +13,17 @@ use super::{sink_label, write_finding_indented};
 const TOP_CLUSTERS_SHOWN: usize = 8;
 const TOP_GROUPS_SHOWN: usize = 10;
 
+pub(super) struct GroupedOutcome {
+    pub collapsed: bool,
+    pub top_why: Option<String>,
+    pub rules: Vec<String>,
+}
+
 pub(super) fn write_grouped(
     out: &mut impl Write,
     report: &Report,
     pal: &Palette,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<GroupedOutcome> {
     let findings = &report.findings;
     let computed_sites;
     let sites: &[SinkSiteSummary] = if !report.sink_sites.is_empty() {
@@ -26,10 +32,10 @@ pub(super) fn write_grouped(
         computed_sites = summarize_sink_sites(findings);
         &computed_sites
     };
+
     let mut groups: BTreeMap<&str, Vec<&Finding>> = BTreeMap::new();
     let mut all_group_ids: BTreeSet<&str> = sites.iter().map(|s| s.fix_group_id.as_str()).collect();
     let mut entries: BTreeSet<(&str, &str)> = BTreeSet::new();
-    let mut sink_labels: BTreeSet<&str> = BTreeSet::new();
     for f in findings {
         groups
             .entry(f.fix.fix_group_id.as_str())
@@ -37,9 +43,6 @@ pub(super) fn write_grouped(
             .push(f);
         all_group_ids.insert(f.fix.fix_group_id.as_str());
         entries.insert((f.entry.file.as_str(), f.entry.name.as_str()));
-        if let Some(sink) = sink_label(f) {
-            sink_labels.insert(sink);
-        }
     }
 
     let unique_sites = sites.len();
@@ -51,35 +54,33 @@ pub(super) fn write_grouped(
         .unwrap_or(0);
     let total_entries = entries.len().max(max_site_entries);
     let total_groups = all_group_ids.len();
+
     let b = pal.bold;
     let dim = pal.dim;
     let ck = pal.choke;
-    // Lead with distinct sink sites (the actionable unit), then findings
-    // (entry × sink paths), so totals are not mistaken for site counts.
+    let err = pal.crit;
+
     let entry_s = if total_entries == 1 { "y" } else { "ies" };
     let site_s = if unique_sites == 1 { "" } else { "s" };
     let finding_s = if total_findings == 1 { "" } else { "s" };
     let group_s = if total_groups == 1 { "" } else { "s" };
-    writeln!(
-        out,
-        "{b}Found {} sink site{} · {} finding{} · {} entr{} · {} diagnostic group{}{b:#}",
-        unique_sites,
-        site_s,
-        total_findings,
-        finding_s,
-        total_entries,
-        entry_s,
-        total_groups,
-        group_s
-    )?;
+
+    if pal.rich {
+        writeln!(
+            out,
+            "  {err}✖{err:#} {b}Found {unique_sites} sink site{site_s} · {total_findings} finding{finding_s} · {total_entries} entr{entry_s} · {total_groups} diagnostic group{group_s}{b:#}"
+        )?;
+    } else {
+        writeln!(
+            out,
+            "Found {unique_sites} sink site{site_s} · {total_findings} finding{finding_s} · {total_entries} entr{entry_s} · {total_groups} diagnostic group{group_s}"
+        )?;
+    }
+
     if let Some(top) = sites.first().filter(|s| s.finding_count > 1) {
-        write_top_site_callout(out, top, ck)?;
+        write_top_site_callout(out, top, pal)?;
     }
     writeln!(out)?;
-    writeln!(
-        out,
-        "{dim}(sink sites ranked by entries; shared entry sets are clustered; pass --expand for every chain){dim:#}\n"
-    )?;
 
     let mut sites_by_group: BTreeMap<&str, Vec<&SinkSiteSummary>> = BTreeMap::new();
     for s in sites {
@@ -104,8 +105,18 @@ pub(super) fn write_grouped(
 
     let r = pal.rule_finding;
     let fx = pal.fix;
-    for (gid, group) in ordered.into_iter().take(TOP_GROUPS_SHOWN) {
+    let mut collapsed = omitted_groups > 0;
+    let mut top_why: Option<String> = None;
+    let mut rules: Vec<String> = Vec::new();
+    let mut seen_rules: BTreeSet<&str> = BTreeSet::new();
+
+    let shown_groups: Vec<_> = ordered.into_iter().take(TOP_GROUPS_SHOWN).collect();
+    let last_idx = shown_groups.len().saturating_sub(1);
+    for (idx, (gid, group)) in shown_groups.into_iter().enumerate() {
         let rep = group[0];
+        if seen_rules.insert(rep.rule.as_str()) {
+            rules.push(rep.rule.clone());
+        }
         let group_sites = sites_by_group.remove(gid).unwrap_or_default();
         let mut group_entries: BTreeSet<&str> = BTreeSet::new();
         let mut group_sink_labels: BTreeSet<&str> = BTreeSet::new();
@@ -127,39 +138,59 @@ pub(super) fn write_grouped(
             sink_summary.join(", ")
         };
 
-        writeln!(
-            out,
-            "{r}[{}]{r:#} {b}{}{b:#} — {} finding(s), {} entr{}, {} sink site{}",
-            rep.rule,
-            if sink_text.is_empty() {
-                "sink".to_string()
-            } else {
-                sink_text
-            },
-            group.len(),
-            group_entries.len(),
-            if group_entries.len() == 1 { "y" } else { "ies" },
-            group_sites.len(),
-            if group_sites.len() == 1 { "" } else { "s" }
-        )?;
+        let badge = pal.link(&rep.docs_url, &format!("[{}]", rep.rule));
+        let prefix = if pal.rich {
+            format!("{err}✖{err:#} ")
+        } else {
+            String::new()
+        };
+        let label_part = if sink_text.is_empty() || sink_text == rep.rule {
+            String::new()
+        } else {
+            format!(" {b}{sink_text}{b:#}")
+        };
+
+        let single_site_single_finding = group.len() == 1 && group_sites.len() <= 1;
+        let single_sync_note = if single_site_single_finding {
+            group_sites
+                .first()
+                .map(|s| format_sync_callers_note(s))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+
+        let f_s = if group.len() == 1 { "" } else { "s" };
+        let e_s = if group_entries.len() == 1 { "y" } else { "ies" };
+        if group_sites.len() > 1 {
+            writeln!(
+                out,
+                "{prefix}{r}{badge}{r:#}{label_part} {dim}— {} finding{f_s}, {} entr{e_s}, {} sink sites{dim:#}",
+                group.len(),
+                group_entries.len(),
+                group_sites.len(),
+            )?;
+        } else {
+            writeln!(
+                out,
+                "{prefix}{r}{badge}{r:#}{label_part} {dim}— {} finding{f_s}, {} entr{e_s}{single_sync_note}{dim:#}",
+                group.len(),
+                group_entries.len(),
+            )?;
+        }
+
         if !rep.fix.hint.is_empty() {
             writeln!(out, "  {fx}fix:{fx:#} {}", rep.fix.hint)?;
         }
-        if !rep.docs_url.is_empty() {
-            writeln!(out, "  docs: {}", rep.docs_url)?;
-        }
-        writeln!(out, "  explain: async-doctor explain {}", rep.rule)?;
 
         if let Some((file, line, text, n)) = group_choke_point(&group) {
             let short = truncate_call(&text, 72);
             writeln!(
                 out,
-                "  {ck}choke point:{ck:#} {file}:{line}  {short}  (in {n}/{} findings)",
+                "  {ck}choke point:{ck:#} {file}:{line}  {short}  {dim}(in {n}/{} findings){dim:#}",
                 group.len()
             )?;
         }
-
-        write_top_sink_clusters(out, &group_sites)?;
 
         // Representative chain: prefer a finding that hits the top sink site.
         let example = group_sites
@@ -172,18 +203,40 @@ pub(super) fn write_grouped(
             })
             .copied()
             .unwrap_or(rep);
-        writeln!(out, "  example:")?;
-        write_finding_indented(out, example, "    ")?;
-        if !example.why.is_empty() {
-            writeln!(out, "  why: {}", example.why)?;
+
+        if top_why.is_none() && !example.why.is_empty() {
+            top_why = Some(example.why.clone());
         }
+
+        if group_sites.len() > 1 {
+            write_top_sink_clusters(out, &group_sites, pal)?;
+            writeln!(out, "  {dim}example:{dim:#}")?;
+            write_finding_indented(out, example, "    ", pal)?;
+        } else {
+            // Single sink site: emit the chain directly without duplicating it in a 1-item `sites:` list.
+            if !single_site_single_finding
+                && let Some(site) = group_sites.first()
+                && site.sync_caller_count > 0
+            {
+                let note = format_sync_callers_note(site);
+                writeln!(
+                    out,
+                    "  {dim}sync callers:{}{dim:#}",
+                    note.trim_start_matches("; ")
+                )?;
+            }
+            write_finding_indented(out, example, "  ", pal)?;
+        }
+
         if group.len() > 1 {
+            collapsed = true;
             writeln!(
                 out,
-                "  (+{} more; pass --expand to list all)\n",
+                "  {dim}(+{} more; pass --expand to list all){dim:#}",
                 group.len() - 1
             )?;
-        } else {
+        }
+        if idx < last_idx || omitted_groups > 0 {
             writeln!(out)?;
         }
     }
@@ -191,10 +244,15 @@ pub(super) fn write_grouped(
     if omitted_groups > 0 {
         writeln!(
             out,
-            "{dim}… and {omitted_groups} more diagnostic group(s) ({omitted_group_findings} finding(s)); pass --expand to list all{dim:#}\n"
+            "{dim}… and {omitted_groups} more diagnostic group(s) ({omitted_group_findings} finding(s)); pass --expand to list all{dim:#}"
         )?;
     }
-    Ok(())
+
+    Ok(GroupedOutcome {
+        collapsed,
+        top_why,
+        rules,
+    })
 }
 
 fn format_sync_callers_note(site: &SinkSiteSummary) -> String {
@@ -216,8 +274,15 @@ fn format_sync_callers_note(site: &SinkSiteSummary) -> String {
 fn write_top_site_callout(
     out: &mut impl Write,
     top: &SinkSiteSummary,
-    ck: anstyle::Style,
+    pal: &Palette,
 ) -> anyhow::Result<()> {
+    let ck = pal.choke;
+    let dim = pal.dim;
+    let prefix = if pal.rich {
+        format!("  {ck}●{ck:#} ")
+    } else {
+        String::new()
+    };
     let entry_s = if top.entry_count == 1 { "y" } else { "ies" };
     let sync_note = format_sync_callers_note(top);
     if top.choke_point_finding_count > 1 && !top.choke_point_file.is_empty() {
@@ -225,7 +290,7 @@ fn write_top_site_callout(
         if top.choke_point_finding_count == top.finding_count {
             writeln!(
                 out,
-                "{ck}Top site:{ck:#} {}:{}  {choke_call} → {}:{}  (reached by {} findings across {} entr{entry_s}{sync_note})",
+                "{prefix}{ck}Top site:{ck:#} {}:{}  {choke_call} → {}:{}  {dim}(reached by {} findings across {} entr{entry_s}{sync_note}){dim:#}",
                 top.choke_point_file,
                 top.choke_point_line,
                 top.file,
@@ -236,7 +301,7 @@ fn write_top_site_callout(
         } else {
             writeln!(
                 out,
-                "{ck}Top site:{ck:#} {}:{}  {}  (reached by {} findings across {} entr{entry_s}; choke {}:{} in {}{sync_note})",
+                "{prefix}{ck}Top site:{ck:#} {}:{}  {}  {dim}(reached by {} findings across {} entr{entry_s}; choke {}:{} in {}{sync_note}){dim:#}",
                 top.file,
                 top.line,
                 truncate_call(&top.text, 48),
@@ -251,7 +316,7 @@ fn write_top_site_callout(
         let call = truncate_call(&top.text, 56);
         writeln!(
             out,
-            "{ck}Top site:{ck:#} {}:{}  {call}  (reached by {} findings across {} entr{entry_s}{sync_note})",
+            "{prefix}{ck}Top site:{ck:#} {}:{}  {call}  {dim}(reached by {} findings across {} entr{entry_s}{sync_note}){dim:#}",
             top.file, top.line, top.finding_count, top.entry_count,
         )?;
     }
@@ -262,11 +327,11 @@ fn write_top_site_callout(
 fn write_top_sink_clusters(
     out: &mut impl Write,
     group_sites: &[&SinkSiteSummary],
+    pal: &Palette,
 ) -> anyhow::Result<()> {
-    writeln!(
-        out,
-        "  top sinks (ranked by entries; shared entry sets are clustered):"
-    )?;
+    let dim = pal.dim;
+    let loc = pal.loc;
+    writeln!(out, "  {dim}top sinks:{dim:#}")?;
 
     let mut emitted_set_ids = BTreeSet::new();
     let mut clusters_shown = 0usize;
@@ -289,39 +354,37 @@ fn write_top_sink_clusters(
             clusters_shown += 1;
             let entries = site.entry_count;
             let findings_n: u32 = cluster.iter().map(|s| s.finding_count).sum();
+            let e_s = if entries == 1 { "y" } else { "ies" };
             writeln!(
                 out,
-                "    {clusters_shown}. {} sites — same {entries} entr{} (clearing one site leaves the others reported):",
+                "    {clusters_shown}. {} sites — same {entries} entr{e_s} {dim}(clearing one site leaves the others reported){dim:#}:",
                 cluster.len(),
-                if entries == 1 { "y" } else { "ies" }
             )?;
             for s in &cluster {
                 let short = truncate_call(&s.text, 64);
                 let sync_note = format_sync_callers_note(s);
+                let f_s = if s.finding_count == 1 { "" } else { "s" };
                 writeln!(
                     out,
-                    "        {}:{}  {short}  — {} finding(s){sync_note}",
+                    "        {loc}{}:{}{loc:#}  {short}  {dim}— {} finding{f_s}{sync_note}{dim:#}",
                     s.file, s.line, s.finding_count
                 )?;
             }
             writeln!(
                 out,
-                "      → together: {findings_n} finding(s), {entries} entr{}",
-                if entries == 1 { "y" } else { "ies" }
+                "      {dim}→ together: {findings_n} finding(s), {entries} entr{e_s}{dim:#}",
             )?;
         } else {
             sites_covered += 1;
             clusters_shown += 1;
             let short = truncate_call(&site.text, 64);
             let sync_note = format_sync_callers_note(site);
+            let f_s = if site.finding_count == 1 { "" } else { "s" };
+            let e_s = if site.entry_count == 1 { "y" } else { "ies" };
             writeln!(
                 out,
-                "    {clusters_shown}. {}:{}  {short}  — {} finding(s), {} entr{}{sync_note}",
-                site.file,
-                site.line,
-                site.finding_count,
-                site.entry_count,
-                if site.entry_count == 1 { "y" } else { "ies" }
+                "    {clusters_shown}. {loc}{}:{}{loc:#}  {short}  {dim}— {} finding{f_s}, {} entr{e_s}{sync_note}{dim:#}",
+                site.file, site.line, site.finding_count, site.entry_count,
             )?;
         }
     }
@@ -329,7 +392,7 @@ fn write_top_sink_clusters(
     if sites_covered < group_sites.len() {
         writeln!(
             out,
-            "    … {} more sink site(s)",
+            "    {dim}… {} more sink site(s){dim:#}",
             group_sites.len() - sites_covered
         )?;
     }

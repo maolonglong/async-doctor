@@ -51,6 +51,30 @@ pub enum ChangedSet {
     FullScan { note: String },
 }
 
+/// Resolve staged (`--cached`) files, degrading gracefully outside a git repo.
+pub fn resolve_staged(scan_path: &Path) -> ChangedSet {
+    let Ok(repo_root) = repo_root_for(scan_path) else {
+        return ChangedSet::FullScan {
+            note: format!(
+                "--staged: `{}` is not inside a git repository; reporting all findings",
+                scan_path.display()
+            ),
+        };
+    };
+
+    match git::collect_staged_files(&repo_root) {
+        Ok(files) => ChangedSet::Filter {
+            base: "staged".to_string(),
+            files,
+            repo_root,
+            note: None,
+        },
+        Err(err) => ChangedSet::FullScan {
+            note: format!("--staged: could not read staged diff ({err:#}); reporting all findings"),
+        },
+    }
+}
+
 /// Resolve changed files, degrading gracefully when git metadata is incomplete.
 pub fn resolve_changed(scan_path: &Path, git_ref: Option<&str>) -> ChangedSet {
     let Ok(repo_root) = repo_root_for(scan_path) else {

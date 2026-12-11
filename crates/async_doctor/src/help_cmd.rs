@@ -28,9 +28,21 @@ pub fn run_playbook() -> anyhow::Result<ExitCode> {
     Ok(ExitCode::from(EXIT_OK as u8))
 }
 
-pub fn run_explain(rules: &[String]) -> anyhow::Result<ExitCode> {
-    let mut out = std::io::stdout().lock();
+pub fn run_explain(rules: &[String], format: WhyFormat) -> anyhow::Result<ExitCode> {
     if rules.is_empty() {
+        if matches!(format, WhyFormat::Json) {
+            let docs: Vec<_> = async_doctor_rules::RULE_DOCS
+                .iter()
+                .map(|doc| rule_doc_json(doc, !doc.fix.is_empty()))
+                .collect();
+            let doc = json!({
+                "schemaVersion": SCHEMA_VERSION,
+                "rules": docs,
+            });
+            crate::write_json_stdout(&doc)?;
+            return Ok(ExitCode::from(EXIT_OK as u8));
+        }
+        let mut out = std::io::stdout().lock();
         for doc in async_doctor_rules::RULE_DOCS {
             writeln!(
                 out,
@@ -54,6 +66,19 @@ pub fn run_explain(rules: &[String]) -> anyhow::Result<ExitCode> {
             resolved.push(doc);
         }
     }
+    if matches!(format, WhyFormat::Json) {
+        let docs: Vec<_> = resolved
+            .iter()
+            .map(|doc| rule_doc_json(doc, !doc.fix.is_empty()))
+            .collect();
+        let doc = json!({
+            "schemaVersion": SCHEMA_VERSION,
+            "rules": docs,
+        });
+        crate::write_json_stdout(&doc)?;
+        return Ok(ExitCode::from(EXIT_OK as u8));
+    }
+    let mut out = std::io::stdout().lock();
     for (idx, doc) in resolved.iter().enumerate() {
         if idx > 0 {
             writeln!(out, "\n---\n")?;
@@ -61,6 +86,23 @@ pub fn run_explain(rules: &[String]) -> anyhow::Result<ExitCode> {
         write!(out, "{}", doc.explain_text())?;
     }
     Ok(ExitCode::from(EXIT_OK as u8))
+}
+
+fn rule_doc_json(doc: &async_doctor_rules::RuleDoc, include_fix: bool) -> serde_json::Value {
+    json!({
+        "id": doc.id,
+        "kind": doc.kind.label(),
+        "actionability": doc.actionability.label(),
+        "title": doc.title,
+        "summary": doc.summary,
+        "body": doc.body,
+        "evidenceBoundary": doc.kind.evidence_boundary(),
+        "check": doc.check,
+        "doNot": doc.do_not,
+        "fix": if include_fix { doc.fix } else { "" },
+        "docsAnchor": doc.docs_anchor(),
+        "docsUrl": doc.docs_url(),
+    })
 }
 
 pub fn run_why(
@@ -121,20 +163,7 @@ pub fn run_why(
             .iter()
             .map(|(id, has_correction)| {
                 if let Some(doc) = rule_doc(id) {
-                    json!({
-                        "id": doc.id,
-                        "kind": doc.kind.label(),
-                        "actionability": doc.actionability.label(),
-                        "title": doc.title,
-                        "summary": doc.summary,
-                        "body": doc.body,
-                        "evidenceBoundary": doc.kind.evidence_boundary(),
-                        "check": doc.check,
-                        "doNot": doc.do_not,
-                        "fix": if *has_correction { doc.fix } else { "" },
-                        "docsAnchor": doc.docs_anchor(),
-                        "docsUrl": doc.docs_url(),
-                    })
+                    rule_doc_json(doc, *has_correction)
                 } else {
                     json!({
                         "id": id,

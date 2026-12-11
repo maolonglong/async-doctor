@@ -30,20 +30,22 @@ imports resolve. Without a project environment, results silently degrade —
 
 ```bash
 async-doctor .
+async-doctor src/api.py src/db.py
 async-doctor --python /path/to/.venv .
 async-doctor --score .
-async-doctor --format json .
+async-doctor --json .
 async-doctor --format markdown . >> "$GITHUB_STEP_SUMMARY"
 async-doctor --format sarif . > async-doctor.sarif
 
-async-doctor explain blocking-sleep
+async-doctor explain blocking-sleep --json
 async-doctor why app.py:12 --path .
 async-doctor playbook
 async-doctor install-skill --path .
 
-# CI / agent loops (full analysis; filtered reporting):
+# CI / pre-commit / agent loops (full analysis; filtered reporting):
 async-doctor --changed .
 async-doctor --changed=origin/main .
+async-doctor --staged .
 async-doctor --write-baseline baseline.json .
 async-doctor --baseline baseline.json .
 ```

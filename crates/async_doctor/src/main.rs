@@ -17,6 +17,7 @@ mod cache_cmd;
 mod changed;
 mod help_cmd;
 mod markdown;
+mod multi;
 mod paths;
 mod sarif;
 mod skill_cmd;
@@ -24,16 +25,19 @@ mod suppress;
 mod text;
 
 use std::io::{IsTerminal, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
 use anyhow::{Context, bail};
-use async_doctor_core::{AnalyzeOptions, EXIT_ERROR, EXIT_OK, Report, ScanScope, ScopeStatus};
+use async_doctor_core::{
+    AnalyzeOptions, EXIT_ERROR, EXIT_OK, Report, SCHEMA_VERSION, ScanScope, ScopeStatus,
+};
 use clap::Parser;
 
-use args::{Cli, Command, FailOn, Format};
+use args::{Cli, Command, FailOn, Format, WhyFormat};
 use changed::ChangedSet;
+use multi::MultiScanPlan;
 use paths::{cli_path_arg, resolve_cli_path};
 
 #[cfg(not(target_env = "msvc"))]
@@ -60,36 +64,57 @@ fn main() -> ExitCode {
     #[cfg(not(target_env = "msvc"))]
     async_doctor_ty::register_memory_purge_hook(purge_jemalloc_arenas);
 
-    match run() {
+    let cli = Cli::parse();
+    let json_errors = cli.wants_json_output();
+
+    match dispatch(cli) {
         Ok(code) => code,
         Err(err) => {
-            eprintln!("error: {err:#}");
+            if json_errors {
+                let doc = serde_json::json!({
+                    "schemaVersion": SCHEMA_VERSION,
+                    "error": format!("{err:#}"),
+                });
+                let _ = write_json_stdout(&doc);
+            } else {
+                eprintln!("error: {err:#}");
+            }
             ExitCode::from(EXIT_ERROR as u8)
         }
     }
 }
 
-fn run() -> anyhow::Result<ExitCode> {
-    let cli = Cli::parse();
+fn dispatch(cli: Cli) -> anyhow::Result<ExitCode> {
     match cli.command {
-        Some(Command::Explain { rules }) => help_cmd::run_explain(&rules),
+        Some(Command::Explain {
+            rules,
+            format,
+            json,
+        }) => {
+            let eff = if json { WhyFormat::Json } else { format };
+            help_cmd::run_explain(&rules, eff)
+        }
         Some(Command::Why {
             location,
             path,
             python,
             format,
+            json,
             expand,
             include_non_production,
             show_unresolved,
-        }) => help_cmd::run_why(
-            &location,
-            &path,
-            python.as_deref(),
-            format,
-            expand,
-            include_non_production,
-            show_unresolved,
-        ),
+        }) => {
+            let eff = if json { WhyFormat::Json } else { format };
+            help_cmd::run_why(
+                &location,
+                &path,
+                python.as_deref(),
+                eff,
+                expand,
+                include_non_production,
+                show_unresolved,
+            )
+        }
         Some(Command::Playbook) => help_cmd::run_playbook(),
         Some(Command::InstallSkill { path, force }) => skill_cmd::run_install_skill(&path, force),
         Some(Command::Cache { action }) => cache_cmd::run_cache(action),
@@ -97,11 +122,24 @@ fn run() -> anyhow::Result<ExitCode> {
     }
 }
 
+struct ScannedRun {
+    report: Report,
+    scan_root: PathBuf,
+    repo_root_for_sarif: Option<PathBuf>,
+    suppressed_by_ignore: u32,
+    needs_sink_refresh: bool,
+}
+
 fn run_scan(cli: Cli) -> anyhow::Result<ExitCode> {
-    if cli.write_baseline.is_some() && cli.changed.is_some() {
+    let format = cli.effective_format();
+    let color = cli.effective_color();
+    let raw_paths = cli.effective_paths();
+    let diff_filtered = cli.changed.is_some() || cli.staged;
+
+    if cli.write_baseline.is_some() && diff_filtered {
         bail!(
-            "--write-baseline cannot be combined with --changed / --diff \
-             (would write an incomplete baseline); omit --changed, or write \
+            "--write-baseline cannot be combined with --changed / --diff / --staged \
+             (would write an incomplete baseline); omit the diff filter, or write \
              the baseline from a full scan first"
         );
     }
@@ -117,35 +155,194 @@ fn run_scan(cli: Cli) -> anyhow::Result<ExitCode> {
         cache_dir: None,
     };
     let t_start = Instant::now();
-    // Absolute so bare `file.py` is not treated as having an empty parent.
-    // Keep the original CLI path for `why --path` so relative inputs (and
-    // symlink leaves) stay short and runnable instead of long `../` climbs.
-    let path = resolve_cli_path(&cli.path);
-    std::fs::metadata(&path).with_context(|| format!("failed to scan `{}`", path.display()))?;
 
-    let scan_root = if path.is_file() {
-        path.parent().unwrap_or(path.as_path()).to_path_buf()
+    let abs_paths: Vec<PathBuf> = raw_paths
+        .iter()
+        .map(|p| {
+            let abs = resolve_cli_path(p);
+            std::fs::metadata(&abs)
+                .with_context(|| format!("failed to scan `{}`", abs.display()))?;
+            Ok(abs)
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+
+    let mut run = if abs_paths.len() == 1 {
+        scan_single_target(
+            &raw_paths[0],
+            &abs_paths[0],
+            &scan_opts,
+            cli.python.as_deref(),
+            cli.changed.as_deref(),
+            cli.staged,
+            matches!(format, Format::Sarif),
+            None,
+        )?
     } else {
-        path.clone()
+        match multi::plan_multi_scan(&abs_paths) {
+            MultiScanPlan::SharedRoot { root, targets } => scan_single_target(
+                &root,
+                &root,
+                &scan_opts,
+                cli.python.as_deref(),
+                cli.changed.as_deref(),
+                cli.staged,
+                matches!(format, Format::Sarif),
+                Some(&targets),
+            )?,
+            MultiScanPlan::Separate(targets) => {
+                let mut reports = Vec::with_capacity(targets.len());
+                let mut total_suppressed = 0u32;
+                let mut first_scan_root = PathBuf::new();
+                let mut first_repo_root = None;
+                for (idx, abs) in targets.iter().enumerate() {
+                    let sub = scan_single_target(
+                        &raw_paths[idx],
+                        abs,
+                        &scan_opts,
+                        cli.python.as_deref(),
+                        cli.changed.as_deref(),
+                        cli.staged,
+                        matches!(format, Format::Sarif),
+                        None,
+                    )?;
+                    if idx == 0 {
+                        first_scan_root = sub.scan_root;
+                        first_repo_root = sub.repo_root_for_sarif;
+                    }
+                    total_suppressed = total_suppressed.saturating_add(sub.suppressed_by_ignore);
+                    reports.push(sub.report);
+                }
+                ScannedRun {
+                    report: multi::merge_reports(reports),
+                    scan_root: first_scan_root,
+                    repo_root_for_sarif: first_repo_root,
+                    suppressed_by_ignore: total_suppressed,
+                    needs_sink_refresh: true,
+                }
+            }
+        }
+    };
+    let elapsed = t_start.elapsed();
+
+    let writing_baseline = cli.write_baseline.is_some();
+    if let Some(path) = &cli.write_baseline {
+        baseline::write_baseline(path, &run.report)?;
+        eprintln!(
+            "wrote baseline ({} id(s)) to {}",
+            run.report.findings.len(),
+            path.display()
+        );
+    }
+
+    let mut suppressed_by_baseline = 0u32;
+    if let Some(path) = &cli.baseline {
+        let bl = baseline::read_baseline(path)?;
+        let (filtered, n) = baseline::filter_report(run.report, &bl);
+        run.report = filtered;
+        suppressed_by_baseline = n;
+    }
+
+    if run.needs_sink_refresh
+        || run.suppressed_by_ignore > 0
+        || !run.report.unused_suppressions.is_empty()
+        || diff_filtered
+        || suppressed_by_baseline > 0
+    {
+        run.report.refresh_sink_sites();
+    } else {
+        run.report.refresh_score();
+    }
+
+    // Output-only cap: score, exit code and sinkSites stay full-report.
+    let exit_code = run.report.exit_code();
+    if let Some(n) = cli.max_findings {
+        run.report.apply_max_findings(n);
+    }
+
+    if cli.score {
+        println!("{}", run.report.score);
+    } else {
+        match format {
+            Format::Text => text::write_report(
+                &run.report,
+                text::TextOptions {
+                    expand: cli.expand,
+                    verbose: cli.verbose,
+                    color,
+                    suppressed_by_baseline,
+                    suppressed_by_ignore: run.suppressed_by_ignore,
+                    elapsed: Some(elapsed),
+                },
+            )?,
+            Format::Markdown => markdown::write_markdown(
+                &run.report,
+                markdown::MarkdownOptions {
+                    expand: cli.expand,
+                    suppressed_by_baseline,
+                    suppressed_by_ignore: run.suppressed_by_ignore,
+                    elapsed: Some(elapsed),
+                },
+            )?,
+            Format::Json => write_json_stdout(&run.report)?,
+            Format::Sarif => {
+                let src_root = run
+                    .repo_root_for_sarif
+                    .as_deref()
+                    .unwrap_or(run.scan_root.as_path());
+                let doc = sarif::report_to_sarif(&run.report, &run.scan_root, src_root);
+                let stdout = std::io::stdout();
+                let mut out = std::io::BufWriter::with_capacity(64 * 1024, stdout.lock());
+                serde_json::to_writer_pretty(&mut out, &doc)?;
+                writeln!(out)?;
+                out.flush()?;
+            }
+        }
+    }
+
+    if writing_baseline || matches!(cli.fail_on, FailOn::None) {
+        return Ok(ExitCode::from(EXIT_OK as u8));
+    }
+
+    Ok(ExitCode::from(exit_code as u8))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_single_target(
+    raw_cli_path: &Path,
+    abs_path: &Path,
+    scan_opts: &async_doctor_ty::ScanOptions,
+    raw_python: Option<&Path>,
+    changed_ref: Option<&str>,
+    staged: bool,
+    wants_sarif: bool,
+    target_filters: Option<&[PathBuf]>,
+) -> anyhow::Result<ScannedRun> {
+    let scan_root = if abs_path.is_file() {
+        abs_path.parent().unwrap_or(abs_path).to_path_buf()
+    } else {
+        abs_path.to_path_buf()
     };
     let scan_root = dunce::canonicalize(&scan_root).unwrap_or(scan_root);
-    let single_file = path.is_file().then_some(path.as_path());
+    let single_file = abs_path.is_file().then_some(abs_path);
 
-    // Prefer git toplevel for SARIF %SRCROOT%; fall back to scan root.
-    let mut repo_root_for_sarif = if matches!(cli.format, Format::Sarif) {
-        changed::repo_root_for(&path).ok()
+    let mut repo_root_for_sarif = if wants_sarif {
+        changed::repo_root_for(abs_path).ok()
     } else {
         None
     };
 
-    let pre_changed = cli.changed.as_ref().map(|ref_spec| {
-        let git_ref = if ref_spec.is_empty() || ref_spec == "AUTO" {
-            None
-        } else {
-            Some(ref_spec.as_str())
-        };
-        changed::resolve_changed(&path, git_ref)
-    });
+    let pre_changed = if staged {
+        Some(changed::resolve_staged(abs_path))
+    } else {
+        changed_ref.map(|ref_spec| {
+            let git_ref = if ref_spec.is_empty() || ref_spec == "AUTO" {
+                None
+            } else {
+                Some(ref_spec)
+            };
+            changed::resolve_changed(abs_path, git_ref)
+        })
+    };
 
     let scope = match &pre_changed {
         Some(ChangedSet::Filter {
@@ -172,129 +369,66 @@ fn run_scan(cli: Cli) -> anyhow::Result<ExitCode> {
         None => ScanScope::default(),
     };
 
-    let (mut report, suppressed_by_ignore, elapsed) = if scope.status == ScopeStatus::Skipped {
-        if let Some(py) = &scan_opts.python {
-            std::fs::metadata(py)
-                .with_context(|| format!("invalid Python environment `{}`", py.display()))?;
-        }
-        let mut report = Report::empty_complete();
-        report.message = Some(format!(
-            "Skipped: no Python or Python config/lock files changed since `{}`; \
-             nothing was analyzed. This is not a clean scan.",
-            scope.base.as_deref().unwrap_or("the base")
-        ));
-        (report, 0u32, t_start.elapsed())
-    } else {
-        let mut report = async_doctor_ty::scan(&path, &scan_opts)
-            .with_context(|| format!("failed to scan `{}`", path.display()))?;
-        let elapsed = t_start.elapsed();
-
-        rewrite_why_commands(&mut report, &cli.path, cli.python.as_deref());
-
-        if !report.complete {
-            for skipped in &report.skipped {
-                eprintln!("warning: skipped {skipped}");
+    let (mut report, suppressed_by_ignore, needs_sink_refresh) =
+        if scope.status == ScopeStatus::Skipped {
+            if let Some(py) = &scan_opts.python {
+                std::fs::metadata(py)
+                    .with_context(|| format!("invalid Python environment `{}`", py.display()))?;
             }
-            eprintln!("warning: analysis incomplete (complete=false)");
-        }
+            let mut report = Report::empty_complete();
+            report.message = Some(format!(
+                "Skipped: no Python or Python config/lock files changed since `{}`; \
+                 nothing was analyzed. This is not a clean scan.",
+                scope.base.as_deref().unwrap_or("the base")
+            ));
+            (report, 0u32, false)
+        } else {
+            let mut report = async_doctor_ty::scan(abs_path, scan_opts)
+                .with_context(|| format!("failed to scan `{}`", abs_path.display()))?;
 
-        let suppress_out = suppress::apply_scoped(report, &scan_root, single_file)?;
-        for m in &suppress_out.missing_reason {
-            eprintln!(
-                "warning: {}:{}: `# async-doctor: ignore[{}]` requires a reason \
-                 (`# async-doctor: ignore[{}]: <why>`)",
-                m.file, m.line, m.rule, m.rule
-            );
-        }
-        let suppressed_by_ignore = suppress_out.suppressed_findings;
-        let mut report = suppress_out.report;
+            rewrite_why_commands(&mut report, raw_cli_path, raw_python);
 
-        if let Some(ChangedSet::Filter {
-            files, repo_root, ..
-        }) = &pre_changed
-        {
-            report = changed::filter_report(report, files, &scan_root, repo_root);
-        }
-        (report, suppressed_by_ignore, elapsed)
-    };
+            if !report.complete {
+                for skipped in &report.skipped {
+                    eprintln!("warning: skipped {skipped}");
+                }
+                eprintln!("warning: analysis incomplete (complete=false)");
+            }
+
+            let suppress_out = suppress::apply_scoped(report, &scan_root, single_file)?;
+            for m in &suppress_out.missing_reason {
+                eprintln!(
+                    "warning: {}:{}: `# async-doctor: ignore[{}]` requires a reason \
+                     (`# async-doctor: ignore[{}]: <why>`)",
+                    m.file, m.line, m.rule, m.rule
+                );
+            }
+            let suppressed_by_ignore = suppress_out.suppressed_findings;
+            let mut report = suppress_out.report;
+            let mut filtered = false;
+
+            if let Some(targets) = target_filters {
+                report = multi::filter_report_to_targets(report, &scan_root, targets);
+                filtered = true;
+            }
+            if let Some(ChangedSet::Filter {
+                files, repo_root, ..
+            }) = &pre_changed
+            {
+                report = changed::filter_report(report, files, &scan_root, repo_root);
+                filtered = true;
+            }
+            (report, suppressed_by_ignore, filtered)
+        };
     report.scope = scope;
 
-    let writing_baseline = cli.write_baseline.is_some();
-    if let Some(path) = &cli.write_baseline {
-        baseline::write_baseline(path, &report)?;
-        eprintln!(
-            "wrote baseline ({} id(s)) to {}",
-            report.findings.len(),
-            path.display()
-        );
-    }
-
-    let mut suppressed_by_baseline = 0u32;
-    if let Some(path) = &cli.baseline {
-        let bl = baseline::read_baseline(path)?;
-        let (filtered, n) = baseline::filter_report(report, &bl);
-        report = filtered;
-        suppressed_by_baseline = n;
-    }
-
-    if suppressed_by_ignore > 0
-        || !report.unused_suppressions.is_empty()
-        || cli.changed.is_some()
-        || suppressed_by_baseline > 0
-    {
-        report.refresh_sink_sites();
-    } else {
-        report.refresh_score();
-    }
-
-    // Output-only cap: score, exit code and sinkSites stay full-report.
-    let exit_code = report.exit_code();
-    if let Some(n) = cli.max_findings {
-        report.apply_max_findings(n);
-    }
-
-    if cli.score {
-        println!("{}", report.score);
-    } else {
-        match cli.format {
-            Format::Text => text::write_report(
-                &report,
-                text::TextOptions {
-                    expand: cli.expand,
-                    suppressed_by_baseline,
-                    suppressed_by_ignore,
-                    elapsed: Some(elapsed),
-                },
-            )?,
-            Format::Markdown => markdown::write_markdown(
-                &report,
-                markdown::MarkdownOptions {
-                    expand: cli.expand,
-                    suppressed_by_baseline,
-                    suppressed_by_ignore,
-                    elapsed: Some(elapsed),
-                },
-            )?,
-            Format::Json => write_json_stdout(&report)?,
-            Format::Sarif => {
-                let src_root = repo_root_for_sarif
-                    .as_deref()
-                    .unwrap_or(scan_root.as_path());
-                let doc = sarif::report_to_sarif(&report, &scan_root, src_root);
-                let stdout = std::io::stdout();
-                let mut out = std::io::BufWriter::with_capacity(64 * 1024, stdout.lock());
-                serde_json::to_writer_pretty(&mut out, &doc)?;
-                writeln!(out)?;
-                out.flush()?;
-            }
-        }
-    }
-
-    if writing_baseline || matches!(cli.fail_on, FailOn::None) {
-        return Ok(ExitCode::from(EXIT_OK as u8));
-    }
-
-    Ok(ExitCode::from(exit_code as u8))
+    Ok(ScannedRun {
+        report,
+        scan_root,
+        repo_root_for_sarif,
+        suppressed_by_ignore,
+        needs_sink_refresh,
+    })
 }
 
 pub(crate) fn write_json_stdout<T: serde::Serialize>(value: &T) -> anyhow::Result<()> {
