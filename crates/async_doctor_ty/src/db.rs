@@ -147,8 +147,8 @@ impl AsyncDoctorDb {
     /// panic recovery, between `ASYNC_DOCTOR_PASS2_BATCH` chunks, and during
     /// third-party follow. Do **not** call this periodically on the default
     /// parallel path: each call allocates a new `Arc<Zalsa>`, and retaining
-    /// retired DBs multiplies peak RSS (see
-    /// `docs/notes/2026-11-salsa-fresh-empty-rss.md`).
+    /// retired DBs multiplies peak RSS. Instead, pass-2 drops the shared DB
+    /// between coordinated waves and purges jemalloc arenas.
     pub(crate) fn fresh_empty(&self) -> Self {
         #[cfg(test)]
         FRESH_EMPTY_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

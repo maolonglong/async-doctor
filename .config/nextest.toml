@@ -1,5 +1,4 @@
 # nextest config for async-doctor CI and local parallel test runs.
-# See docs/quality.md (CI / test strategy) and docs/notes/2026-10-concurrent-cache-stress.md.
 
 [profile.default]
 # Concurrent cold-scan trials can exceed 60s even after profile opts.

@@ -350,6 +350,11 @@ fn urllib_urlopen_sink() {
         "must label stdlib urlopen, not urllib3: {:?}",
         last.resolution
     );
+    assert!(
+        !last.resolution.contains("urllib3"),
+        "{:?}",
+        last.resolution
+    );
     let _ = fs::remove_dir_all(dir);
 }
 

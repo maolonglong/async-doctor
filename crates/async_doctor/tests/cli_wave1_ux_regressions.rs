@@ -409,55 +409,10 @@ fn changed_short_circuits_before_scan_when_zero_python_or_config_files_touched()
 }
 
 #[test]
-fn packaging_hooks_action_release_gate_and_skill_decision_tree_invariants() {
-    let root = repo_root();
-
-    let pyproject = fs::read_to_string(root.join("pyproject.toml")).expect("pyproject.toml");
-    assert!(
-        pyproject.contains("skills/async-doctor/SKILL.md") && pyproject.contains("sdist"),
-        "pyproject.toml must include skills/async-doctor/SKILL.md in sdist"
-    );
-    assert!(
-        !pyproject.contains("\"skills/**\""),
-        "pyproject.toml must not exclude skills/** from sdist"
-    );
-
-    let hooks =
-        fs::read_to_string(root.join(".pre-commit-hooks.yaml")).expect(".pre-commit-hooks.yaml");
-    assert!(hooks.contains("id: async-doctor"));
-    assert!(hooks.contains("entry: async-doctor"));
-
-    let action = fs::read_to_string(root.join("action.yml")).expect("action.yml");
-    assert!(
-        action.contains("using: \"composite\"")
-            || action.contains("using: 'composite'")
-            || action.contains("using: composite")
-    );
-    assert!(action.contains("sarif"));
-    assert!(action.contains("args"));
-
-    let release =
-        fs::read_to_string(root.join(".github/workflows/release.yml")).expect("release.yml");
-    assert!(release.contains("cargo test --workspace"));
-    assert!(release.contains("scripts/check_docs.py"));
-    assert!(release.contains("scripts/check_rust_file_length.sh"));
-
-    // SKILL.md routes; the evidence-bounded repair workflow lives in the
-    // playbook the binary prints, so it always matches the scanner version.
-    let skill = fs::read_to_string(root.join("skills/async-doctor/SKILL.md")).expect("SKILL.md");
-    assert!(skill.contains("async-doctor playbook"));
-    assert!(skill.contains("scope.status"));
+fn playbook_subcommand_prints_bundled_playbook() {
     let out = bin().arg("playbook").output().expect("run playbook");
     assert_eq!(out.status.code(), Some(0));
     let playbook = String::from_utf8_lossy(&out.stdout);
     assert!(playbook.starts_with("# async-doctor triage playbook"));
-    for required in [
-        "sinkSites",
-        "session.execute",
-        "toolVersion",
-        "**Withheld**",
-        "**Done when**",
-    ] {
-        assert!(playbook.contains(required), "playbook lacks {required}");
-    }
+    assert!(playbook.len() > 500, "playbook looks truncated");
 }

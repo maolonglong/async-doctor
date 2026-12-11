@@ -93,28 +93,6 @@ fn guard_fp_early_return_drops_nested_run() {
 }
 
 #[test]
-fn urllib_request_urlopen_not_urllib3_label() {
-    let dir = temp_project(&[(
-        "http.py",
-        "import urllib.request\n\nasync def handler():\n    urllib.request.urlopen('http://example.com')\n",
-    )]);
-    let report = scan_path(&dir).unwrap();
-    assert_eq!(report.findings.len(), 1, "{:?}", report.findings);
-    let last = report.findings[0].chain.last().unwrap();
-    assert!(
-        last.resolution.contains("urllib.request.urlopen"),
-        "stdlib urlopen must not be labelled urllib3: {:?}",
-        last.resolution
-    );
-    assert!(
-        !last.resolution.contains("urllib3"),
-        "{:?}",
-        last.resolution
-    );
-    let _ = fs::remove_dir_all(dir);
-}
-
-#[test]
 fn redis_from_url_factory_clean_and_get_labelled() {
     let dir = clone_fixture("sqla-redis-nonio");
     // Extra file: real command label regression alongside fixture.
@@ -494,17 +472,6 @@ fn empty_directory_reports_no_python_files() {
     assert!(json.contains("No Python files were found."), "{json}");
     let _ = fs::remove_dir_all(&cache);
     let _ = fs::remove_dir_all(&cache_venv);
-}
-
-#[test]
-fn directory_without_py_reports_no_python_files() {
-    let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("readme.txt"), "hi\n").unwrap();
-    let report = scan_path(dir.path()).expect("scan");
-    assert_eq!(
-        report.message.as_deref(),
-        Some("No Python files were found.")
-    );
 }
 
 #[test]

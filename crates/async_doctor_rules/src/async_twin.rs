@@ -547,4 +547,25 @@ mod tests {
         assert_eq!(sqla_eng.symbol, "sqlalchemy.ext.asyncio.AsyncEngine");
         assert_eq!(sqla_eng.needs, &["greenlet"]);
     }
+
+    #[test]
+    fn third_party_sinks_agree_with_canonical_async_twin() {
+        use async_doctor_core::SinkTable;
+
+        use crate::{BuiltinSinkTable, THIRD_PARTY_SINKS};
+
+        let table = BuiltinSinkTable::new();
+        for spec in THIRD_PARTY_SINKS {
+            let hit = table
+                .lookup(spec.qualname)
+                .unwrap_or_else(|| panic!("registered sink `{}` failed lookup", spec.qualname));
+            let raw_twin = table.async_twin(spec.qualname).map(|t| t.symbol);
+            let canonical_twin = table.async_twin(hit.sink_qualname).map(|t| t.symbol);
+            assert_eq!(
+                raw_twin, canonical_twin,
+                "async_twin mismatch between raw `{}` and canonical `{}`",
+                spec.qualname, hit.sink_qualname
+            );
+        }
+    }
 }

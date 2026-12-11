@@ -1,11 +1,8 @@
 # JSON report contract (`schemaVersion` 2)
 
 Machine-readable output from `async-doctor --format json` (pretty-printed on
-TTYs; compact single-line JSON when stdout is piped or redirected). Policy
-background:
-[decisions/2026-10-30-reporting-contract.md](decisions/2026-10-30-reporting-contract.md)
-and [decisions/2026-10-31-advice-tier.md](decisions/2026-10-31-advice-tier.md).
-CLI flags: [cli.md](cli.md).
+TTYs; compact single-line JSON when stdout is piped or redirected). See
+`async-doctor --help` for CLI flags and [rules.md](rules.md) for rule IDs.
 
 | Field | Meaning |
 | --- | --- |
@@ -108,11 +105,8 @@ project deps/extras” note (does not tell the user to set `VIRTUAL_ENV` again).
 
 ## Health score
 
-`Report::compute_score` (`crates/async_doctor_core/src/report.rs`) computes `score` (`0..=100`):
+`score` is a deterministic `0..=100` summary computed by `Report::compute_score`
+(`crates/async_doctor_core/src/report/score.rs`):
 
-- **Bands:** `85..=100` (`Great`, iff `exit_code() == 0`), `60..=84` (`Needs work`), `0..=59` (`Critical`).
-- **Clean / advice-only:** when `findings` and `unusedSuppressions` are both empty, `score = 100 - min(round(6 * ln(1 + advice_count)), 15)`.
-- **With findings or unused suppressions:** starts from `base_error_penalty = 16` (so `score <= 84`), then subtracts:
-  - `site_penalty = min(round(9.5 * ln(1 + sum(rule_weight(site)))), 45)` across unique `sinkSites` (`1.5` for `nested-event-loop` / `sync-with-async-cm` / `offload-coroutine`, `1.35` for `blocking-sleep` / `blocking-subprocess`, `1.2` for `blocking-http` / `blocking-db` / `blocking-socket`, `1.1` for `blocking-lock`, `0.85` for `blocking-file`);
-  - `spread_penalty = min(round(16 * sqrt(affected_entries / total_entries) + 2 * ln(1 + finding_count)), 25)`;
-  - `unused_penalty = min(4 * unused_count, 12)` and `advice_penalty <= 15`.
+- `85..=100` (`Great`): only when `findings` and `unusedSuppressions` are empty (`100` when clean).
+- `60..=84` (`Needs work`) and `0..=59` (`Critical`): weighted by unique `sinkSites`, affected-entry spread, unused suppressions, and capped advice penalty.

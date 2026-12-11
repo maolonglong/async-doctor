@@ -2,8 +2,8 @@
 //! - `offload-stateful-session`
 //! - `useless-local-async-lock`
 //!
-//! `swallowed-cancelled-error` was withdrawn for noise; see
-//! `docs/decisions/2026-11-17-withdraw-swallowed-cancelled-error.md`.
+//! `swallowed-cancelled-error` was withdrawn in 0.1.6 for high noise on
+//! legitimate `except asyncio.CancelledError` / `BaseException` handlers.
 
 use crate::graph::{CalleeRef, ProjectFacts, is_non_production_entry_path};
 use crate::id::{FindingIdParts, fix_group_id};

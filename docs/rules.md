@@ -423,5 +423,4 @@ This advice rule shipped through 0.1.5 and was removed in 0.1.6 because common
 zero-FP product. Scans no longer seed or report it. `# async-doctor:
 ignore[swallowed-cancelled-error]: …` comments become unused suppressions and
 fail the run until removed. Revisit only with a precision design that meets the
-false-positive bar
-([decision](decisions/2026-11-17-withdraw-swallowed-cancelled-error.md)).
+false-positive bar.

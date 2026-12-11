@@ -43,11 +43,8 @@ jobs:
       - name: cargo fmt
         run: cargo fmt --all -- --check
 
-      - name: rust file length (AGENTS.md <=800)
-        run: ./scripts/check_rust_file_length.sh
-
-      - name: check docs
-        run: python3 scripts/check_docs.py
+      - name: repo invariants (file length, crate deps, pins, markdown links)
+        run: cargo test -p async_doctor --test repo_invariants
 
       - name: Python script regressions
         run: python3 -m unittest discover -s scripts/tests -v
@@ -87,7 +84,7 @@ jobs:
   stress:
     name: stress
     # Heavy concurrent cold-cache trials: every main push, manual, or weekly schedule.
-    # Not on pull_request — see docs/notes/2026-10-concurrent-cache-stress.md.
+    # Not on pull_request (too slow for PRs; see crates/async_doctor/tests/concurrent_cache.rs).
     if: >-
       github.event_name == 'schedule'
       || github.event_name == 'workflow_dispatch'

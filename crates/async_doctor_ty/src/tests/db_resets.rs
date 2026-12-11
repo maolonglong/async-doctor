@@ -1,8 +1,7 @@
 //! Regression: default parallel extract must not periodically `fresh_empty()`.
 //!
 //! Periodic rebuilds allocate independent `Arc<Zalsa>` arenas; retaining them
-//! until scan end caused OOM on large monorepos (see
-//! `docs/notes/2026-11-salsa-fresh-empty-rss.md`).
+//! until scan end caused OOM on large monorepos.
 
 use std::fs;
 

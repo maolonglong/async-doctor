@@ -4,9 +4,8 @@
 
 Zero-config static analysis for Python: finds sync/blocking IO reachable from
 `async def` code, and reports evidence an agent can act on. Inspired by
-[react-doctor](https://github.com/millionco/react-doctor); non-goals (no
-runtime probing, no Trio-only / gevent-eventlet modelling) live in
-[ARCHITECTURE.md](ARCHITECTURE.md).
+[react-doctor](https://github.com/millionco/react-doctor) (static-only: no
+runtime probing, no autofix, no Trio-only or gevent/eventlet modelling).
 
 ## Install
 
@@ -166,17 +165,17 @@ repos:
 ## Large repositories / memory
 
 On a 4-core Cloud VM (Linux x86_64), the `litellm/` package subdirectory
-(**3009** `.py` files, with venv) cold-scans in about **8.40 s** at
-**~1.11 GiB** peak RSS — see [docs/benchmark.md](docs/benchmark.md) for all
-corpora. Prefer a package subdirectory (`async-doctor path/to/pkg`) when memory
-is tight, and `--max-findings N` when the JSON payload is what matters (litellm
-shrinks from ~38 MB to <1 MB at N=50 while score/sinkSites stay full-report).
-Warm runs reuse the whole-scan cache when inputs are unchanged.
+(**3009** `.py` files, with venv) cold-scans in about **8.40 s** at
+**~1.11 GiB** peak RSS. Prefer a package subdirectory (`async-doctor path/to/pkg`)
+when memory is tight, and `--max-findings N` when the JSON payload is what
+matters (`score` and `sinkSites` stay full-report). Warm runs reuse the
+whole-scan cache when inputs are unchanged.
 
 ## Benchmark
 
-Public cold/warm numbers on pinned asyncio corpora:
-[docs/benchmark.md](docs/benchmark.md). Reproduce with `./bench/run.sh`.
+Reproduce cold/warm timings on pinned public asyncio corpora (`bench/repos.toml`)
+with `./bench/run.sh` (set `BENCH_STRICT=1` to enforce complete reports and
+cold/warm JSON parity).
 
 ## Agent integrations
 
@@ -191,8 +190,8 @@ npx skills add maolonglong/async-doctor
 The skill routes agents: `--changed` after each edit, `async-doctor playbook`
 for a full triage pass, and `explain` / `why` for one finding. The playbook and
 rule guidance ship inside the binary, so they always match the scanner version.
-The two installed paths are read by Claude Code, Codex, Cursor, and OpenCode
-([details](docs/cli.md#agent-install)).
+`.agents/skills/async-doctor/SKILL.md` and the `.claude/skills/async-doctor`
+symlink cover Claude Code, Codex, Cursor, and OpenCode.
 
 For GitHub code scanning, see the SARIF workflow above.
 

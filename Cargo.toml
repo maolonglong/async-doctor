@@ -60,7 +60,6 @@ strip = "symbols"
 # Unoptimized deps make analysis-heavy tests spend minutes in ty/ruff on CI.
 # Measured tradeoff: first cold compile slower; incremental rebuilds of our crates
 # stay cheap; test runtime drops enough that PR CI stays under a few minutes.
-# See docs/quality.md (CI / test strategy).
 [profile.dev]
 opt-level = 1
 

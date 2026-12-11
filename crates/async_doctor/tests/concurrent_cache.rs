@@ -176,7 +176,6 @@ fn run_concurrent_trials(fixture: &str, trials: usize, label: &str) {
 /// `--run-ignored`. With true parallel spawn + debug race hook, a sticky-miss
 /// regression fails on the order of ≥9/10 debug runs (measured); with the fix
 /// it passes 10/10. The hook is inert in release.
-/// See docs/notes/2026-10-concurrent-cache-stress.md.
 #[test]
 #[ignore = "main-sized concurrent cold-cache; see AGENTS.md / CI stress job"]
 fn concurrent_cold_scans_match_solo_multipkg_large() {

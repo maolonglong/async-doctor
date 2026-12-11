@@ -39,11 +39,7 @@ jobs:
         with:
           shared-key: release-test
           save-if: false
-      - name: Check Rust file length (<=800 lines)
-        run: ./scripts/check_rust_file_length.sh
-      - name: Check docs
-        run: python3 scripts/check_docs.py
-      - name: Run workspace tests
+      - name: Run workspace tests (includes repo invariants)
         run: cargo test --workspace
 
   linux:
