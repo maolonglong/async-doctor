@@ -321,7 +321,7 @@ pub struct ProjectFacts {
     pub functions: Vec<FunctionFact>,
     pub edges: Vec<CallEdge>,
     /// Decorator references per function id (resolved during pass-2; offload
-    /// classification happens in [`crate::propagate`] higher-order materialization).
+    /// classification happens during [`crate::analyze`] higher-order materialization).
     pub decorator_refs: std::collections::BTreeMap<FunctionId, Vec<DecoratorRef>>,
     /// Functions whose nested, returned defs forward an enclosing parameter to a
     /// callee that may be an inferred offload wrapper (checked after merge).

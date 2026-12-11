@@ -158,8 +158,10 @@ fn batched_serial_pass2_matches_parallel_and_isolates_panics() {
 
     let parallel = crate::hermetic_env::with_clean_venv_env(|| crate::scan_path(&dir).unwrap());
     let batched = crate::hermetic_env::with_clean_venv_env(|| {
+        // SAFETY: serialized under `hermetic_env::ENV_LOCK` via `with_clean_venv_env`.
         unsafe { std::env::set_var("ASYNC_DOCTOR_PASS2_BATCH", "1") };
         let res = crate::scan_path(&dir);
+        // SAFETY: paired cleanup under the same `with_clean_venv_env` lock.
         unsafe { std::env::remove_var("ASYNC_DOCTOR_PASS2_BATCH") };
         res.unwrap()
     });

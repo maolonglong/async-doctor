@@ -10,6 +10,21 @@ license = "MIT"
 repository = "https://github.com/maolonglong/async-doctor"
 authors = ["Shaolong Chen"]
 
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+exit = "warn"
+mem_forget = "warn"
+rc_buffer = "warn"
+rc_mutex = "warn"
+rest_pat_in_fully_bound_structs = "warn"
+todo = "warn"
+undocumented_unsafe_blocks = "warn"
+unimplemented = "warn"
+unused_async = "warn"
+
 [workspace.dependencies]
 async_doctor_core = { path = "crates/async_doctor_core" }
 async_doctor_rules = { path = "crates/async_doctor_rules" }

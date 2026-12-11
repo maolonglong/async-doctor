@@ -41,6 +41,9 @@ fn purge_jemalloc_arenas() {
     // MALLCTL_ARENAS_ALL = 4096 in jemalloc 5.3: purge dirty and decay muzzy
     // pages across all arenas so dropped Salsa waves return RSS promptly.
     for key in [c"arena.4096.purge", c"arena.4096.decay"] {
+        // SAFETY: `key` is a static NUL-terminated ASCII C string for a
+        // void-argument jemalloc mallctl command; null old/new pointers with
+        // newlen = 0 are valid per jemalloc(3).
         unsafe {
             let _ = tikv_jemalloc_sys::mallctl(
                 key.as_ptr(),

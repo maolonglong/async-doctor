@@ -23,6 +23,9 @@ on:
 permissions:
   contents: read
 
+env:
+  RUST_TOOLCHAIN: 1.97.0
+
 jobs:
   test:
     name: Test & docs gate
@@ -34,7 +37,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.97.0
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: release-test

@@ -72,6 +72,9 @@ fn macos_rss_bytes() -> Option<u64> {
 
     let mut info = std::mem::MaybeUninit::<MachTaskBasicInfo>::zeroed();
     let mut count = (std::mem::size_of::<MachTaskBasicInfo>() / std::mem::size_of::<u32>()) as u32;
+    // SAFETY: `mach_task_self_` is the current process's Mach task port,
+    // `info` is valid writable storage for `MACH_TASK_BASIC_INFO`, and `count`
+    // holds its exact size in `natural_t` (`u32`) words.
     let kr = unsafe {
         task_info(
             mach_task_self_,
@@ -81,6 +84,7 @@ fn macos_rss_bytes() -> Option<u64> {
         )
     };
     if kr == KERN_SUCCESS {
+        // SAFETY: `task_info` returned `KERN_SUCCESS`, so `info` is initialized.
         Some(unsafe { info.assume_init() }.resident_size)
     } else {
         None

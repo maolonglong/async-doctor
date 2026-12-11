@@ -16,6 +16,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -Dwarnings
+  RUST_TOOLCHAIN: 1.97.0
 
 jobs:
   lint:
@@ -29,7 +30,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.97.0
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: rustfmt, clippy
 
       # Separate key from `test`: GitHub Actions cache entries are write-once, so
@@ -40,8 +41,16 @@ jobs:
           shared-key: ci-lint
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+
       - name: cargo fmt
         run: cargo fmt --all -- --check
+
+      - name: cargo deny (licenses, bans, sources)
+        run: cargo deny check licenses bans sources
 
       - name: repo invariants (file length, crate deps, pins, markdown links)
         run: cargo test -p async_doctor --test repo_invariants
@@ -52,6 +61,11 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: cargo doc
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --workspace --no-deps
+
   test:
     name: test
     runs-on: ubuntu-latest
@@ -61,7 +75,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.97.0
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -81,6 +95,34 @@ jobs:
         # nextest does not run doctests; keep the step even when the count is 0.
         run: cargo test --workspace --doc
 
+  test-platform:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-test-${{ matrix.os }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+
+      - name: cargo nextest (platform suite)
+        run: cargo nextest run --workspace --profile ci
+
   stress:
     name: stress
     # Heavy concurrent cold-cache trials: every main push, manual, or weekly schedule.
@@ -96,7 +138,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.97.0
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
 
       - uses: Swatinem/rust-cache@v2
         with:

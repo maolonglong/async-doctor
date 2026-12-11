@@ -449,3 +449,23 @@ fn markdown_links_and_agents_paths_resolve() {
         errors.join("\n")
     );
 }
+
+#[test]
+fn ci_toolchain_matches_rust_toolchain_toml() {
+    let root = repo_root();
+    let toolchain = parse_toml(&root.join("rust-toolchain.toml"));
+    let channel = toolchain
+        .get("toolchain")
+        .and_then(|t| t.get("channel"))
+        .and_then(toml::Value::as_str)
+        .expect("rust-toolchain.toml [toolchain].channel");
+    let expected = format!("RUST_TOOLCHAIN: {channel}");
+
+    for rel in [".github/workflows/ci.yml", ".github/workflows/release.yml"] {
+        let text = fs::read_to_string(root.join(rel)).expect(rel);
+        assert!(
+            text.contains(&expected),
+            "{rel} must pin `{expected}` to match rust-toolchain.toml"
+        );
+    }
+}

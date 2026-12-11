@@ -249,6 +249,7 @@ fn ephemeral_tool_runner_path_pythons_skipped_for_system_dist_packages() {
         let old_path = std::env::var_os("PATH");
         let new_path =
             std::env::join_paths([&uvx_bin, &pipx_bin, &self_only_bin, &docker_bin]).unwrap();
+        // SAFETY: serialized under `hermetic_env::ENV_LOCK` via `with_clean_venv_env`.
         unsafe { std::env::set_var("PATH", &new_path) };
         let res = std::panic::catch_unwind(|| {
             let report = scan_path(&proj).unwrap();
@@ -287,6 +288,7 @@ fn ephemeral_tool_runner_path_pythons_skipped_for_system_dist_packages() {
                 "scan_cache must fingerprint system/Docker dist-packages"
             );
         });
+        // SAFETY: paired cleanup under the same `with_clean_venv_env` lock.
         unsafe {
             match old_path {
                 Some(p) => std::env::set_var("PATH", p),

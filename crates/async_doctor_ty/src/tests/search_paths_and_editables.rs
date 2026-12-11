@@ -695,12 +695,14 @@ fn pdm_pypackages_and_external_poetry_pipenv_venvs_resolve() {
     .unwrap();
 
     crate::hermetic_env::with_clean_venv_env(|| {
+        // SAFETY: serialized under `hermetic_env::ENV_LOCK` via `with_clean_venv_env`.
         unsafe {
             std::env::set_var("POETRY_VIRTUALENVS_PATH", &poetry_store);
             std::env::set_var("WORKON_HOME", &pipenv_store);
         }
         let r1 = scan_path(&poetry_proj.join("sub")).unwrap();
         let r2 = scan_path(&pipenv_proj).unwrap();
+        // SAFETY: paired cleanup under the same `with_clean_venv_env` lock.
         unsafe {
             std::env::remove_var("POETRY_VIRTUALENVS_PATH");
             std::env::remove_var("WORKON_HOME");
@@ -739,6 +741,7 @@ fn pdm_pypackages_and_external_poetry_pipenv_venvs_resolve() {
         let old_home = std::env::var_os("HOME");
         let old_xdg_cache = std::env::var_os("XDG_CACHE_HOME");
         let old_xdg_data = std::env::var_os("XDG_DATA_HOME");
+        // SAFETY: serialized under `hermetic_env::ENV_LOCK` via `with_clean_venv_env`.
         unsafe {
             std::env::set_var("HOME", &fake_home);
             std::env::set_var("XDG_CACHE_HOME", &xdg_cache);
@@ -752,6 +755,7 @@ fn pdm_pypackages_and_external_poetry_pipenv_venvs_resolve() {
             assert_eq!(re.environment.origin, "pipenv virtualenv");
             assert!(re.findings.iter().any(|f| f.rule == "blocking-sleep"));
         });
+        // SAFETY: paired cleanup under the same `with_clean_venv_env` lock.
         unsafe {
             match old_home {
                 Some(v) => std::env::set_var("HOME", v),

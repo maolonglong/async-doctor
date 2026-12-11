@@ -35,3 +35,6 @@ jsonschema = "0.28"
 serde_json = { workspace = true }
 tempfile = "3"
 toml = { workspace = true }
+
+[lints]
+workspace = true
