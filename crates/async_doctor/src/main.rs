@@ -386,7 +386,12 @@ fn scan_single_target(
             let mut report = async_doctor_ty::scan(abs_path, scan_opts)
                 .with_context(|| format!("failed to scan `{}`", abs_path.display()))?;
 
-            rewrite_why_commands(&mut report, raw_cli_path, raw_python);
+            rewrite_why_commands(
+                &mut report,
+                raw_cli_path,
+                raw_python,
+                scan_opts.analyze.include_non_production,
+            );
 
             if !report.complete {
                 for skipped in &report.skipped {
@@ -448,8 +453,9 @@ pub(crate) fn write_json_stdout<T: serde::Serialize>(value: &T) -> anyhow::Resul
 pub(crate) fn extract_why_locator(why: &str) -> Option<&str> {
     let rest = why.strip_prefix("async-doctor why ")?.trim();
     let loc = rest.split_once(" --path ").map(|(l, _)| l).unwrap_or(rest);
+    let loc = loc.split_once(" --python ").map(|(l, _)| l).unwrap_or(loc);
     let loc = loc
-        .split_once(" --python ")
+        .split_once(" --include-non-production")
         .map(|(l, _)| l)
         .unwrap_or(loc)
         .trim();
@@ -461,10 +467,15 @@ pub(crate) fn extract_why_locator(why: &str) -> Option<&str> {
     (!loc.is_empty() && loc.contains(':')).then_some(loc)
 }
 
-pub(crate) fn rewrite_why_commands(report: &mut Report, scan_path: &Path, python: Option<&Path>) {
+pub(crate) fn rewrite_why_commands(
+    report: &mut Report,
+    scan_path: &Path,
+    python: Option<&Path>,
+    include_non_production: bool,
+) {
     let path_arg = cli_path_arg(scan_path);
     let python_arg = python.map(cli_path_arg);
-    let rewrite = |why: &mut String| {
+    let rewrite = |why: &mut String, entry_file: &str| {
         let Some(loc) = extract_why_locator(why) else {
             return;
         };
@@ -473,19 +484,28 @@ pub(crate) fn rewrite_why_commands(report: &mut Report, scan_path: &Path, python
         } else {
             loc.to_string()
         };
+        let non_prod_flag = if include_non_production
+            && async_doctor_core::is_non_production_entry_path(entry_file)
+        {
+            " --include-non-production"
+        } else {
+            ""
+        };
         *why = match &python_arg {
-            Some(py) => format!("async-doctor why {loc_arg} --path {path_arg} --python {py}"),
-            None => format!("async-doctor why {loc_arg} --path {path_arg}"),
+            Some(py) => {
+                format!("async-doctor why {loc_arg} --path {path_arg} --python {py}{non_prod_flag}")
+            }
+            None => format!("async-doctor why {loc_arg} --path {path_arg}{non_prod_flag}"),
         };
     };
     for f in &mut report.findings {
-        rewrite(&mut f.why);
+        rewrite(&mut f.why, &f.entry.file);
     }
     for c in &mut report.candidates {
-        rewrite(&mut c.why);
+        rewrite(&mut c.why, &c.entry.file);
     }
     // locationLessCandidates intentionally leave `why` empty (no file:line).
     for a in &mut report.advice {
-        rewrite(&mut a.why);
+        rewrite(&mut a.why, &a.entry.file);
     }
 }

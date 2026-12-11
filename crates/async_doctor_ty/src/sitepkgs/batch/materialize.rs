@@ -262,6 +262,7 @@ pub(crate) fn materialize_cached_functions_with_deferred(
                 callee,
                 file: edge_file,
                 line: edge.line,
+                end_line: edge.end_line,
                 text: edge.text.clone(),
                 kind: edge.kind,
                 conditions: edge.conditions.clone(),

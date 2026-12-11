@@ -163,6 +163,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             callee,
             file: self.ctx.rel.clone(),
             line: self.ctx.line_of(range.start()),
+            end_line: self.ctx.line_of(range.end()),
             text: self.ctx.snippet(range),
             kind,
             conditions: self.conditions_now(),

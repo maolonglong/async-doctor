@@ -45,8 +45,9 @@ impl RuleKind {
                 "\
 Proves: a resolved call chain runs this synchronous call on the event-loop\n\
 thread when the async entry executes, with no offload cut on the chain.\n\
-Parameter-guarded or unresolved hops are reported as candidates instead;\n\
-conditional branches inside a proven chain stay findings tagged `async-branch`.\n\
+Parameter-guarded, unresolved, or branched third-party hops are reported as\n\
+candidates instead; conditional branches in first-party code inside a proven\n\
+chain stay findings tagged `async-branch`.\n\
 Does not prove: how long the call blocks in production, that every caller of\n\
 the containing function runs on a loop, or that an offload or async API keeps\n\
 the same ownership, transaction, timeout, and cancellation behaviour."
@@ -188,6 +189,98 @@ impl RuleDoc {
 pub fn rule_doc(id_or_anchor: &str) -> Option<&'static RuleDoc> {
     let id = id_or_anchor.strip_prefix('#').unwrap_or(id_or_anchor);
     RULE_DOCS.iter().find(|r| r.id == id)
+}
+
+/// Documentation for a candidate downgrade reason (e.g. `import-cold-load`, `short-lock`).
+#[derive(Debug, Clone, Copy)]
+pub struct CandidateReasonDoc {
+    pub reason: &'static str,
+    pub title: &'static str,
+    pub rules: &'static [&'static str],
+    pub summary: &'static str,
+    pub body: &'static str,
+}
+
+impl CandidateReasonDoc {
+    /// Formatted explanation printed by `async-doctor explain <candidate-reason>`.
+    pub fn explain_text(&self) -> String {
+        format!(
+            "{reason} — {title} [candidate-reason]\n\n{summary}\n\nDetails\n{body}\n\nRelated rules: {}\n",
+            self.rules.join(", "),
+            reason = self.reason,
+            title = self.title,
+            summary = self.summary,
+            body = self.body,
+        )
+    }
+}
+
+/// Candidate downgrade reasons that `explain` can look up directly.
+pub static CANDIDATE_REASON_DOCS: &[CandidateReasonDoc] = &[
+    CandidateReasonDoc {
+        reason: "import-cold-load",
+        title: "Dynamic import (`importlib.import_module`)",
+        rules: &["blocking-file"],
+        summary: "Cold imports read disk and execute module top-level code; warm hits return from `sys.modules`.",
+        body: "Reported as a candidate (omitted from exit status) because whether a call blocks depends on whether the module is already cached in `sys.modules`. Offload or preload when the module name is dynamic or imported on a request path.",
+    },
+    CandidateReasonDoc {
+        reason: "metadata",
+        title: "Filesystem metadata probe (`stat` / `exists` / `is_file`)",
+        rules: &["blocking-file"],
+        summary: "Cheap metadata syscall on local disks, but can still stall on network or container overlay filesystems.",
+        body: "Reported as a candidate (omitted from exit status) to avoid noisy failures on cheap local stat calls. Inspect hot loops or NFS/overlay paths and offload when the filesystem can stall.",
+    },
+    CandidateReasonDoc {
+        reason: "short-lock",
+        title: "Short critical-section `threading.Lock` / `RLock`",
+        rules: &["blocking-lock"],
+        summary: "Lock body contains no proven blocking IO, so contention depends on other OS threads.",
+        body: "Reported as a candidate (omitted from exit status) because an uncontended lock is fast, while cross-thread contention from worker threads can still stall the event loop. Keep `threading` locks when OS worker threads contend on the same state.",
+    },
+    CandidateReasonDoc {
+        reason: "cache-miss-dependent",
+        title: "Blocking IO behind `@functools.lru_cache` / `@functools.cache`",
+        rules: &[
+            "blocking-file",
+            "blocking-http",
+            "blocking-db",
+            "blocking-socket",
+        ],
+        summary: "Blocking work runs only on cache misses; warm hits return immediately in memory.",
+        body: "Reported as a candidate (omitted from exit status) because wrapping every call in `asyncio.to_thread` adds threadpool overhead to nanosecond cache hits. Preload at startup or offload only the miss path when cold misses stall requests.",
+    },
+    CandidateReasonDoc {
+        reason: "conditional",
+        title: "Parameter-guarded or branched third-party sink",
+        rules: &[
+            "blocking-http",
+            "blocking-file",
+            "blocking-socket",
+            "blocking-db",
+        ],
+        summary: "Reachability depends on an unresolved parameter guard or a branch inside an installed third-party library.",
+        body: "Reported as a candidate (omitted from exit status) because static analysis cannot prove every caller hits the guarded branch (for example cache-refresh paths in third-party SDKs or `if is_path(fp): open(...)`). Inspect with `why` to see whether your caller reaches the blocking branch in production.",
+    },
+    CandidateReasonDoc {
+        reason: "slow-kdf",
+        title: "CPU-bound password KDF (`pbkdf2_hmac` / `scrypt` / `bcrypt` / `argon2`)",
+        rules: &["blocking-cpu"],
+        summary: "Blocking duration depends on runtime cost parameters (iterations, memory, rounds).",
+        body: "Reported as a candidate (omitted from exit status) because static analysis does not prove the configured cost factor. Offload production password hashing to a worker thread or process pool.",
+    },
+    CandidateReasonDoc {
+        reason: "unresolved",
+        title: "Unresolved dynamic call target",
+        rules: &["unresolved-call"],
+        summary: "Dynamic dispatch (`getattr`, untyped callback, or unresolvable attribute) could not be resolved statically.",
+        body: "Reported as a candidate (omitted from exit status, hidden by default; pass `--show-unresolved` to list). Inspect the concrete runtime callee to confirm it does not perform blocking IO.",
+    },
+];
+
+/// Look up a candidate reason by name (`import-cold-load`, `short-lock`, etc.).
+pub fn candidate_reason_doc(reason: &str) -> Option<&'static CandidateReasonDoc> {
+    CANDIDATE_REASON_DOCS.iter().find(|r| r.reason == reason)
 }
 
 /// Docs anchor string for a rule id (always `#<id>`, even if unknown).

@@ -143,3 +143,31 @@ fn correctness_advice_distinguishes_hazards_from_perf_observations() {
     let perf = rule_doc("ephemeral-async-client").unwrap();
     assert_eq!(perf.kind, RuleKind::Advice);
 }
+
+#[test]
+fn rule_doc_actionability_matches_rule_id_and_candidate_reasons_resolve() {
+    for doc in RULE_DOCS {
+        if let Some(id) = async_doctor_core::RuleId::parse(doc.id) {
+            assert_eq!(
+                doc.actionability.label(),
+                id.actionability_label(),
+                "actionability drift for {}",
+                doc.id
+            );
+        }
+    }
+    for reason in [
+        "import-cold-load",
+        "metadata",
+        "short-lock",
+        "cache-miss-dependent",
+        "conditional",
+        "slow-kdf",
+        "unresolved",
+    ] {
+        let doc = candidate_reason_doc(reason)
+            .unwrap_or_else(|| panic!("missing candidate reason doc for `{reason}`"));
+        assert!(doc.explain_text().contains("[candidate-reason]"));
+        assert!(!doc.rules.is_empty());
+    }
+}

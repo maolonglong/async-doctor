@@ -11,6 +11,30 @@ use super::async_anti_patterns::decorator_preserves_coroutine;
 use crate::extract::constants::is_generator_consumer;
 
 impl<'a, 'db> CallCollector<'a, 'db> {
+    pub(super) fn is_builtin_generator_consumer(&mut self, func: &Expr) -> bool {
+        is_generator_consumer(func)
+            && self.external_qualname(func).is_some_and(|q| {
+                matches!(
+                    q.as_str(),
+                    "builtins.list"
+                        | "builtins.tuple"
+                        | "builtins.set"
+                        | "builtins.frozenset"
+                        | "builtins.sorted"
+                        | "builtins.next"
+                        | "builtins.sum"
+                        | "builtins.any"
+                        | "builtins.all"
+                        | "builtins.min"
+                        | "builtins.max"
+                        | "builtins.dict"
+                        | "builtins.str.join"
+                        | "builtins.bytes.join"
+                        | "builtins.bytearray.join"
+                )
+            })
+    }
+
     pub(super) fn is_exhaustive_generator_consumer(&mut self, func: &Expr) -> bool {
         is_generator_consumer(func)
             && self.external_qualname(func).is_some_and(|q| {
@@ -26,9 +50,11 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     }
 
     /// Do not replay creation arguments: they already ran at the assignment.
-    /// Reaching definitions handle aliases, rebinding, and ambiguous branches.
+    /// Reaching definitions handle aliases, rebinding, and ambiguous branches;
+    /// inline `await to_thread(sync_gen, ...)` is also followed because the
+    /// offload only constructed the generator object, not its iteration steps.
     pub(super) fn consume_named_generator(&mut self, expr: &Expr, exhausts: bool) {
-        if !matches!(expr, Expr::Name(_))
+        if !matches!(expr, Expr::Name(_) | Expr::Await(_))
             || self.locals.current_fn.is_none()
             || self.depths.dead > 0
             || self.in_lambda

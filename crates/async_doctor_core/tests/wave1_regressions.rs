@@ -107,6 +107,7 @@ fn edge(caller: u32, callee: CalleeRef, file: &str, line: u32, text: &str) -> Ca
         callee,
         file: file.into(),
         line,
+        end_line: line,
         text: text.into(),
         kind: CallKind::Call,
         conditions: vec![ConditionTag::Unconditional, ConditionTag::AllPaths],

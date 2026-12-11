@@ -184,6 +184,7 @@ pub(super) fn collect_seed_diagnostics(
                     binder_fn,
                     bind_e.file.clone(),
                     bind_e.line,
+                    bind_e.end_line,
                     bind_e.text.clone(),
                     res,
                 ));
@@ -200,6 +201,7 @@ pub(super) fn collect_seed_diagnostics(
                     caller_fn,
                     e.file.clone(),
                     e.line,
+                    e.end_line,
                     e.text.clone(),
                     res,
                 ));
@@ -227,6 +229,7 @@ pub(super) fn collect_seed_diagnostics(
                 seed_caller_fn,
                 seed_edge.file.clone(),
                 seed_edge.line,
+                seed_edge.end_line,
                 seed_edge.text.clone(),
                 seed_res,
             );

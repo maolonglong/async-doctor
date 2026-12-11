@@ -651,6 +651,17 @@ fn write_advice_section(
     Ok(collapsed)
 }
 
+fn advice_display_tag(advice: &Advice) -> &str {
+    if advice.rule == async_doctor_rules::RULE_OFFLOAD_HAS_ASYNC_TWIN
+        || (advice.category == async_doctor_core::AdviceCategory::Performance
+            && advice.actionability == "report-only")
+    {
+        "report-only"
+    } else {
+        advice.category.as_str()
+    }
+}
+
 fn write_advice_compact(
     out: &mut impl Write,
     advice: &Advice,
@@ -668,7 +679,7 @@ fn write_advice_compact(
     writeln!(
         out,
         "{prefix}{r}{badge}{r:#} {dim}({}){dim:#}  async def {}  {}:{}",
-        advice.category.as_str(),
+        advice_display_tag(advice),
         advice.entry.name,
         advice.entry.file,
         advice.entry.line
@@ -689,7 +700,7 @@ pub fn write_advice(out: &mut impl Write, advice: &Advice) -> anyhow::Result<()>
     writeln!(
         out,
         "{r}{badge}{r:#} ({})  async def {}  {}:{}",
-        advice.category.as_str(),
+        advice_display_tag(advice),
         advice.entry.name,
         advice.entry.file,
         advice.entry.line

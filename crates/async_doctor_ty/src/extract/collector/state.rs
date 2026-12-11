@@ -231,4 +231,5 @@ pub(super) struct FnLocalState<'a> {
     pub(super) stateful_sessions: FxHashSet<String>,
     pub(super) partials: FxHashMap<String, &'a Expr>,
     pub(super) unshared_locks: FxHashMap<String, &'static str>,
+    pub(super) loaded_names: FxHashSet<String>,
 }

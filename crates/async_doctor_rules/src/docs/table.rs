@@ -20,7 +20,8 @@ This can increase latency and cause timeouts in otherwise unrelated work.",
 - Which sync and async callers share the containing function (`sampleSyncCaller`, plus external and dynamic callers).",
         guardrails: "\
 - Keep a shared sync helper synchronous when sync callers depend on it; offload at the async call site or migrate every caller together.\n\
-- Preserve intentional backoff or rate-limit delays when replacing the wait mechanism; do not delete the delay.",
+- Preserve intentional backoff or rate-limit delays when replacing the wait mechanism; do not delete the delay.\n\
+- Offloading a sync generator function only creates the generator object; iterate or call `next()` inside the worker so each blocking step stays off the loop.",
     },
     RuleDoc {
         id: "blocking-socket",
@@ -32,11 +33,14 @@ This can increase latency and cause timeouts in otherwise unrelated work.",
 BSD sockets, blocking DNS, TLS handshakes/reads/writes, and sync `smtplib` /\n\
 `ftplib` clients perform their waits on the calling thread. When reached on the\n\
 event-loop thread, those waits prevent it from scheduling other tasks until\n\
-the synchronous call returns.",
+the synchronous call returns. Note that `sock.setblocking(False)` and\n\
+`loop.sock_sendto` still perform synchronous DNS resolution on the event-loop\n\
+thread when given a hostname instead of a numeric IP.",
         fix: "",
         check: "\
 - Who creates and owns the socket / SSL object, and its timeout settings.\n\
-- Whether sync code or other threads share that object.",
+- Whether sync code or other threads share that object.\n\
+- For UDP `sendto` / `loop.sock_sendto`, whether hostnames are resolved asynchronously (`loop.getaddrinfo`) before sending.",
         guardrails: "\
 - Keep a stateful socket or TLS connection confined to one owning task or thread; do not dispatch concurrent reads/writes on the same handle across worker threads.\n\
 - Keep a shared sync helper synchronous when sync callers depend on it; migrate every caller together if changing its signature.",
@@ -85,15 +89,17 @@ state and the operation being performed.",
         kind: RuleKind::Blocking,
         actionability: Actionability::GuidedTradeoff,
         title: "Blocking file / path IO",
-        summary: "`open`, `io` / `os` file IO, `pathlib.Path`, `importlib.resources`, `shutil`, walks, archives, `ssl` cert loading, `zoneinfo` tzdata, and `input` block on IO.",
+        summary: "`open`, `io` / `os` file IO, `pathlib.Path`, `importlib.resources` / `importlib.metadata`, `shutil`, walks, archives/compression, `ssl` cert loading, `zoneinfo` tzdata, and `input` block on IO.",
         body: "\
-Disk IO (including `io.BufferedReader` / `FileIO`, `os.read` / `write` / `fsync`,\n\
-`pathlib.Path` reads/writes/walks/mutations, `importlib.resources` `Traversable`\n\
-reads, `shutil` copies/archives, `glob`, `zipfile` / `tarfile`, TLS certificate\n\
-loading via `ssl.create_default_context` / `SSLContext.load_*`, `zoneinfo.ZoneInfo`\n\
-tzdata reads, and blocking `input()`) can stall under load or on network\n\
-filesystems. When performed on the event-loop thread, these operations delay\n\
-every task sharing that loop until the synchronous call returns.",
+Disk IO (including `io.BufferedReader` / `FileIO`, `os.open` / `read` / `write` /\n\
+`replace` / `fsync`, `pathlib.Path` reads/writes/walks/mutations,\n\
+`importlib.resources` `Traversable` reads, `importlib.metadata` distribution\n\
+scans, `shutil` copies/archives, `glob`, `zipfile` / `tarfile` / `gzip` / `bz2` /\n\
+`lzma`, TLS certificate loading via `ssl.create_default_context` /\n\
+`SSLContext.load_*`, `zoneinfo.ZoneInfo` tzdata reads, and blocking `input()`)\n\
+can stall under load or on network filesystems. When performed on the event-loop\n\
+thread, these operations delay every task sharing that loop until the\n\
+synchronous call returns.",
         fix: "",
         check: "\
 - File size, filesystem (local, network, container overlay), and whether the IO runs once at startup, on a rare cache miss, or per request.\n\
@@ -101,7 +107,8 @@ every task sharing that loop until the synchronous call returns.",
 - For raw `os.read` / `os.write` on a pipe or PTY fd, whether the fd is switched to non-blocking (`os.set_blocking(fd, False)`) and driven via loop readiness (`loop.add_reader` / `add_writer`).",
         guardrails: "\
 - Keep `@functools.lru_cache` / `@functools.cache` and one-time startup config reads off per-request `asyncio.to_thread` (wrapping turns a nanosecond cache hit into threadpool overhead on every call; preload at startup or waive with `# async-doctor: ignore[blocking-file]: <reason>`).\n\
-- Keep an open file handle on one thread; open, read/write, and close inside the same worker if offloading.",
+- Keep an open file or archive handle (`open`, `gzip`/`bz2`/`lzma`) on one thread; open, read/write, and close/flush inside the same worker if offloading.\n\
+- Candidate reasons (`metadata`, `import-cold-load`, `cache-miss-dependent`) are omitted from exit status; run `async-doctor explain <reason>` for details.",
     },
     RuleDoc {
         id: "blocking-lock",
@@ -115,7 +122,8 @@ A contended lock, blocking queue get, `concurrent.futures.Future.result()` or\n\
 freezes every task sharing the loop while the wait lasts. Actual delay depends\n\
 on contention, queue state, and whether the awaited thread work is complete.\n\
 Completed Future reads and literal nonpositive-timeout polls do not wait for\n\
-completion; this does not make their receiver or argument evaluation safe.",
+completion; this does not make their receiver or argument evaluation safe.\n\
+Short critical sections without blocking IO inside are downgraded to `short-lock` candidates.",
         fix: "",
         check: "\
 - Which threads contend on the lock, queue, or future, and whether the awaited work can still be running when the loop reaches this call.",
@@ -290,7 +298,7 @@ not implement either iteration protocol; those sites report `unawaited-coroutine
         kind: RuleKind::Protocol,
         actionability: Actionability::ReportOnly,
         title: "Eager call inside offload boundary",
-        summary: "Offload receives `fn(...)` instead of `fn`, running `fn` on the loop and passing a non-callable result.",
+        summary: "Offload receives `fn(...)` instead of `fn`, running `fn` on the loop and raising `TypeError` if the result is non-callable.",
         body: "\
 `asyncio.to_thread`, `loop.run_in_executor`, `anyio.to_thread.run_sync`,\n\
 `run_in_threadpool`, and `sync_to_async` evaluate their arguments before dispatching\n\
@@ -354,10 +362,11 @@ fails the exit code.",
         body: "\
 Opening and closing a fresh `httpx.AsyncClient`, `httpx2.AsyncClient`, or\n\
 `aiohttp.ClientSession` on every route invocation or loop iteration prevents reuse\n\
-of that client's connection pool across those calls. Repeated connections can add\n\
-TCP/TLS handshake work and port pressure under load. The scan does not measure\n\
-connection reuse or establish the appropriate client lifetime. This is performance\n\
-advice and never fails the exit code.",
+of that client's connection pool across those calls. Repeated construction also\n\
+triggers repeated TCP/TLS handshakes and, for `httpx.AsyncClient(verify=True)`,\n\
+synchronous CA certificate loading (`ssl.create_default_context`) on the loop.\n\
+The scan does not measure connection reuse or establish the appropriate client\n\
+lifetime. This is performance advice and never fails the exit code.",
         fix: "",
         check: "\
 - Whether a long-lived client already exists (app state, lifespan, dependency injection), and whether per-request settings (auth headers, cookies, base URL, proxies) require isolation.",

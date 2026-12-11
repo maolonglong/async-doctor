@@ -107,11 +107,13 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 self.in_eager_offload_arg = prev_eager;
             }
         } else if consumer {
-            if call.arguments.args.len() == 1
-                && call.arguments.keywords.is_empty()
-                && self.is_exhaustive_generator_consumer(&call.func)
+            if let Some(first_arg) = call.arguments.args.first()
+                && self.is_builtin_generator_consumer(&call.func)
             {
-                self.consume_named_generator(&call.arguments.args[0], true);
+                let exhaustive = call.arguments.args.len() == 1
+                    && call.arguments.keywords.is_empty()
+                    && self.is_exhaustive_generator_consumer(&call.func);
+                self.consume_named_generator(first_arg, exhaustive);
             }
             self.consuming_generator = true;
             for arg in &call.arguments.args {
@@ -486,6 +488,26 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                     call,
                     async_doctor_core::DecoratorRef::External(qualname.clone()),
                 );
+                // CPython `SelectorEventLoop.sock_sendto` passes `address` straight to
+                // `sock.sendto` without `loop.getaddrinfo`, so a literal non-IP hostname
+                // synchronously resolves DNS on the event loop.
+                if (qualname.ends_with(".sock_sendto") || qualname == "sock_sendto")
+                    && call
+                        .arguments
+                        .args
+                        .get(2)
+                        .is_some_and(super::nonblocking::addr_arg_has_literal_hostname)
+                {
+                    self.push_edge(
+                        caller,
+                        CalleeRef::External {
+                            qualname: "socket.getaddrinfo".into(),
+                        },
+                        call.range(),
+                        CallKind::Call,
+                        CallEdgeDraft::non_coro(),
+                    );
+                }
             }
             if let CalleeRef::External { qualname } = &callee
                 && qualname.starts_with("openai.")

@@ -315,19 +315,38 @@ pub(crate) fn is_path_or_file_open_qual(q: &str) -> bool {
 pub(crate) fn is_archive_ctor_qual(q: &str) -> bool {
     matches!(
         q,
-        "zipfile.ZipFile" | "tarfile.TarFile" | "tarfile.open" | "tarfile.TarFile.open"
+        "zipfile.ZipFile"
+            | "tarfile.TarFile"
+            | "tarfile.open"
+            | "tarfile.TarFile.open"
+            | "gzip.open"
+            | "gzip.GzipFile"
+            | "bz2.open"
+            | "bz2.BZ2File"
+            | "lzma.open"
+            | "lzma.LZMAFile"
     ) || q.ends_with(".ZipFile")
         || q.ends_with(".TarFile")
+        || q.ends_with(".GzipFile")
+        || q.ends_with(".BZ2File")
+        || q.ends_with(".LZMAFile")
         || q.ends_with("tarfile.open")
+        || q.ends_with("gzip.open")
+        || q.ends_with("bz2.open")
+        || q.ends_with("lzma.open")
 }
 
-/// Buffer-only archive ops — safe to skip on BytesIO/StringIO receivers.
+/// Buffer-only archive/compressed-stream ops — safe to skip on BytesIO/StringIO receivers.
 pub(crate) fn is_pure_in_memory_archive_method(method: &str) -> bool {
     matches!(
         method,
         "open"
             | "read"
+            | "readline"
+            | "readlines"
             | "writestr"
+            | "writelines"
+            | "flush"
             | "getinfo"
             | "infolist"
             | "namelist"
@@ -346,6 +365,11 @@ pub(crate) fn is_archive_method_qual(q: &str) -> bool {
     q.starts_with("zipfile.ZipFile.")
         || q.starts_with("tarfile.TarFile.")
         || q.starts_with("tarfile.TarInfo.")
+        || q.starts_with("gzip.GzipFile.")
+        || q.starts_with("bz2.BZ2File.")
+        || q.starts_with("lzma.LZMAFile.")
+        || q.starts_with("io.TextIOWrapper.")
+        || q.starts_with("_io.TextIOWrapper.")
 }
 
 /// Cheap narrowing facts from `isinstance(x, T)` / `x is not None`.

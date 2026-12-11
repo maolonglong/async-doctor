@@ -15,15 +15,22 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         let before_guards = self.local_guards();
         let mut continuations = Vec::new();
         let mut guard_continuations: Vec<super::super::LocalGuards> = Vec::new();
-        // Any try/except/else/finally path is guarded — not unconditional.
+        // Any try/except/else path is guarded — not unconditional.
+        // A pure `try: ... finally: ...` (no `except` handlers) runs its body
+        // unconditionally on entry, so keep the enclosing branch depth.
         let prev_saw = self.depths.try_saw_get_loop;
         self.depths.try_saw_get_loop = false;
-        self.depths.branch += 1;
+        let has_handlers = !try_stmt.handlers.is_empty();
+        if has_handlers {
+            self.depths.branch += 1;
+        }
         self.visit_body_seq(&try_stmt.body);
         let normal = self.locals.future_done_receivers.clone();
         let normal_guards = self.local_guards();
         let saw_get_loop = self.depths.try_saw_get_loop;
-        self.depths.branch -= 1;
+        if has_handlers {
+            self.depths.branch -= 1;
+        }
         for handler in &try_stmt.handlers {
             self.locals.future_done_receivers.clone_from(&before);
             self.restore_local_guards(before_guards.clone());
@@ -76,7 +83,8 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         } else {
             self.restore_local_guards(Default::default());
         }
-        // finally always runs, but keep conservative (still a try-related path).
+        // `finally` always runs whenever the `try` statement is entered, so it
+        // preserves the enclosing branch depth.
         if !try_stmt.finalbody.is_empty() {
             // It also runs before an exception is caught or a return completes.
             // A proof established only on normal completion is insufficient.
@@ -91,10 +99,8 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             }
             self.invalidate_future_writes_in_body(&try_stmt.orelse);
             self.invalidate_local_guard_writes_in_body(&try_stmt.orelse);
+            self.visit_body_seq(&try_stmt.finalbody);
         }
-        self.depths.branch += 1;
-        self.visit_body_seq(&try_stmt.finalbody);
-        self.depths.branch -= 1;
     }
 
     pub(crate) fn visit_match(&mut self, match_stmt: &'a ast::StmtMatch) {

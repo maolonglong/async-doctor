@@ -111,6 +111,32 @@ impl RuleId {
             | Self::UnresolvedImport => 1.0,
         }
     }
+
+    /// Agent actionability tier label (`local-fix`, `guided-tradeoff`, or `report-only`).
+    pub const fn actionability_label(self) -> &'static str {
+        match self {
+            Self::SyncWithAsyncCm | Self::SyncForAsyncIterable => "local-fix",
+            Self::BlockingSleep
+            | Self::BlockingSocket
+            | Self::BlockingHttp
+            | Self::BlockingSubprocess
+            | Self::BlockingFile
+            | Self::BlockingLock
+            | Self::BlockingDb
+            | Self::BlockingCpu
+            | Self::DanglingTask
+            | Self::EphemeralAsyncClient => "guided-tradeoff",
+            Self::NestedEventLoop
+            | Self::OffloadCoroutine
+            | Self::EagerOffloadCall
+            | Self::UnawaitedCoroutine
+            | Self::OffloadHasAsyncTwin
+            | Self::SharedAsyncSession
+            | Self::OffloadStatefulSession
+            | Self::UselessLocalAsyncLock
+            | Self::UnresolvedImport => "report-only",
+        }
+    }
 }
 
 impl fmt::Display for RuleId {

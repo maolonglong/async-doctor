@@ -12,18 +12,27 @@ pub fn resolve_cli_path(path: &Path) -> PathBuf {
     std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// Normalize separators and drop a leading `./`.
+/// Normalize separators and drop a leading `./`, preserving a single leading `/`
+/// for absolute Unix paths (never producing `//home/...`).
 pub fn normalize_path(p: &str) -> String {
     let p = p.replace('\\', "/");
-    PathBuf::from(p.trim_start_matches("./"))
-        .components()
-        .filter_map(|c| match c {
-            Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
-            Component::CurDir => None,
-            other => Some(other.as_os_str().to_string_lossy().into_owned()),
-        })
-        .collect::<Vec<_>>()
-        .join("/")
+    let trimmed = p.trim_start_matches("./");
+    let mut has_root = false;
+    let mut parts = Vec::new();
+    for c in PathBuf::from(trimmed).components() {
+        match c {
+            Component::RootDir => has_root = true,
+            Component::CurDir => {}
+            Component::Normal(s) => parts.push(s.to_string_lossy().into_owned()),
+            other => parts.push(other.as_os_str().to_string_lossy().into_owned()),
+        }
+    }
+    let joined = parts.join("/");
+    if has_root {
+        format!("/{joined}")
+    } else {
+        joined
+    }
 }
 
 /// True when `a` and `b` name the same file, allowing a longer path to end with
@@ -200,6 +209,12 @@ mod tests {
     fn a_py_does_not_match_data_py() {
         assert!(!paths_equal("a.py", "data.py"));
         assert!(!paths_equal("data.py", "a.py"));
+    }
+
+    #[test]
+    fn normalize_path_preserves_single_leading_slash() {
+        assert_eq!(normalize_path("/home/user/app.py"), "/home/user/app.py");
+        assert_eq!(normalize_path("./app/mod.py"), "app/mod.py");
     }
 
     #[test]

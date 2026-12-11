@@ -469,3 +469,154 @@ fn explain_supports_multiple_rules_deduplicated_and_grouped_text_shows_agent_com
         "grouped text must show example conditions:\n{text}"
     );
 }
+
+#[test]
+fn round3_cli_explain_reasons_why_fixes_and_grouped_text_clarity() {
+    // 1. `explain <candidate-reason>` works in both text and JSON.
+    let reason_txt = bin()
+        .args(["explain", "import-cold-load"])
+        .output()
+        .expect("explain reason text");
+    assert_eq!(reason_txt.status.code(), Some(0));
+    let txt = String::from_utf8_lossy(&reason_txt.stdout);
+    assert!(txt.contains("import-cold-load"), "{txt}");
+    assert!(txt.contains("[candidate-reason]"), "{txt}");
+    assert!(txt.contains("blocking-file"), "{txt}");
+
+    let reason_json = bin()
+        .args(["explain", "import-cold-load", "--json"])
+        .output()
+        .expect("explain reason json");
+    assert_eq!(reason_json.status.code(), Some(0));
+    let v: serde_json::Value = serde_json::from_slice(&reason_json.stdout).unwrap();
+    assert_eq!(v["candidateReasons"][0]["reason"], "import-cold-load");
+
+    // 2. Project with: missing third-party module, multiline offload, two sinks on one line,
+    //    multi-hop candidate, and a test file (non-production entry).
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("tests")).unwrap();
+    std::fs::write(
+        dir.path().join("app.py"),
+        concat!(
+            "import asyncio\n",
+            "import importlib\n",
+            "import sqlite3\n",
+            "import nonexistent_pkg_r3\n\n",
+            "def load_mod(name: str):\n",
+            "    return importlib.import_module(name)\n\n",
+            "def query_db(path: str):\n",
+            "    conn = sqlite3.connect(path)\n",
+            "    return conn.execute('SELECT 1').fetchall()\n\n",
+            "async def handler(path: str, name: str):\n",
+            "    rows = query_db(path)\n",
+            "    mod = load_mod(name)\n",
+            "    return rows, mod\n\n",
+            "async def multiline_block(path: str):\n",
+            "    return query_db(\n",
+            "        path,\n",
+            "    )\n",
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("tests/test_app.py"),
+        "import time\n\nasync def test_helper():\n    time.sleep(0.01)\n",
+    )
+    .unwrap();
+
+    // Default output: missing module name shown, first hop of candidate shown, consistent sink counts.
+    let scan = bin().arg(dir.path()).output().expect("scan");
+    assert_eq!(scan.status.code(), Some(1));
+    let out = String::from_utf8_lossy(&scan.stdout);
+    assert!(
+        out.contains("nonexistent_pkg_r3"),
+        "default output must name missing third-party module:\n{out}"
+    );
+    assert!(
+        out.contains("app.py:15  load_mod(name)"),
+        "default candidate output must show editable first hop:\n{out}"
+    );
+    // Top choke, header, and by-entry all agree on 3 sink sites (connect, execute, fetchall).
+    assert!(
+        out.contains("Found 3 sink sites")
+            && out.contains("3 findings, 3 sink sites")
+            && out.contains("3 sink sites)"),
+        "sink site counts must agree across header, by-entry, and Top choke:\n{out}"
+    );
+
+    // `why` matches interior line of a multiline call (`query_db(\n    path,\n)` on lines 19-21).
+    let why_multiline = bin()
+        .args(["why", "app.py:20", "--path"])
+        .arg(dir.path())
+        .output()
+        .expect("why multiline");
+    assert_eq!(why_multiline.status.code(), Some(0));
+    let why_ml_txt = String::from_utf8_lossy(&why_multiline.stdout);
+    assert!(
+        why_ml_txt.contains("multiline_block") && why_ml_txt.contains("query_db(path,)"),
+        "why must match interior line of multiline call and show collapsed snippet:\n{why_ml_txt}"
+    );
+
+    // `why` on clean line in existing file: no misleading path Hint, uses `--include-non-production`
+    // (never `--include-tests`), and JSON includes `complete` and `scope`.
+    let why_clean = bin()
+        .args(["why", "app.py:1", "--path"])
+        .arg(dir.path())
+        .output()
+        .expect("why clean");
+    assert_eq!(why_clean.status.code(), Some(0));
+    let why_txt = String::from_utf8_lossy(&why_clean.stdout);
+    assert!(
+        !why_txt.contains("Hint: paths are reported relative"),
+        "must not print path hint when file exists:\n{why_txt}"
+    );
+    assert!(
+        why_txt.contains("--include-non-production") && !why_txt.contains("--include-tests"),
+        "must suggest --include-non-production, never --include-tests:\n{why_txt}"
+    );
+
+    let why_json = bin()
+        .args(["why", "app.py:11", "--json", "--path"])
+        .arg(dir.path())
+        .output()
+        .expect("why json");
+    assert_eq!(why_json.status.code(), Some(0));
+    let wv: serde_json::Value = serde_json::from_slice(&why_json.stdout).unwrap();
+    assert_eq!(wv["complete"], true);
+    assert!(wv["scope"].is_object());
+
+    // `why` text output omits redundant self-referential `why:` line.
+    let why_hit = bin()
+        .args(["why", "app.py:11", "--path"])
+        .arg(dir.path())
+        .output()
+        .expect("why hit");
+    assert_eq!(why_hit.status.code(), Some(0));
+    let hit_txt = String::from_utf8_lossy(&why_hit.stdout);
+    assert!(
+        !hit_txt.contains("  why: async-doctor why "),
+        "why text must not repeat self-referential why line:\n{hit_txt}"
+    );
+
+    // `--include-non-production` embeds `--include-non-production` in test entry `why` commands.
+    let non_prod = bin()
+        .args(["--include-non-production", "--json"])
+        .arg(dir.path())
+        .output()
+        .expect("scan non-prod");
+    let npv: serde_json::Value = serde_json::from_slice(&non_prod.stdout).unwrap();
+    let test_finding = npv["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["entry"]["file"] == "tests/test_app.py")
+        .expect("test finding");
+    assert!(
+        test_finding["why"]
+            .as_str()
+            .unwrap()
+            .contains("--include-non-production"),
+        "test entry why command must carry --include-non-production: {}",
+        test_finding["why"]
+    );
+}

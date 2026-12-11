@@ -55,35 +55,70 @@ pub fn run_explain(rules: &[String], format: WhyFormat) -> anyhow::Result<ExitCo
         }
         return Ok(ExitCode::from(EXIT_OK as u8));
     }
+    enum ExplainEntry {
+        Rule(&'static async_doctor_rules::RuleDoc),
+        Reason(&'static async_doctor_rules::CandidateReasonDoc),
+    }
+
     let mut resolved = Vec::with_capacity(rules.len());
-    let mut seen: HashSet<&'static str> = HashSet::new();
+    let mut seen_rules: HashSet<&'static str> = HashSet::new();
+    let mut seen_reasons: HashSet<&'static str> = HashSet::new();
     for rule in rules {
-        let Some(doc) = rule_doc(rule) else {
+        if let Some(doc) = rule_doc(rule) {
+            if seen_rules.insert(doc.id) {
+                resolved.push(ExplainEntry::Rule(doc));
+            }
+        } else if let Some(reason_doc) = async_doctor_rules::candidate_reason_doc(rule) {
+            if seen_reasons.insert(reason_doc.reason) {
+                resolved.push(ExplainEntry::Reason(reason_doc));
+            }
+        } else {
             let known: Vec<&str> = async_doctor_rules::RULE_DOCS.iter().map(|r| r.id).collect();
-            bail!("unknown rule `{rule}`.\nKnown rules: {}", known.join(", "));
-        };
-        if seen.insert(doc.id) {
-            resolved.push(doc);
+            let reasons: Vec<&str> = async_doctor_rules::CANDIDATE_REASON_DOCS
+                .iter()
+                .map(|r| r.reason)
+                .collect();
+            bail!(
+                "unknown rule `{rule}`.\nKnown rules: {}\nCandidate reasons: {}",
+                known.join(", "),
+                reasons.join(", ")
+            );
         }
     }
     if matches!(format, WhyFormat::Json) {
-        let docs: Vec<_> = resolved
-            .iter()
-            .map(|doc| rule_doc_json(doc, !doc.fix.is_empty()))
-            .collect();
-        let doc = json!({
+        let mut rule_docs = Vec::new();
+        let mut reason_docs = Vec::new();
+        for entry in &resolved {
+            match entry {
+                ExplainEntry::Rule(doc) => rule_docs.push(rule_doc_json(doc, !doc.fix.is_empty())),
+                ExplainEntry::Reason(r) => reason_docs.push(json!({
+                    "reason": r.reason,
+                    "title": r.title,
+                    "rules": r.rules,
+                    "summary": r.summary,
+                    "body": r.body,
+                })),
+            }
+        }
+        let mut doc = json!({
             "schemaVersion": SCHEMA_VERSION,
-            "rules": docs,
+            "rules": rule_docs,
         });
+        if !reason_docs.is_empty() {
+            doc["candidateReasons"] = json!(reason_docs);
+        }
         crate::write_json_stdout(&doc)?;
         return Ok(ExitCode::from(EXIT_OK as u8));
     }
     let mut out = std::io::stdout().lock();
-    for (idx, doc) in resolved.iter().enumerate() {
+    for (idx, entry) in resolved.iter().enumerate() {
         if idx > 0 {
             writeln!(out, "\n---\n")?;
         }
-        write!(out, "{}", doc.explain_text())?;
+        match entry {
+            ExplainEntry::Rule(doc) => write!(out, "{}", doc.explain_text())?,
+            ExplainEntry::Reason(r) => write!(out, "{}", r.explain_text())?,
+        }
     }
     Ok(ExitCode::from(EXIT_OK as u8))
 }
@@ -131,7 +166,7 @@ pub fn run_why(
     let mut report = async_doctor_ty::scan(&abs_path, &scan_opts)
         .with_context(|| format!("failed to scan `{}`", abs_path.display()))?;
     // Same rewrite and inline-suppression pass the default scan applies.
-    crate::rewrite_why_commands(&mut report, path, python);
+    crate::rewrite_why_commands(&mut report, path, python, include_non_production);
     let scan_root = if abs_path.is_file() {
         abs_path
             .parent()
@@ -161,7 +196,7 @@ pub fn run_why(
             cache_dir: None,
         };
         if let Ok(mut fallback_report) = async_doctor_ty::scan(&abs_path, &fallback_opts) {
-            crate::rewrite_why_commands(&mut fallback_report, path, python);
+            crate::rewrite_why_commands(&mut fallback_report, path, python, include_non_production);
             if let Ok(suppressed) =
                 crate::suppress::apply_scoped(fallback_report, &scan_root, single_file)
             {
@@ -174,7 +209,7 @@ pub fn run_why(
         }
     }
 
-    let mut rule_corrections = BTreeMap::new();
+    let mut rule_corrections: BTreeMap<String, bool> = BTreeMap::new();
     for (rule, fix) in matches
         .findings
         .iter()
@@ -182,7 +217,7 @@ pub fn run_why(
         .chain(matches.candidates.iter().map(|c| (&c.rule, &c.fix)))
         .chain(matches.advice.iter().map(|a| (&a.rule, &a.fix)))
     {
-        *rule_corrections.entry(rule.as_str()).or_insert(false) |= !fix.hint.is_empty();
+        *rule_corrections.entry(rule.clone()).or_insert(false) |= !fix.hint.is_empty();
     }
 
     if matches!(format, WhyFormat::Json) {
@@ -201,6 +236,8 @@ pub fn run_why(
             .collect();
         let mut doc = json!({
             "schemaVersion": SCHEMA_VERSION,
+            "complete": report.complete,
+            "scope": report.scope,
             "location": {
                 "file": file,
                 "line": line,
@@ -222,20 +259,38 @@ pub fn run_why(
         writeln!(
             out,
             "No findings, candidates, or advice touch {file}:{line} under {}.",
-            abs_path.display()
+            scan_root.display()
         )?;
-        writeln!(
-            out,
-            "Hint: paths are reported relative to the scan root; try the path from JSON output."
-        )?;
+        let candidate_path = if Path::new(&file).is_absolute() {
+            Path::new(&file).to_path_buf()
+        } else {
+            scan_root.join(&file)
+        };
+        if !candidate_path.exists() {
+            writeln!(
+                out,
+                "Hint: paths are reported relative to the scan root; try the path from JSON output."
+            )?;
+        }
         if !include_non_production && report.omitted_non_production_entries > 0 {
             writeln!(
                 out,
-                "Note: {} non-production entry/entries (tests/docs/examples) were omitted; rerun with --include-tests if this path is under tests.",
+                "Note: {} non-production entry/entries (tests/docs/examples) were omitted; rerun with --include-non-production if this path is under tests.",
                 report.omitted_non_production_entries
             )?;
         }
         return Ok(ExitCode::from(EXIT_OK as u8));
+    }
+
+    // Suppress redundant self-referential `why: async-doctor why ...` lines inside `why` text output.
+    for f in &mut matches.findings {
+        f.why.clear();
+    }
+    for c in &mut matches.candidates {
+        c.why.clear();
+    }
+    for a in &mut matches.advice {
+        a.why.clear();
     }
 
     if surfaced_from_hidden_unresolved {
@@ -427,13 +482,17 @@ struct SiteMatches {
 fn findings_at(report: &Report, file: &str, line: u32) -> SiteMatches {
     let file_norm = normalize_path(file);
     let touch = |f: &str, l: u32| l == line && paths_equal(f, &file_norm);
+    let touch_step = |s: &ChainStep| {
+        let end = s.end_line.unwrap_or(s.line).max(s.line);
+        line >= s.line && line <= end && paths_equal(&s.file, &file_norm)
+    };
 
     let findings = report
         .findings
         .iter()
         .filter(|f| {
             touch(&f.entry.file, f.entry.line)
-                || f.chain.iter().any(|s| touch(&s.file, s.line))
+                || f.chain.iter().any(touch_step)
                 || why_matches(&f.why, &file_norm, line)
         })
         .cloned()
@@ -443,7 +502,7 @@ fn findings_at(report: &Report, file: &str, line: u32) -> SiteMatches {
         .iter()
         .filter(|c| {
             touch(&c.entry.file, c.entry.line)
-                || c.chain.iter().any(|s| touch(&s.file, s.line))
+                || c.chain.iter().any(touch_step)
                 || why_matches(&c.why, &file_norm, line)
         })
         .cloned()
@@ -453,7 +512,7 @@ fn findings_at(report: &Report, file: &str, line: u32) -> SiteMatches {
         .iter()
         .filter(|a| {
             touch(&a.entry.file, a.entry.line)
-                || a.chain.iter().any(|s| touch(&s.file, s.line))
+                || a.chain.iter().any(touch_step)
                 || why_matches(&a.why, &file_norm, line)
         })
         .cloned()
@@ -483,6 +542,10 @@ fn parse_location(location: &str) -> anyhow::Result<(String, u32)> {
         .unwrap_or(location);
     let location = location
         .split_once(" --python ")
+        .map(|(l, _)| l)
+        .unwrap_or(location);
+    let location = location
+        .split_once(" --include-non-production")
         .map(|(l, _)| l)
         .unwrap_or(location)
         .trim();

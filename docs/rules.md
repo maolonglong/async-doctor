@@ -23,13 +23,15 @@ where it creates a callable or deferred object.
 - An inferred offload wrapper still runs its own pre/postamble on the loop;
   only its worker target is cut. Offload-decorated function bodies stay cut.
   A cut does not prove that cancelling an await stops a running worker.
-- For named sync generators, unambiguous local assignments and aliases are
-  followed at sync loop/comprehension, `yield from`, or proven builtin
-  `list` / `tuple` / `set` / `frozenset` / `sorted` consumption. Creating the
-  generator on a worker does not offload later iteration. An unconditional,
-  awaited worker exhaustion prevents replaying the body in a later loop-side
-  consumption; partial consumption does not. Ambiguous origins, global/nonlocal
-  values, named `next`, and arbitrary consumer methods are not inferred.
+- For sync generators, unambiguous local assignments, aliases, and inline
+  `await to_thread(sync_gen, ...)` expressions are followed at sync
+  loop/comprehension, `yield from`, or proven builtin (`list`, `tuple`, `set`,
+  `frozenset`, `sorted`, `next`, `sum`, `any`, `all`, `min`, `max`, `dict`,
+  `str.join`) consumption. Creating the generator on a worker does not offload
+  later iteration. An unconditional, awaited worker exhaustion prevents
+  replaying the body in a later loop-side consumption; partial consumption does
+  not. Ambiguous origins, global/nonlocal values, and arbitrary consumer methods
+  are not inferred.
 - Typed asyncio loop `call_soon`, `call_later`, `call_at`, and
   `call_soon_threadsafe`, plus asyncio Future/Task `add_done_callback`, run
   callbacks on the loop. `threadsafe` describes submission, not offloading.
@@ -47,9 +49,13 @@ where it creates a callable or deferred object.
 
 ## blocking-socket
 
-Sync socket IO (`recv*`, `send*`, `sendfile`), blocking DNS (`getaddrinfo`),
+Sync socket IO (`recv*`, `send*`, `sendfile`), blocking DNS (`getaddrinfo`,
+`gethostbyname*`, `gethostbyaddr`, `getnameinfo`, `getfqdn`),
 `SSLContext.wrap_socket` / `SSLSocket` handshakes and reads/writes, or sync
-`smtplib` / `ftplib` clients on the loop thread.
+`smtplib` / `ftplib` clients on the loop thread. Passing a literal non-IP
+hostname tuple (e.g. `("localhost", port)`) to non-blocking `sock.sendto` /
+`connect` or `loop.sock_sendto` also reports because CPython resolves it
+synchronously on the event loop.
 
 ## blocking-http
 
@@ -103,15 +109,19 @@ event-loop thread (`subprocess.Popen(...)` construction itself is not a finding)
 
 ## blocking-file
 
-`open`, `io.BufferedReader` / `io.FileIO`, raw fd ops (`os.read` / `write` /
-`pread` / `pwrite` / `fsync` / `fdatasync`), path read/write/mutation
+`open`, `io.BufferedReader` / `io.FileIO`, raw fd ops (`os.open` / `read` /
+`write` / `pread` / `pwrite` / `fsync` / `fdatasync`), path read/write/mutation
 (`pathlib.Path.read_text` / `write_text` / `mkdir` / `unlink` / `rename` /
-`walk` / `touch`), `importlib.resources` `Traversable` reads, `shutil` file and
-archive helpers, directory walks (`os.listdir` / `pathlib.Path.iterdir` / `glob`),
-archives (`zipfile` / `tarfile`), TLS certificate loading (`ssl.create_default_context`,
-`SSLContext.load_default_certs` / `load_verify_locations` / `load_cert_chain`),
-`zoneinfo.ZoneInfo.from_file` / `no_cache` (plus `zoneinfo.ZoneInfo` as a
-`tzdata-cold-load` candidate), and blocking `input()` on the loop.
+`replace` / `walk` / `touch`, `os.replace`), `importlib.resources` `Traversable`
+reads, `importlib.metadata` disk scans (`distributions` / `version` /
+`entry_points` / …; `importlib.import_module` is an `import-cold-load`
+candidate), `shutil` file and archive helpers, directory walks (`os.listdir` /
+`pathlib.Path.iterdir` / `glob`), archives and compressed file streams
+(`zipfile` / `tarfile` / `gzip` / `bz2` / `lzma`), TLS certificate loading
+(`ssl.create_default_context`, `SSLContext.load_default_certs` /
+`load_verify_locations` / `load_cert_chain`), `zoneinfo.ZoneInfo.from_file` /
+`no_cache` (plus `zoneinfo.ZoneInfo` as a `tzdata-cold-load` candidate), and
+blocking `input()` on the loop.
 
 **Notes:**
 
@@ -136,18 +146,19 @@ archives (`zipfile` / `tarfile`), TLS certificate loading (`ssl.create_default_c
   bodies; `await asyncio.to_thread(Cls, ...)` /
   `run_in_executor(None, Cls, ...)` cuts the constructor call as offloaded.
 - In-memory buffers (`io.BytesIO` / `StringIO`, including locals bound to them)
-  are not file IO: `open`/`Image.open` and `zipfile`/`tarfile` opened on those
-  buffers stay clean for pure in-memory ops (`writestr`/`read`/`namelist`/…).
-  Disk-touching methods on a buffer-backed archive (`write(path)`, `extractall`,
-  `add`, …) still report.
+  are not file IO: `open`/`Image.open` and `zipfile`/`tarfile`/`gzip`/`bz2`/`lzma`
+  opened on those buffers stay clean for pure in-memory ops
+  (`writestr`/`read`/`write` on compressed streams/`namelist`/…). Disk-touching
+  methods on a buffer-backed archive (`ZipFile.write(path)`, `extractall`, `add`, …)
+  still report.
 - `open`/`ZipFile` plus later `read`/`write`/`writestr` on the same call-path
   prefix merge into one finding whose `sinkSites` entry and `why` locator point
   at the `open` hop while retaining both hops in `chain[]` (so `async-doctor why`
   matches either line); `SMTP(...).sendmail(...)` on one line likewise.
-- `os.read` / `os.write` stay clean only on pipe fds proven non-blocking:
+- `os.read` / `os.write` stay clean only on pipe/PTY fds proven non-blocking:
   names tuple-unpacked from `os.pipe2(..., os.O_NONBLOCK)` (flag may sit inside
-  a `|` mask or come via `from os import O_NONBLOCK`), or `os.pipe()` fds after
-  `os.set_blocking(fd, False)`. `os.set_blocking(fd, True)`, rebinding,
+  a `|` mask or come via `from os import O_NONBLOCK`), or `os.pipe()` /
+  `pty.openpty()` fds after `os.set_blocking(fd, False)`. `os.set_blocking(fd, True)`, rebinding,
   aliasing (`alias = r` drops the proof on both names), proofs gained only
   inside a possibly-skipped suite (a `for`/`while`/`try` body or an `else`
   clause), branch paths where non-blocking was not proven, `os.open` fds, and
@@ -205,7 +216,8 @@ Sync SQL, document, and KV database drivers (`sqlite3`, `psycopg` / `psycopg2`,
 - `sqlite3.connect(":memory:")` / `uri=True` with `mode=memory` connections,
   cursors derived from them, and `for row in ...` iteration over those
   connections/cursors (`sqlite3.Cursor.__iter__`) stay clean; file-backed
-  connections still report on `connect`, `execute`, and iteration.
+  connections still report on `connect`, `execute`, `close`, and iteration.
+  Sync `sqlalchemy.engine.Engine.dispose` also reports.
 - `AsyncSession.run_sync` runs sync work on a greenlet in the event-loop thread
   — it is **not** a thread offload and is not treated as one.
 - Pure helpers and handle getters do not report: `pymysql.err.*` /
@@ -345,8 +357,9 @@ call expression `fn(...)` in its callable slot (excluding `functools.partial`)
 whose return value is provably not callable (`None`, literal/builtin scalar or
 collection, coroutine/generator, or non-callable project class). Python
 evaluates `fn(...)` eagerly on the event loop before the offload helper is
-entered and then raises `TypeError` on the worker thread. Deduplicated when the
-inner call already emits a `blocking-*` finding through the same offload site.
+entered and then raises `TypeError` on the worker thread. Reported alongside
+`blocking-*` findings when the eagerly evaluated inner call also blocks, since
+it causes both an event-loop stall and a runtime `TypeError`.
 
 ## unawaited-coroutine
 
@@ -363,10 +376,11 @@ to obtain its result. Excludes async generators (`yield`),
 **Advice (correctness)** — never fails the exit code.
 
 A bare `asyncio.create_task(...)`, `loop.create_task(...)`, or
-`asyncio.ensure_future(...)` expression statement discards the returned `Task`.
+`asyncio.ensure_future(...)` expression statement—or a local assignment whose
+variable is never read anywhere in the function—discards the returned `Task`.
 Because the event loop only holds weak references to scheduled tasks, an
 unreferenced task may be garbage-collected mid-execution and any unhandled
-exception goes unobserved. Assigned, awaited, returned, passed-as-argument, or
+exception goes unobserved. Read/awaited/returned/retained tasks and
 `asyncio.TaskGroup.create_task` calls are not reported.
 
 ## ephemeral-async-client

@@ -122,10 +122,23 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         let Expr::Attribute(attr) = call.func.as_ref() else {
             return false;
         };
-        matches!(
+        if !matches!(
             attr.value.as_ref(),
             Expr::Name(n) if self.inherited.nonblocking_socket_vars.contains(n.id.as_str())
-        )
+        ) {
+            return false;
+        }
+        // Even with `setblocking(False)`, passing a hostname tuple `("localhost", port)`
+        // to `sendto` or `connect` synchronously invokes libc `getaddrinfo` on the loop.
+        let addr_arg = match method {
+            "sendto" => call.arguments.args.last(),
+            "connect" => call.arguments.args.first(),
+            _ => None,
+        };
+        if addr_arg.is_some_and(addr_arg_has_literal_hostname) {
+            return false;
+        }
+        true
     }
 
     /// `os.waitpid(pid, WNOHANG)` only polls — never suspends the loop.
@@ -388,6 +401,21 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             _ => false,
         }
     }
+}
+
+/// True when a socket address tuple `(host, port, ...)` passes a literal
+/// non-empty hostname string that is not a numeric IPv4/IPv6 address (e.g.
+/// `("localhost", 7000)`), which forces synchronous libc `getaddrinfo` even
+/// on non-blocking sockets and `loop.sock_sendto`.
+pub(super) fn addr_arg_has_literal_hostname(expr: &Expr) -> bool {
+    let Expr::Tuple(tuple) = expr else {
+        return false;
+    };
+    let Some(Expr::StringLiteral(host)) = tuple.elts.first() else {
+        return false;
+    };
+    let host = host.value.to_str();
+    !host.is_empty() && host.parse::<std::net::IpAddr>().is_err()
 }
 
 /// `os` functions resolve to `posix.*` when imported via `from os import f`

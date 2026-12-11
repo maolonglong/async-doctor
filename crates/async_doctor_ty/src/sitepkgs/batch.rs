@@ -311,6 +311,7 @@ fn edge_to_cached(e: &CallEdge, id_to_external_key: &HashMap<FunctionId, String>
         kind: e.kind,
         file: e.file.clone(),
         line: e.line,
+        end_line: e.end_line,
         text: e.text.clone(),
         conditions: e.conditions.clone(),
         occurrence: e.occurrence,

@@ -158,6 +158,7 @@ mod tests {
                 id: format!("p-{i}"),
                 rule: "offload-has-async-twin".into(),
                 category: AdviceCategory::Performance,
+                actionability: "report-only".into(),
                 entry: Entry {
                     file: "a.py".into(),
                     line: i,
@@ -187,6 +188,7 @@ mod tests {
                 id: format!("c-{i}"),
                 rule: "dangling-task".into(),
                 category: AdviceCategory::Correctness,
+                actionability: "guided-tradeoff".into(),
                 entry: Entry {
                     file: "a.py".into(),
                     line: i,

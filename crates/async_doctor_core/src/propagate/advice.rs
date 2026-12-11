@@ -126,6 +126,7 @@ pub(super) fn collect_offload_twin_advice(
                     caller_fn,
                     e.file.clone(),
                     e.line,
+                    e.end_line,
                     e.text.clone(),
                     resolution_for_edge(facts, e),
                 ));
@@ -139,6 +140,7 @@ pub(super) fn collect_offload_twin_advice(
                 caller_fn,
                 edge.file.clone(),
                 edge.line,
+                edge.end_line,
                 edge.text.clone(),
                 format!(
                     "offload boundary (`{}`); same-package async APIs resolve in the scanned environment: `{twin_label}`",
@@ -177,6 +179,9 @@ pub(super) fn collect_offload_twin_advice(
                 id,
                 rule: rule.to_string(),
                 category: AdviceCategory::Performance,
+                actionability: RuleId::OffloadHasAsyncTwin
+                    .actionability_label()
+                    .to_string(),
                 entry: Entry {
                     file: entry.file.clone(),
                     line: entry.line,

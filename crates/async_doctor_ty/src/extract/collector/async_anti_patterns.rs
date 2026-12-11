@@ -426,3 +426,31 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             })
     }
 }
+
+/// Collect every `Name` loaded anywhere inside a function body (including
+/// nested closures and comprehensions). Used to prove that an assigned local
+/// `task = asyncio.create_task(...)` is never read, awaited, stored, or returned.
+pub(crate) fn collect_loaded_names(body: &[ast::Stmt]) -> rustc_hash::FxHashSet<String> {
+    use ruff_python_ast::visitor::{Visitor, walk_expr};
+
+    struct LoadCollector {
+        names: rustc_hash::FxHashSet<String>,
+    }
+
+    impl<'a> Visitor<'a> for LoadCollector {
+        fn visit_expr(&mut self, expr: &'a Expr) {
+            if let Expr::Name(n) = expr
+                && matches!(n.ctx, ast::ExprContext::Load)
+            {
+                self.names.insert(n.id.as_str().to_string());
+            }
+            walk_expr(self, expr);
+        }
+    }
+
+    let mut collector = LoadCollector {
+        names: rustc_hash::FxHashSet::default(),
+    };
+    collector.visit_body(body);
+    collector.names
+}

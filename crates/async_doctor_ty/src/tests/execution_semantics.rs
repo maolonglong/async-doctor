@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use super::helpers::fixtures_dir;
+use super::helpers::{fixtures_dir, temp_project};
 use crate::scan_path;
 
 #[test]
@@ -448,4 +448,146 @@ async def fd_other_obj_set_blocking_ok():
             "{blocked}: a body-only or aliased-away proof must not survive: {names:?}"
         );
     }
+}
+
+#[test]
+fn round3_eval_blind_spots_inline_offload_gen_udp_dns_lazy_metadata_db_close_and_unused_task() {
+    let dir = temp_project(&[(
+        "app.py",
+        r#"
+import asyncio
+import importlib.metadata
+import socket
+import sqlite3
+import time
+
+def blocking_gen(n: int):
+    for i in range(n):
+        time.sleep(0.01)
+        yield i
+
+async def inline_offload_gen_for():
+    for x in await asyncio.to_thread(blocking_gen, 3):
+        pass
+
+async def inline_offload_gen_next():
+    return next(await asyncio.to_thread(blocking_gen, 3))
+
+async def proper_offloaded_gen_step():
+    gen = await asyncio.to_thread(blocking_gen, 3)
+    return await asyncio.to_thread(next, gen)
+
+async def nonblocking_udp_hostname_blocks():
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setblocking(False)
+    sock.sendto(b"hi", ("localhost", 7000))
+
+async def loop_sock_sendto_hostname_blocks():
+    loop = asyncio.get_running_loop()
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setblocking(False)
+    await loop.sock_sendto(sock, b"hi", ("localhost", 7000))
+
+async def nonblocking_udp_numeric_ip_clean():
+    loop = asyncio.get_running_loop()
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setblocking(False)
+    sock.sendto(b"hi", ("127.0.0.1", 7000))
+    await loop.sock_sendto(sock, b"hi", ("127.0.0.1", 7000))
+
+async def lazy_dist_metadata(dist: importlib.metadata.Distribution):
+    return dist.metadata["Name"]
+
+async def disk_sqlite_close_and_try_finally(db: str):
+    conn = sqlite3.connect(db)
+    try:
+        return conn.execute("SELECT 1").fetchall()
+    finally:
+        conn.close()
+
+async def mem_sqlite_close_clean():
+    conn = sqlite3.connect(":memory:")
+    conn.close()
+
+async def bg():
+    await asyncio.sleep(0)
+
+async def unused_local_task():
+    task = asyncio.create_task(bg())
+
+async def retained_local_task(tasks: set):
+    task = asyncio.create_task(bg())
+    tasks.add(task)
+"#,
+    )]);
+    let report = scan_path(&dir).unwrap();
+    let by_entry_rule: std::collections::BTreeSet<(&str, &str)> = report
+        .findings
+        .iter()
+        .map(|f| (f.entry.name.as_str(), f.rule.as_str()))
+        .collect();
+
+    assert!(by_entry_rule.contains(&("inline_offload_gen_for", "blocking-sleep")));
+    assert!(by_entry_rule.contains(&("inline_offload_gen_next", "blocking-sleep")));
+    assert!(
+        !report
+            .findings
+            .iter()
+            .any(|f| f.entry.name == "proper_offloaded_gen_step"),
+        "offloaded next() must stay clean: {:?}",
+        report.findings
+    );
+
+    assert!(by_entry_rule.contains(&("nonblocking_udp_hostname_blocks", "blocking-socket")));
+    assert!(by_entry_rule.contains(&("loop_sock_sendto_hostname_blocks", "blocking-socket")));
+    assert!(
+        !report
+            .findings
+            .iter()
+            .any(|f| f.entry.name == "nonblocking_udp_numeric_ip_clean"),
+        "numeric IP non-blocking UDP must stay clean: {:?}",
+        report.findings
+    );
+
+    assert!(by_entry_rule.contains(&("lazy_dist_metadata", "blocking-file")));
+    assert!(
+        !report
+            .findings
+            .iter()
+            .any(|f| f.entry.name == "mem_sqlite_close_clean"),
+        "in-memory sqlite close must stay clean: {:?}",
+        report.findings
+    );
+
+    // Pure `try: ... finally: ...` runs unconditionally (not `async-branch`) and flags `conn.close()`.
+    let sqlite_findings: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.entry.name == "disk_sqlite_close_and_try_finally")
+        .collect();
+    assert!(
+        sqlite_findings
+            .iter()
+            .any(|f| f.chain.iter().any(|s| s.text.contains("conn.close()"))),
+        "sqlite3.Connection.close must be flagged: {sqlite_findings:?}"
+    );
+    assert!(
+        sqlite_findings
+            .iter()
+            .all(|f| !f.conditions.iter().any(|c| c == "async-branch")),
+        "try/finally body without except handlers must stay unconditional: {sqlite_findings:?}"
+    );
+
+    // Unused local `task = asyncio.create_task(bg())` triggers `dangling-task`; retained stays clean.
+    let dangling: Vec<&str> = report
+        .advice
+        .iter()
+        .filter(|a| a.rule == "dangling-task")
+        .map(|a| a.entry.name.as_str())
+        .collect();
+    assert!(dangling.contains(&"unused_local_task"), "got: {dangling:?}");
+    assert!(
+        !dangling.contains(&"retained_local_task"),
+        "got: {dangling:?}"
+    );
 }

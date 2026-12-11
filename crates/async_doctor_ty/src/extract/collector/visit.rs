@@ -32,6 +32,8 @@ impl<'a, 'db> Visitor<'a> for CallCollector<'a, 'db> {
                 self.locals.unmodified_params =
                     compute_unmodified_params(&self.locals.param_names, &func.body);
                 self.locals.nonlocal_or_global_names = nonlocal_or_global_names(&func.body);
+                self.locals.loaded_names =
+                    super::async_anti_patterns::collect_loaded_names(&func.body);
                 // Parameters shadow module-level unbounded queue / boto bindings.
                 if self.inherited.shadow_params(&self.locals.param_names) {
                     ext_state_changed = true;
@@ -89,6 +91,11 @@ impl<'a, 'db> Visitor<'a> for CallCollector<'a, 'db> {
                     self.note_local_assign(assign);
                 }
                 walk_stmt(self, stmt);
+                if assign.targets.len() == 1
+                    && let Expr::Name(target) = &assign.targets[0]
+                {
+                    self.maybe_record_unused_assigned_task(target.id.as_str(), &assign.value);
+                }
             }
             Stmt::AnnAssign(ann) => {
                 if ann.value.is_none() {
@@ -111,6 +118,10 @@ impl<'a, 'db> Visitor<'a> for CallCollector<'a, 'db> {
                     self.note_local_binding(n.id.as_str(), value);
                 }
                 walk_stmt(self, stmt);
+                if let (Expr::Name(target), Some(value)) = (ann.target.as_ref(), ann.value.as_ref())
+                {
+                    self.maybe_record_unused_assigned_task(target.id.as_str(), value);
+                }
             }
             Stmt::If(if_stmt) => self.visit_if(if_stmt),
             Stmt::For(for_stmt) => {

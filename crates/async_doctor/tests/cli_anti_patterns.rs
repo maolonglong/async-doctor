@@ -339,7 +339,7 @@ fn sync_for_async_iterable_catches_for_and_comp_and_respects_dual_and_getitem() 
 }
 
 #[test]
-fn eager_offload_call_catches_non_callable_result_and_dedupes_blocking_sink() {
+fn eager_offload_call_catches_non_callable_result_alongside_blocking_sink() {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(
         dir.path().join("app.py"),
@@ -366,7 +366,7 @@ fn eager_offload_call_catches_non_callable_result_and_dedupes_blocking_sink() {
             "    await asyncio.to_thread(mutate_only({}))\n\n",
             "async def bad_instance():\n",
             "    await asyncio.to_thread(NonCallableObj())\n\n",
-            "async def bad_blocking_deduped():\n",
+            "async def bad_blocking_eager():\n",
             "    await asyncio.to_thread(blocking_work())\n\n",
             "async def good_offloads():\n",
             "    await asyncio.to_thread(pure_math, 21)\n",
@@ -390,16 +390,17 @@ fn eager_offload_call_catches_non_callable_result_and_dedupes_blocking_sink() {
         .filter(|f| f["rule"] == "eager-offload-call")
         .filter_map(|f| f["entry"]["name"].as_str())
         .collect();
-    assert_eq!(eager_entries.len(), 3, "got: {findings:#?}");
+    assert_eq!(eager_entries.len(), 4, "got: {findings:#?}");
     assert!(eager_entries.contains(&"bad_scalar"));
     assert!(eager_entries.contains(&"bad_none"));
     assert!(eager_entries.contains(&"bad_instance"));
-    // `blocking_work()` already emits `blocking-sleep` on that offload site — no double report.
-    assert!(!eager_entries.contains(&"bad_blocking_deduped"));
+    // `blocking_work()` both stalls the loop (`blocking-sleep`) AND passes `None`
+    // to `to_thread` (`eager-offload-call` TypeError) — report both distinct bugs.
+    assert!(eager_entries.contains(&"bad_blocking_eager"));
     assert!(
         findings
             .iter()
-            .any(|f| f["entry"]["name"] == "bad_blocking_deduped" && f["rule"] == "blocking-sleep")
+            .any(|f| f["entry"]["name"] == "bad_blocking_eager" && f["rule"] == "blocking-sleep")
     );
     assert!(
         !findings
@@ -657,6 +658,15 @@ fn expanded_async_twins_gate_sqlalchemy_on_greenlet_and_driver_and_support_grpc_
         "expected only grpc.aio availability: {evidence1:#?}"
     );
     assert!(evidence1[0].contains("grpc.aio"));
+    assert_eq!(advice1[0]["actionability"], "report-only");
+
+    let text1 = bin().arg(dir.path()).output().expect("run 1 text");
+    assert_eq!(text1.status.code(), Some(0));
+    let text1_out = String::from_utf8_lossy(&text1.stdout);
+    assert!(
+        text1_out.contains("[advice:offload-has-async-twin] (report-only)"),
+        "offload-has-async-twin must render as (report-only), not (performance):\n{text1_out}"
+    );
 
     // 2. Once `asyncpg` is installed, SQLAlchemy AsyncSession twin advice fires too!
     add_pkg(&sp, "asyncpg", "asyncpg/__init__.py", "");

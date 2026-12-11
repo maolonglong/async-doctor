@@ -254,9 +254,10 @@ fn analyze_materialized(
     report.environment.unresolved_third_party_modules = unresolved_tp_names;
     report.environment.refresh_note();
     if n_tp > 0 {
-        let pattern = crate::environment::ScanEnvironment::missing_third_party_reason(
+        let pattern = crate::environment::ScanEnvironment::missing_third_party_reason_with_modules(
             n_tp,
             report.environment.kind,
+            &report.environment.unresolved_third_party_modules,
         );
         let agg = seed_diag.unresolved_agg.entry(pattern.clone()).or_default();
         agg.0 = n_tp;

@@ -80,6 +80,9 @@ fn collect_offload_stateful_session_advice(ctx: &mut AntiPatternAdviceCtx<'_>) {
                 id,
                 rule: rule.to_string(),
                 category: AdviceCategory::Correctness,
+                actionability: RuleId::OffloadStatefulSession
+                    .actionability_label()
+                    .to_string(),
                 entry: Entry {
                     file: entry.file.clone(),
                     line: entry.line,
@@ -156,6 +159,9 @@ fn collect_useless_local_async_lock_advice(ctx: &mut AntiPatternAdviceCtx<'_>) {
                 id,
                 rule: rule.to_string(),
                 category: AdviceCategory::Correctness,
+                actionability: RuleId::UselessLocalAsyncLock
+                    .actionability_label()
+                    .to_string(),
                 entry: Entry {
                     file: entry.file.clone(),
                     line: entry.line,

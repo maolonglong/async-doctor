@@ -11,8 +11,8 @@ pub use async_twin::{
     ASYNC_TWINS, async_twin_for_sink, is_excluded_from_twin_advice, twin_resolution_symbols,
 };
 pub use docs::{
-    Actionability, DOCS_RULES_BASE, RULE_DOCS, RuleDoc, RuleKind, docs_anchor_for, docs_url_for,
-    rule_doc,
+    Actionability, CANDIDATE_REASON_DOCS, CandidateReasonDoc, DOCS_RULES_BASE, RULE_DOCS, RuleDoc,
+    RuleKind, candidate_reason_doc, docs_anchor_for, docs_url_for, rule_doc,
 };
 pub use stdlib::{STDLIB_SINKS, StdlibSinkTable};
 pub use third_party::{

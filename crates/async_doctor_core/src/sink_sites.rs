@@ -271,7 +271,7 @@ pub fn summarize_entries(findings: &[Finding]) -> Vec<EntrySummary> {
         name: &'a str,
         label: crate::report::EntryLabel,
         finding_count: u32,
-        sites: BTreeSet<(&'a str, u32)>,
+        sites: BTreeSet<(&'a str, &'a str, &'a str, u32)>,
         rules: BTreeSet<&'a str>,
     }
 
@@ -290,7 +290,12 @@ pub fn summarize_entries(findings: &[Finding]) -> Vec<EntrySummary> {
         acc.finding_count += 1;
         acc.rules.insert(f.rule.as_str());
         if let Some((_, sink)) = primary_sink_step(f) {
-            acc.sites.insert((sink.file.as_str(), sink.line));
+            acc.sites.insert((
+                f.rule.as_str(),
+                f.fix.fix_group_id.as_str(),
+                sink.file.as_str(),
+                sink.line,
+            ));
         }
     }
 
@@ -325,7 +330,7 @@ pub fn global_choke_point(findings: &[Finding]) -> Option<GlobalChokePoint> {
     struct HopAcc<'a> {
         findings: u32,
         entries: BTreeSet<(&'a str, &'a str)>,
-        sites: BTreeSet<(&'a str, u32)>,
+        sites: BTreeSet<(&'a str, &'a str, &'a str, u32)>,
         groups: BTreeSet<&'a str>,
         last_f_idx: usize,
     }
@@ -355,7 +360,12 @@ pub fn global_choke_point(findings: &[Finding]) -> Option<GlobalChokePoint> {
             }
             acc.entries
                 .insert((f.entry.file.as_str(), f.entry.name.as_str()));
-            acc.sites.insert((sink_step.file.as_str(), sink_step.line));
+            acc.sites.insert((
+                f.rule.as_str(),
+                f.fix.fix_group_id.as_str(),
+                sink_step.file.as_str(),
+                sink_step.line,
+            ));
             acc.groups.insert(f.fix.fix_group_id.as_str());
         }
     }
@@ -411,6 +421,7 @@ mod tests {
                 .map(|(f, l, t)| ChainStep {
                     file: (*f).into(),
                     line: *l,
+                    end_line: None,
                     text: (*t).into(),
                     third_party: false,
                     package: None,

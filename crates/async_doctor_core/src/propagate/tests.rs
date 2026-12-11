@@ -108,6 +108,7 @@ fn edge(
         callee,
         file: "a.py".into(),
         line,
+        end_line: line,
         text: text.into(),
         kind: CallKind::Call,
         conditions,
@@ -136,7 +137,11 @@ fn hop_text_truncates_to_first_line() {
         super::grade::truncate_hop_text(
             "self.request(\n            \"GET\",\n            url,\n        )"
         ),
-        "self.request("
+        "self.request(\"GET\", url,)"
+    );
+    assert_eq!(
+        super::grade::truncate_hop_text("first_line()\nsecond_line()"),
+        "first_line()"
     );
     assert_eq!(super::grade::truncate_hop_text("  \n  fn()  \n"), "fn()");
     assert_eq!(super::grade::truncate_hop_text("single"), "single");

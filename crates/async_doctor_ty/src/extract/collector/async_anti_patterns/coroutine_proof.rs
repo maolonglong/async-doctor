@@ -382,6 +382,35 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         );
     }
 
+    /// Record `dangling-task` when `task = asyncio.create_task(...)` assigns to a
+    /// local variable that is never read anywhere in the enclosing function body.
+    pub(crate) fn maybe_record_unused_assigned_task(&mut self, target_name: &str, value: &Expr) {
+        let Some(caller) = self.locals.current_fn else {
+            return;
+        };
+        if self.depths.dead > 0
+            || self.in_lambda
+            || self.depths.off_loop_thread > 0
+            || self.locals.loaded_names.contains(target_name)
+            || self.locals.nonlocal_or_global_names.contains(target_name)
+        {
+            return;
+        }
+        let Expr::Call(call) = value else {
+            return;
+        };
+        if !self.is_dangling_task_call(call) {
+            return;
+        }
+        self.push_edge(
+            caller,
+            CalleeRef::AntiPattern(AntiPatternSite::DanglingTask),
+            call.range(),
+            CallKind::Call,
+            super::super::CallEdgeDraft::non_coro(),
+        );
+    }
+
     fn is_dangling_task_call(&mut self, call: &ast::ExprCall) -> bool {
         if let Some(q) = self.external_qualname(&call.func) {
             if matches!(

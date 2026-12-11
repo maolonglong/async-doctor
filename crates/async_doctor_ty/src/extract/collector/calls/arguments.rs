@@ -402,7 +402,30 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         let Some(caller) = self.locals.current_fn else {
             return;
         };
-        if self.depths.dead > 0 || self.index.property_defs.is_empty() {
+        if self.depths.dead > 0 {
+            return;
+        }
+        // Lazy disk-reading properties on `importlib.metadata.Distribution` / `PathDistribution`.
+        if matches!(
+            attr.attr.as_str(),
+            "metadata" | "version" | "requires" | "files" | "entry_points"
+        ) && let Some(recv_ty) = self.type_instance_qualname(&attr.value)
+            && (recv_ty.starts_with("importlib.metadata.")
+                || recv_ty.starts_with("importlib_metadata."))
+            && recv_ty.ends_with("Distribution")
+        {
+            self.push_edge(
+                caller,
+                CalleeRef::External {
+                    qualname: format!("importlib.metadata.Distribution.{}", attr.attr.as_str()),
+                },
+                attr.range(),
+                CallKind::PropertyGet,
+                super::super::CallEdgeDraft::non_coro(),
+            );
+            return;
+        }
+        if self.index.property_defs.is_empty() {
             return;
         }
         if self

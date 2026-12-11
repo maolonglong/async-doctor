@@ -552,7 +552,18 @@ fn write_candidate_compact(
     if expand {
         write_chain(out, &candidate.chain, "    ", true, pal)?;
     } else if let Some(last) = candidate.chain.last() {
-        let hops = if candidate.chain.len() > 1 {
+        // Show the first editable call hop when multi-hop so the user sees the
+        // project call site without having to pass --expand or run `why`.
+        if candidate.chain.len() > 1 {
+            let first = &candidate.chain[0];
+            let first_call = truncate_call(&first.text, 64);
+            writeln!(
+                out,
+                "    {dim}├─ {dim:#}{loc}{}:{}{loc:#}  {first_call}",
+                first.file, first.line
+            )?;
+        }
+        let hops = if candidate.chain.len() > 2 {
             "… → "
         } else {
             ""

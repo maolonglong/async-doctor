@@ -29,6 +29,7 @@ fn cache_roundtrip_atomic_and_keyed() {
                 kind: CallKind::Call,
                 file: "site-packages/demo/mod.py".into(),
                 line: 2,
+                end_line: 2,
                 text: "time.sleep(1)".into(),
                 conditions: vec![ConditionTag::Unconditional, ConditionTag::AllPaths],
                 occurrence: 0,

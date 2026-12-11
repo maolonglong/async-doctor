@@ -139,13 +139,36 @@ impl ScanEnvironment {
     /// Wording follows whether a project venv is already active — do not tell
     /// the user to "run in the project venv" when they already are.
     pub fn missing_third_party_reason(n: u32, kind: EnvironmentKind) -> String {
+        Self::missing_third_party_reason_with_modules(n, kind, &[])
+    }
+
+    /// Reason string for the location-less missing-third-party aggregate,
+    /// including concrete missing top-level module names when available.
+    pub fn missing_third_party_reason_with_modules(
+        n: u32,
+        kind: EnvironmentKind,
+        modules: &[String],
+    ) -> String {
+        const MAX_SHOWN: usize = 5;
+        let noun = if n == 1 { "module" } else { "modules" };
+        let mod_suffix = if modules.is_empty() {
+            String::new()
+        } else {
+            let shown: Vec<&str> = modules.iter().take(MAX_SHOWN).map(String::as_str).collect();
+            let extra = (n as usize).saturating_sub(shown.len());
+            if extra > 0 {
+                format!(" ({}, +{extra} more)", shown.join(", "))
+            } else {
+                format!(" ({})", shown.join(", "))
+            }
+        };
         match kind {
             EnvironmentKind::Venv => format!(
-                "{n} third-party modules not installed in the active venv; \
+                "{n} third-party {noun} not installed in the active venv{mod_suffix}; \
                  install the project's deps/extras"
             ),
             EnvironmentKind::System | EnvironmentKind::None => {
-                format!("{n} third-party modules not installed; run in the project venv")
+                format!("{n} third-party {noun} not installed{mod_suffix}; run in the project venv")
             }
         }
     }

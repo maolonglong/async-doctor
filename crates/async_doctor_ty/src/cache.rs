@@ -78,7 +78,17 @@ use serde::{Deserialize, Serialize};
 /// candidate, `pty.openpty()` non-blocking fd tracking, ternary `Expr::If`
 /// branch/dead tagging, protocol-error step resolution labels, non-production
 /// sync-caller filtering, and additive `entrySummaries` / `suppressed*` fields.
-pub const CACHE_SCHEMA_VERSION: u32 = 36;
+/// v37: `urllib.request.OpenerDirector.open`, complete `socket` DNS lookups,
+/// `os.open`/`os.replace`, `gzip`/`bz2`/`lzma` streams with `BytesIO` buffer
+/// precision, `importlib.metadata` / `importlib.import_module` rules, and
+/// context-manager dunder exclusion on sync `requests`/`httpx`/`httpx2` clients.
+/// v38: `CachedEdge.end_line` / `ChainStep.end_line`, inline offloaded sync
+/// generator consumption, non-blocking UDP literal-hostname DNS detection,
+/// lazy `importlib.metadata.Distribution` property sinks, `sqlite3.Connection.close` /
+/// `sqlalchemy.engine.Engine.dispose`, unused-local `dangling-task`, `try/finally`
+/// branch precision, `eager-offload-call` preservation alongside blocking sinks,
+/// and `Advice.actionability`.
+pub const CACHE_SCHEMA_VERSION: u32 = 38;
 
 /// Tool version embedded in the cache path (from this crate's Cargo.toml).
 pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -200,6 +210,8 @@ pub struct CachedEdge {
     #[serde(default)]
     pub file: String,
     pub line: u32,
+    #[serde(default)]
+    pub end_line: u32,
     pub text: String,
     pub conditions: Vec<ConditionTag>,
     pub occurrence: u32,

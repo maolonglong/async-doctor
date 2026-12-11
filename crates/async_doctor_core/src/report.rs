@@ -66,6 +66,9 @@ pub struct Location {
 pub struct ChainStep {
     pub file: String,
     pub line: u32,
+    /// Closing 1-based line when this hop spans multiple lines (omitted when single-line).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_line: Option<u32>,
     pub text: String,
     /// True when this hop is inside a followed third-party (site-packages) function.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -84,6 +87,7 @@ impl ChainStep {
         Self {
             file,
             line,
+            end_line: None,
             text,
             third_party: false,
             package: None,
@@ -95,11 +99,17 @@ impl ChainStep {
         Self {
             file,
             line,
+            end_line: None,
             text,
             third_party: true,
             package,
             resolution: String::new(),
         }
+    }
+
+    pub fn with_end_line(mut self, end_line: u32) -> Self {
+        self.end_line = (end_line > self.line).then_some(end_line);
+        self
     }
 
     pub fn with_resolution(mut self, resolution: impl Into<String>) -> Self {
@@ -188,6 +198,9 @@ pub struct Advice {
     pub id: String,
     pub rule: String,
     pub category: AdviceCategory,
+    /// Agent actionability tier (`local-fix`, `guided-tradeoff`, or `report-only`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub actionability: String,
     pub entry: Entry,
     pub chain: Vec<ChainStep>,
     pub fix: Fix,
@@ -557,6 +570,7 @@ mod tests {
             id: "a".into(),
             rule: "offload-has-async-twin".into(),
             category: AdviceCategory::Performance,
+            actionability: "report-only".into(),
             entry: Entry {
                 file: "a.py".into(),
                 line: 1,

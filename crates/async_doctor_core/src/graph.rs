@@ -221,6 +221,8 @@ pub struct CallEdge {
     pub callee: CalleeRef,
     pub file: String,
     pub line: u32,
+    /// Closing 1-based line when the call spans multiple lines (`0` or `<= line` = single-line).
+    pub end_line: u32,
     /// Source text of the call (or `with`/`for` site).
     pub text: String,
     pub kind: CallKind,

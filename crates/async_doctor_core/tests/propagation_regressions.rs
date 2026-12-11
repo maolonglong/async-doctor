@@ -85,6 +85,7 @@ fn edge(
         callee,
         file: file.into(),
         line,
+        end_line: line,
         text: text.into(),
         kind: CallKind::Call,
         conditions,

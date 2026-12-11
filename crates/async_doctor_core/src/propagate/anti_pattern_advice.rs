@@ -97,6 +97,7 @@ fn collect_dangling_task_advice(ctx: &mut AntiPatternAdviceCtx<'_>) {
                 id,
                 rule: rule.to_string(),
                 category: AdviceCategory::Correctness,
+                actionability: RuleId::DanglingTask.actionability_label().to_string(),
                 entry: Entry {
                     file: entry.file.clone(),
                     line: entry.line,
@@ -179,6 +180,9 @@ fn collect_ephemeral_async_client_advice(ctx: &mut AntiPatternAdviceCtx<'_>) {
                 id,
                 rule: rule.to_string(),
                 category: AdviceCategory::Performance,
+                actionability: RuleId::EphemeralAsyncClient
+                    .actionability_label()
+                    .to_string(),
                 entry: Entry {
                     file: entry.file.clone(),
                     line: entry.line,
@@ -257,6 +261,7 @@ fn collect_shared_async_session_advice(ctx: &mut AntiPatternAdviceCtx<'_>) {
                 id,
                 rule: rule.to_string(),
                 category: AdviceCategory::Correctness,
+                actionability: RuleId::SharedAsyncSession.actionability_label().to_string(),
                 entry: Entry {
                     file: entry.file.clone(),
                     line: entry.line,
@@ -294,6 +299,7 @@ pub(super) fn build_advice_chain(
             caller_fn,
             e.file.clone(),
             e.line,
+            e.end_line,
             e.text.clone(),
             resolution_for_edge(facts, e),
         ));
@@ -306,6 +312,7 @@ pub(super) fn build_advice_chain(
         caller_fn,
         edge.file.clone(),
         edge.line,
+        edge.end_line,
         edge.text.clone(),
         terminal_resolution,
     ));

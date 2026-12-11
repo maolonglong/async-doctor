@@ -527,6 +527,7 @@ fn wanted_scoped_cross_probes_and_disjoint_flush_union() {
         kind: CallKind::Call,
         file: "site-packages/pkg1/__init__.py".into(),
         line: 11,
+        end_line: 11,
         text: "fn_x()".into(),
         conditions: vec![ConditionTag::Unconditional],
         occurrence: 0,

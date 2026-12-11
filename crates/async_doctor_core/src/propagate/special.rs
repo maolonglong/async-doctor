@@ -165,6 +165,7 @@ pub(super) fn collect_offload_coroutine_findings(ctx: &mut SpecialFindingCtx<'_>
                     caller_fn,
                     e.file.clone(),
                     e.line,
+                    e.end_line,
                     e.text.clone(),
                     resolution_for_edge(facts, e),
                 ));
@@ -178,6 +179,7 @@ pub(super) fn collect_offload_coroutine_findings(ctx: &mut SpecialFindingCtx<'_>
                 caller_fn,
                 edge.file.clone(),
                 edge.line,
+                edge.end_line,
                 edge.text.clone(),
                 format!(
                     "offload of async def (`{}`) — coroutine never runs",
@@ -275,20 +277,10 @@ pub(super) fn collect_eager_offload_findings(
                 continue;
             }
 
-            // Avoid double-reporting when the eagerly evaluated argument already
-            // produced a blocking-* finding through this offload site.
-            let already_reported = existing_findings.iter().any(|f| {
-                f.entry.file == entry.file
-                    && f.entry.line == entry.line
-                    && f.entry.name == entry.qualname
-                    && f.chain.iter().any(|step| {
-                        step.file == edge.file
-                            && (step.line == edge.line || inner_line == Some(step.line))
-                    })
-            });
-            if already_reported {
-                continue;
-            }
+            // Keep `eager-offload-call` even when the eagerly evaluated inner call
+            // also triggers a `blocking-*` finding: the two report distinct bugs
+            // (event-loop stall vs guaranteed TypeError on a non-callable result).
+            let _ = (existing_findings, inner_line);
 
             let mut chain_steps = Vec::new();
             let mut chain_qualnames = Vec::new();
@@ -300,6 +292,7 @@ pub(super) fn collect_eager_offload_findings(
                     caller_fn,
                     e.file.clone(),
                     e.line,
+                    e.end_line,
                     e.text.clone(),
                     resolution_for_edge(facts, e),
                 ));
@@ -313,6 +306,7 @@ pub(super) fn collect_eager_offload_findings(
                 caller_fn,
                 edge.file.clone(),
                 edge.line,
+                edge.end_line,
                 edge.text.clone(),
                 format!(
                     "eager call in `{offload_name}` callable slot — runs on event loop and passes non-callable result"

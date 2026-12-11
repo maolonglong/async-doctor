@@ -275,6 +275,7 @@ fn materialize_higher_order_in_place(out: &mut ProjectFacts) {
                 callee: CalleeRef::Project(fid),
                 file: param_edge.file.clone(),
                 line: param_edge.line,
+                end_line: param_edge.end_line,
                 text: param_edge.text.clone(),
                 kind: param_edge.kind,
                 conditions: param_edge.conditions.clone(),
