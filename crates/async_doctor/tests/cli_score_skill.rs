@@ -348,8 +348,8 @@ fn why_subcommand_matches_constructor_init_and_with_open_write_lines() {
             .expect("run why");
         assert_eq!(
             out.status.code(),
-            Some(1),
-            "expected `why app.py:{line}` to match a finding (exit 1), stderr={}",
+            Some(0),
+            "expected `why app.py:{line}` to succeed (exit 0), stderr={}",
             String::from_utf8_lossy(&out.stderr)
         );
         let stdout = String::from_utf8_lossy(&out.stdout);

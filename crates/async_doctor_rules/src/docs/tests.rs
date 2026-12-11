@@ -74,22 +74,40 @@ fn only_async_only_protocol_rules_offer_local_corrections() {
         assert!(!doc.summary.is_empty(), "{} needs a summary", doc.id);
         assert!(!doc.body.is_empty(), "{} needs an explanation", doc.id);
         assert!(!doc.check.is_empty(), "{} needs pre-edit checks", doc.id);
+        assert!(
+            !doc.do_not.is_empty(),
+            "{} needs explicit Do-not guardrails",
+            doc.id
+        );
         let text = doc.explain_text();
         assert!(
             text.contains(doc.kind.evidence_boundary()),
             "{}: {text}",
             doc.id
         );
+        assert!(
+            text.contains(&format!("[{}]", doc.actionability.label())),
+            "{}: {text}",
+            doc.id
+        );
         assert!(text.contains("Check before editing"), "{}: {text}", doc.id);
+        assert!(text.contains("Do not"), "{}: {text}", doc.id);
         let protocol = match doc.id {
             "sync-with-async-cm" => "async with",
             "sync-for-async-iterable" => "async for",
             _ => {
+                assert_ne!(
+                    doc.actionability,
+                    Actionability::LocalFix,
+                    "{} must not claim local-fix actionability",
+                    doc.id
+                );
                 assert!(doc.fix.is_empty(), "{} must not prescribe a repair", doc.id);
                 assert!(!text.contains("How to fix"), "{}: {text}", doc.id);
                 continue;
             }
         };
+        assert_eq!(doc.actionability, Actionability::LocalFix);
         assert!(doc.fix.contains(protocol), "{}: {}", doc.id, doc.fix);
         assert!(doc.fix.contains("same object"), "{}: {}", doc.id, doc.fix);
         assert!(text.contains("How to fix"), "{}: {text}", doc.id);

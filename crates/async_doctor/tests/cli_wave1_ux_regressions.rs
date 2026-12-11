@@ -177,7 +177,7 @@ fn why_deduplicates_rule_docs_and_caps_chains_over_five_unless_expand() {
         .arg(tmp.path())
         .output()
         .expect("run why");
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.status.code(), Some(0));
     let stdout = String::from_utf8_lossy(&out.stdout);
     let url_needle =
         "https://github.com/maolonglong/async-doctor/blob/main/docs/rules.md#blocking-sleep";
@@ -204,7 +204,7 @@ fn why_deduplicates_rule_docs_and_caps_chains_over_five_unless_expand() {
         .arg(tmp.path())
         .output()
         .expect("run why --expand");
-    assert_eq!(exp_out.status.code(), Some(1));
+    assert_eq!(exp_out.status.code(), Some(0));
     let exp_stdout = String::from_utf8_lossy(&exp_out.stdout);
     assert_eq!(exp_stdout.matches("Hop resolution:").count(), 8);
     assert!(!exp_stdout.contains("more entries (pass --expand"));
@@ -216,7 +216,7 @@ fn why_deduplicates_rule_docs_and_caps_chains_over_five_unless_expand() {
         .arg(tmp.path())
         .output()
         .expect("run why json");
-    assert_eq!(json_out.status.code(), Some(1));
+    assert_eq!(json_out.status.code(), Some(0));
     let jv: Value = serde_json::from_slice(&json_out.stdout).expect("why json");
     assert_eq!(jv["schemaVersion"], 2);
     assert_eq!(jv["findings"].as_array().unwrap().len(), 8);

@@ -339,6 +339,9 @@ pub(crate) fn write_finding_indented(
 ) -> anyhow::Result<()> {
     writeln!(out, "{indent}{}", entry_headline(finding))?;
     write_chain(out, &finding.chain, indent, false)?;
+    if !finding.conditions.is_empty() {
+        writeln!(out, "{indent}conditions: {}", finding.conditions.join(", "))?;
+    }
     Ok(())
 }
 

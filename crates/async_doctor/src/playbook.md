@@ -1,133 +1,94 @@
 # async-doctor triage playbook
 
-Use this for a full audit or fix pass over async-doctor diagnostics. Work the
-steps in order; each ends on a **Done when** line that must hold before the
-next step starts. Throughout, the user's existing working-tree changes stay as
-they are: you edit and undo only agent-owned hunks.
+Use this for a full audit or fix pass over async-doctor diagnostics. Keep the
+user's existing working-tree changes intact: edit and undo only agent-owned
+hunks. Do not run `git restore`, `git checkout --`, or `git reset` on a dirty
+tree.
 
-## 1. Pin the scanner and scope
+## 1. Baseline in one pass
 
-- Run `async-doctor --version`. Use that one executable, or
-  `uvx async-doctor@<version>`, for every scan, `why`, `explain`, and rescan
-  in this run.
-- Activate the project virtualenv (or pass `--python <venv>`) and work from the
-  repository or package root, so third-party imports and cross-module callers
-  resolve. A single-file scan diagnoses one site; it does not audit callers.
-- Choose the scope: the whole project (`.`), or the user's change
-  (`--changed`, or `--changed=<ref>` for an explicit base).
-- Record the files `git status --porcelain` already lists as changed.
+1. Pin one scanner binary (`async-doctor --version`) and keep it for rescans.
+2. Activate the project virtualenv (or pass `--python <venv>`) from the
+   repository or package root.
+3. Run one JSON scan (`--fail-on none`) and record `toolVersion`, `complete`,
+   `scope.status`, `environment.note`, and pre-existing repo test/lint results:
+   `async-doctor --format json --fail-on none [--changed] .`
+   - If `scope.status == "skipped"`, report skipped and stop unless the user
+     wants a full scan.
+   - If `complete == false` or `environment.note` reports missing packages, fix
+     the environment first or carry the coverage gap into the final report.
+4. Fetch all rule guardrails in **one** batched command for the unique rules in
+   `findings`, `advice`, and `candidates`:
+   `async-doctor explain <rule1> <rule2> ...`
+   Call `async-doctor why <file:line> --path . --format json` only for sites
+   where the chain or suppression behavior is still ambiguous (`why` exits 0 on
+   valid queries).
 
-**Done when** the version, scope, and pre-existing changed files are recorded.
-
-## 2. Establish the baseline
-
-- Save the initial report in a fresh directory:
-  `RUN_DIR="$(mktemp -d)"; async-doctor --format json --fail-on none [--changed] . > "$RUN_DIR/initial.json"`.
-  Exit 2 is a tool error printed on stderr: stop and report it.
-- Confirm `toolVersion` matches step 1 and `schemaVersion` is `2`.
-- Name the coverage from the report:
-  - **skipped**: `scope.status` is `skipped`. Nothing was analyzed. Report
-    "skipped" and stop unless the user wants a whole-project scan.
-  - **partial**: `complete` is false, or `environment.note` /
-    `environment.unresolvedThirdPartyModules` is present. Fix the environment
-    and rescan when you can; otherwise carry the gap into the report.
-  - **full-fallback**: `scope.status` is `full-fallback`; no git base
-    resolved, so the whole project was reported.
-  - **complete**: none of the above.
-- Run the repository's own test, type, and lint commands once and record
-  their failures, so a later failure can be attributed to your edit or not.
-
-**Done when** `initial.json` is saved, its coverage is named with the reason,
-and pre-existing check failures are recorded.
-
-## 3. Build work items
+## 2. Group and prioritize work items
 
 - One work item per `fix.fixGroupId` among `findings`. Use `sinkSites`
-  (`chokePointFile` / `chokePointLine`) to choose where to read first; their
-  counts describe reachability, not how many findings one edit clears.
-- Order: protocol rules (runtime errors) first, then blocking rules. List the
-  kinds with `async-doctor explain`.
-- `candidates` and `advice` never fail the run. Record them as observations
-  unless inspection in step 4 establishes a defect.
+  (`chokePointFile` / `chokePointLine` and `syncCallerCount`) to pick where to
+  read first.
+- Order: protocol errors (`local-fix` then `report-only`) before blocking IO.
+- `candidates` and `advice` never fail exit code. Treat them as **Observation**
+  unless code inspection proves a real correctness defect or measured problem.
 
-**Done when** every finding belongs to exactly one ordered work item.
+## 3. Decide every work item against its actionability tier
 
-## 4. Decide each work item
+Check the code for operation intent, sync + async callers (including exported
+APIs, CLIs, and tests beyond `syncCallerCount`), resource/transaction lifetime,
+cancellation policy, and the installed library's contract.
 
-1. Read the evidence: `async-doctor why <file:line> --path . --format json`
-   for the chains, and `async-doctor explain <rule>` for **What this proves**
-   and **Check before editing**.
-2. Establish every check from code you read:
-   - the operation's intent;
-   - its sync and async callers, including exported APIs, CLI entrypoints,
-     background threads, and dynamic integrations (`syncCallerCount` and
-     `sampleSyncCaller` cover only the analyzed graph);
-   - resource ownership, transaction scope, thread and loop affinity,
-     cancellation, and timeouts. For a call such as `session.execute`, trace
-     where the handle is created, committed or rolled back, and closed;
-   - the installed library's contract, read from its source or docs in the
-     scanned site-packages.
-3. Record one outcome with its evidence (files and lines read, commands run):
-   - **Confirmed**: the checks establish the problem, and a repair fits the
-     intent, callers, ownership, and contracts you inspected.
-   - **Withheld**: the problem is real, but no repair is established. Name the
-     missing evidence.
-   - **Needs evidence**: a named fact is still unknown. Say whether this run
-     can collect it.
-   - **Rejected**: the diagnosis does not hold for this code. False positives
-     are async-doctor bugs: keep the code and draft an issue for the user to
-     file at https://github.com/maolonglong/async-doctor/issues, with the
-     `why --format json` output and a minimal reproduction.
-   - **Waived**: the problem is real and intentional. Add
-     `# async-doctor: ignore[<rule>]: <reason>` on that statement, with a
-     reason that names the evidence.
-   - **Observation**: advice or a candidate, recorded without claiming a defect.
+Follow every `Do not` guardrail from `async-doctor explain`:
 
-A repair is justified per work item. Thread offload (`asyncio.to_thread`,
-executors) and async client or driver migration are both repairs that need the
-step-2 evidence; neither is a default. A non-empty `fix.hint` appears only on
-`sync-with-async-cm` and `sync-for-async-iterable`, as a correction on the same
-object inside an already-async function.
+- **No reflexive `asyncio.to_thread`**:
+  - In FastAPI/Starlette, check whether a pure-sync `async def` route should be
+    a plain `def` route (AnyIO threadpool) before wrapping calls in `to_thread`.
+  - Never wrap `@functools.lru_cache` / `@functools.cache` or one-time startup
+    config reads in per-request `asyncio.to_thread`; preload at startup or
+    waive with `# async-doctor: ignore[blocking-file]: <reason>`.
+  - Never pass a main-thread `sqlite3.Connection` or `sqlalchemy.orm.Session`
+    across threads; keep open/query/commit/close on one thread or use an async
+    driver/session.
+  - Do not assume `to_thread` unblocks pure-Python CPU work (GIL) or kills a
+    long-running subprocess on cancellation.
+- **No silent behavioral regressions**:
+  - Do not replace fire-and-forget `asyncio.create_task(...)` (`dangling-task`)
+    with inline `await` on a request hot path unless coupling that latency and
+    failure into the response is intended; prefer a retained task set,
+    `BackgroundTasks`, or a lifespan `TaskGroup`.
+  - Do not hoist an `AsyncClient` / `ClientSession` with per-request `headers`,
+    `cookies`, `auth`, or proxies into a shared singleton (cookie jars leak
+    across users).
+  - Do not rewrite a working, already-offloaded sync client solely to clear
+    `offload-has-async-twin`.
 
-**Done when** every work item has one outcome and its evidence.
+Assign each work item **one** explicit outcome with file:line evidence:
 
-## 5. Edit
+- **Confirmed**: proven problem and a behavior-preserving repair fits callers,
+  ownership, and contracts.
+- **Waived**: real behavior that is intentional (e.g., one-time startup/cached
+  read or bounded legacy call). Add `# async-doctor: ignore[<rule>]: <reason>`
+  naming the concrete evidence.
+- **Withheld**: real problem, but fixing it requires an architectural or
+  product decision (API signature change, cancellation contract, session
+  ownership, dependency migration). Leave code unchanged and state the decision
+  needed.
+- **Needs evidence**: a concrete unknown remains; name it.
+- **Rejected**: false positive in async-doctor; leave code unchanged and note a
+  minimal repro for https://github.com/maolonglong/async-doctor/issues.
+- **Observation**: candidate or advice recorded without claiming a defect.
 
-- For each **Confirmed** item, make the smallest change that resolves the root
-  cause for the whole work item, keeping public interfaces and caller
-  contracts.
-- Converting `def` to `async def` changes every caller: update or verify each.
-- Undo by reversing your own hunks. On a dirty tree, `git restore`,
-  `git checkout --`, and `git reset` would discard user work; leave them out.
+## 4. Edit, verify, and report
 
-**Done when** every Confirmed item has its edit and the diff contains only
-agent-owned hunks.
-
-## 6. Verify
-
-- Rescan with the same executable and scope: each Confirmed item's diagnostic
-  is gone.
-- Scan the whole project from the root: no new finding appeared elsewhere,
-  such as a blocking call moved into another async path.
-- Run focused tests for the changed behaviour and the step-2 repository
-  checks; a failure counts against the edit only when it is new.
-- Mark any check that could not run as **not run**.
-
-**Done when** both scans and every check have a recorded result.
-
-## 7. Report
-
-- Scanner version, scope and base, coverage.
-- Work items grouped by outcome, each with `file:line` and evidence; missing
-  facts for Withheld and Needs evidence.
-- Changed files, checks run, checks not run, findings that remain.
-
-A skipped or partial scan, or a withheld repair, is reported as exactly that.
-
-## Stop conditions
-
-- Uncertainty about one work item makes it **Needs evidence**; continue with
-  the others.
-- Stop the whole run when coverage cannot be established (tool error, an
-  environment you cannot fix) or when an edit would overlap the user's
-  uncommitted changes. Report what was done up to that point.
+1. Apply the smallest root-cause edit for each **Confirmed** item and inline
+   ignore for each **Waived** item. If converting `def` to `async def`, verify
+   every caller.
+2. Rescan with the same executable and scope, plus a whole-project scan to
+   confirm no new findings were introduced elsewhere.
+3. Run focused tests and the repository's existing test/lint suite; mark any
+   unrun check as **not run**.
+4. Report: scanner version, scope and coverage, work items grouped by outcome
+   (**Confirmed**, **Waived**, **Withheld**, **Needs evidence**, **Rejected**,
+   **Observation**) with evidence, changed files, checks run, and remaining
+   findings.

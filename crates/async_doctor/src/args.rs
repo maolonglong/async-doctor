@@ -123,10 +123,10 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
-    /// Print a rule's explanation, evidence boundary, and pre-edit checks; list rules when no id is given.
+    /// Print one or more rules' explanation, evidence boundary, pre-edit checks, and Do-not guardrails; list rules when no id is given.
     Explain {
-        /// Rule id or docs anchor (`blocking-sleep` or `#blocking-sleep`).
-        rule: Option<String>,
+        /// Rule ids or docs anchors (`blocking-sleep` or `#blocking-sleep`).
+        rules: Vec<String>,
     },
     /// Explain findings that touch a file:line site (re-scans the project).
     Why {

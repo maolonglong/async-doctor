@@ -337,7 +337,7 @@ async def active_route() -> None:
         .arg(&project_root)
         .output()
         .expect("run why active");
-    assert_eq!(act_out.status.code(), Some(1));
+    assert_eq!(act_out.status.code(), Some(0));
     let act_json: Value = serde_json::from_slice(&act_out.stdout).expect("why json");
     assert_eq!(act_json["location"]["file"], "sub dir/api routes.py");
     assert_eq!(act_json["location"]["line"], 7);

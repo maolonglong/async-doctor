@@ -1,9 +1,10 @@
 # async-doctor rules
 
 Stable rule ids for findings, candidates, and advice. This page owns detection
-scope. `async-doctor explain <rule-id>` owns the agent-facing guidance: the
-rule's kind, what its diagnosis proves and does not prove, and the checks to
-make before editing (source: `crates/async_doctor_rules/src/docs/table.rs`).
+scope. `async-doctor explain <rule-id...>` owns the agent-facing guidance: the
+rule's kind, actionability tier (`local-fix` / `guided-tradeoff` / `report-only`),
+what its diagnosis proves and does not prove, pre-edit checks, and `Do not`
+guardrails (source: `crates/async_doctor_rules/src/docs/table.rs`).
 `async-doctor explain` lists every rule. Inline suppressions:
 `# async-doctor: ignore[<rule-id>]: <reason>`.
 

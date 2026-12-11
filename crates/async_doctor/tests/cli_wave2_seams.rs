@@ -122,7 +122,7 @@ fn cli_python_flag_resolves_external_venv_and_twins_cold_and_warm() {
         .expect("run why with --python");
     assert_eq!(
         why_out.status.code(),
-        Some(1),
+        Some(0),
         "stdout={} stderr={}",
         String::from_utf8_lossy(&why_out.stdout),
         String::from_utf8_lossy(&why_out.stderr)
@@ -222,7 +222,7 @@ fn cli_grouped_text_and_why_render_sync_caller_count_and_sample() {
         .arg(&proj)
         .output()
         .expect("why text");
-    assert_eq!(why.status.code(), Some(1));
+    assert_eq!(why.status.code(), Some(0));
     let why_stdout = String::from_utf8_lossy(&why.stdout);
     assert!(
         why_stdout.contains("1 observed sync caller also reaches this helper")

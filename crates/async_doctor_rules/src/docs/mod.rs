@@ -71,11 +71,34 @@ never changes the exit code."
     }
 }
 
+/// How safely a coding agent can act on a rule without wider architectural decisions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Actionability {
+    /// Safe mechanical correction on the same object when already inside `async def`.
+    LocalFix,
+    /// Real tradeoffs exist: inspect callers/contracts and respect explicit anti-patterns.
+    GuidedTradeoff,
+    /// Diagnosis or observation only; intent or ownership must be established before editing.
+    ReportOnly,
+}
+
+impl Actionability {
+    /// Short label for `explain` listings and JSON metadata.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::LocalFix => "local-fix",
+            Self::GuidedTradeoff => "guided-tradeoff",
+            Self::ReportOnly => "report-only",
+        }
+    }
+}
+
 /// Stable documentation for one built-in rule.
 #[derive(Debug, Clone, Copy)]
 pub struct RuleDoc {
     pub id: &'static str,
     pub kind: RuleKind,
+    pub actionability: Actionability,
     pub title: &'static str,
     /// One-line summary for agents and compact CLI output.
     pub summary: &'static str,
@@ -85,6 +108,8 @@ pub struct RuleDoc {
     pub fix: &'static str,
     /// Rule-specific facts to establish from the code before editing.
     pub check: &'static str,
+    /// High-risk automated edits a coding agent must avoid for this rule.
+    pub do_not: &'static str,
 }
 
 impl RuleDoc {
@@ -101,18 +126,24 @@ impl RuleDoc {
     /// Full text printed by `async-doctor explain <rule-id>`.
     /// Omits the repair section when [`Self::fix`] is empty.
     pub fn explain_text(&self) -> String {
+        let guardrails = if self.do_not.is_empty() {
+            String::new()
+        } else {
+            format!("\n\nDo not\n{}", self.do_not)
+        };
         let correction = if self.fix.is_empty() {
             String::new()
         } else {
             format!("\n\nHow to fix\n{}", self.fix)
         };
         format!(
-            "{id} — {title} [{kind}]\n\n{summary}\n\nWhy it matters\n{body}\n\n\
-             What this proves\n{boundary}\n\nCheck before editing\n{check}{correction}\n\n\
+            "{id} — {title} [{kind}] [{actionability}]\n\n{summary}\n\nWhy it matters\n{body}\n\n\
+             What this proves\n{boundary}\n\nCheck before editing\n{check}{guardrails}{correction}\n\n\
              Docs: {url}\n",
             id = self.id,
             title = self.title,
             kind = self.kind.label(),
+            actionability = self.actionability.label(),
             summary = self.summary,
             body = self.body,
             boundary = self.kind.evidence_boundary(),

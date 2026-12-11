@@ -72,7 +72,7 @@ fn main() -> ExitCode {
 fn run() -> anyhow::Result<ExitCode> {
     let cli = Cli::parse();
     match cli.command {
-        Some(Command::Explain { rule }) => help_cmd::run_explain(rule.as_deref()),
+        Some(Command::Explain { rules }) => help_cmd::run_explain(&rules),
         Some(Command::Why {
             location,
             path,

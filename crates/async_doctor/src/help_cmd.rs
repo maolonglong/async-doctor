@@ -7,8 +7,8 @@ use std::process::ExitCode;
 
 use anyhow::{Context, bail};
 use async_doctor_core::{
-    Advice, AnalyzeOptions, Candidate, ChainStep, EXIT_FINDINGS, EXIT_OK, Finding, Report,
-    SCHEMA_VERSION, primary_sink_step,
+    Advice, AnalyzeOptions, Candidate, ChainStep, EXIT_OK, Finding, Report, SCHEMA_VERSION,
+    primary_sink_step,
 };
 use async_doctor_rules::rule_doc;
 use serde_json::json;
@@ -28,25 +28,38 @@ pub fn run_playbook() -> anyhow::Result<ExitCode> {
     Ok(ExitCode::from(EXIT_OK as u8))
 }
 
-pub fn run_explain(rule: Option<&str>) -> anyhow::Result<ExitCode> {
+pub fn run_explain(rules: &[String]) -> anyhow::Result<ExitCode> {
     let mut out = std::io::stdout().lock();
-    let Some(rule) = rule else {
+    if rules.is_empty() {
         for doc in async_doctor_rules::RULE_DOCS {
             writeln!(
                 out,
-                "{:<26} {:<9} {}",
+                "{:<26} {:<9} {:<16} {}",
                 doc.id,
                 doc.kind.label(),
+                doc.actionability.label(),
                 doc.summary
             )?;
         }
         return Ok(ExitCode::from(EXIT_OK as u8));
-    };
-    let Some(doc) = rule_doc(rule) else {
-        let known: Vec<&str> = async_doctor_rules::RULE_DOCS.iter().map(|r| r.id).collect();
-        bail!("unknown rule `{rule}`.\nKnown rules: {}", known.join(", "));
-    };
-    write!(out, "{}", doc.explain_text())?;
+    }
+    let mut resolved = Vec::with_capacity(rules.len());
+    let mut seen: HashSet<&'static str> = HashSet::new();
+    for rule in rules {
+        let Some(doc) = rule_doc(rule) else {
+            let known: Vec<&str> = async_doctor_rules::RULE_DOCS.iter().map(|r| r.id).collect();
+            bail!("unknown rule `{rule}`.\nKnown rules: {}", known.join(", "));
+        };
+        if seen.insert(doc.id) {
+            resolved.push(doc);
+        }
+    }
+    for (idx, doc) in resolved.iter().enumerate() {
+        if idx > 0 {
+            writeln!(out, "\n---\n")?;
+        }
+        write!(out, "{}", doc.explain_text())?;
+    }
     Ok(ExitCode::from(EXIT_OK as u8))
 }
 
@@ -91,11 +104,6 @@ pub fn run_why(
     report.refresh_sink_sites();
 
     let matches = findings_at(&report, &file, line);
-    let code = if matches.findings.is_empty() {
-        EXIT_OK
-    } else {
-        EXIT_FINDINGS
-    };
 
     let mut rule_corrections = BTreeMap::new();
     for (rule, fix) in matches
@@ -116,11 +124,13 @@ pub fn run_why(
                     json!({
                         "id": doc.id,
                         "kind": doc.kind.label(),
+                        "actionability": doc.actionability.label(),
                         "title": doc.title,
                         "summary": doc.summary,
                         "body": doc.body,
                         "evidenceBoundary": doc.kind.evidence_boundary(),
                         "check": doc.check,
+                        "doNot": doc.do_not,
                         "fix": if *has_correction { doc.fix } else { "" },
                         "docsAnchor": doc.docs_anchor(),
                         "docsUrl": doc.docs_url(),
@@ -145,7 +155,7 @@ pub fn run_why(
             "rules": rules,
         });
         crate::write_json_stdout(&doc)?;
-        return Ok(ExitCode::from(code as u8));
+        return Ok(ExitCode::from(EXIT_OK as u8));
     }
 
     let mut out = std::io::stdout().lock();
@@ -274,7 +284,7 @@ pub fn run_why(
         writeln!(out, "{}", doc.explain_text())?;
     }
 
-    Ok(ExitCode::from(code as u8))
+    Ok(ExitCode::from(EXIT_OK as u8))
 }
 
 fn write_hop_resolution(out: &mut impl Write, chain: &[ChainStep]) -> anyhow::Result<()> {

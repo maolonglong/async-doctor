@@ -147,9 +147,8 @@ pub(super) fn write_grouped(
         }
         if !rep.docs_url.is_empty() {
             writeln!(out, "  docs: {}", rep.docs_url)?;
-        } else if !rep.docs_anchor.is_empty() {
-            writeln!(out, "  explain: async-doctor explain {}", rep.rule)?;
         }
+        writeln!(out, "  explain: async-doctor explain {}", rep.rule)?;
 
         if let Some((file, line, text, n)) = group_choke_point(&group) {
             let short = truncate_call(&text, 72);
@@ -175,6 +174,9 @@ pub(super) fn write_grouped(
             .unwrap_or(rep);
         writeln!(out, "  example:")?;
         write_finding_indented(out, example, "    ")?;
+        if !example.why.is_empty() {
+            writeln!(out, "  why: {}", example.why)?;
+        }
         if group.len() > 1 {
             writeln!(
                 out,

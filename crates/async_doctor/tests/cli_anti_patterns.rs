@@ -730,8 +730,8 @@ fn inline_suppressions_and_why_work_for_new_anti_pattern_rules() {
         .arg(dir.path())
         .output()
         .expect("why");
-    // `why` returns EXIT_FINDINGS (1) when findings match the queried location.
-    assert_eq!(why_out.status.code(), Some(1));
+    // `why` is an inspection query and exits 0 on valid queries even when findings match.
+    assert_eq!(why_out.status.code(), Some(0));
     let why_stdout = String::from_utf8_lossy(&why_out.stdout);
     assert!(
         why_stdout.contains("unawaited-coroutine"),

@@ -250,7 +250,7 @@ fn why_locates_multihop_sink_with_resolution() {
         .expect("run");
     assert_eq!(
         out.status.code(),
-        Some(1),
+        Some(0),
         "stdout={} stderr={}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
@@ -270,10 +270,12 @@ fn why_locates_multihop_sink_with_resolution() {
         .arg(&dir)
         .output()
         .expect("run why json");
-    assert_eq!(json.status.code(), Some(1));
+    assert_eq!(json.status.code(), Some(0));
     let why_json: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
     assert_eq!(why_json["findings"][0]["fix"]["hint"], "");
     assert_eq!(why_json["rules"][0]["fix"], "");
+    assert_eq!(why_json["rules"][0]["actionability"], "guided-tradeoff");
+    assert!(!why_json["rules"][0]["doNot"].as_str().unwrap().is_empty());
 }
 
 #[test]
@@ -394,7 +396,7 @@ async def via_sync_api():
             .arg(dir.path())
             .output()
             .expect("run contextual why json");
-        assert_eq!(out.status.code(), Some(1), "{location}");
+        assert_eq!(out.status.code(), Some(0), "{location}");
         let why: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(why["findings"].as_array().unwrap().len(), 1, "{why}");
         assert_eq!(why["rules"].as_array().unwrap().len(), 1, "{why}");
@@ -409,9 +411,50 @@ async def via_sync_api():
             .arg(dir.path())
             .output()
             .expect("run contextual why text");
-        assert_eq!(out.status.code(), Some(1), "{location}");
+        assert_eq!(out.status.code(), Some(0), "{location}");
         let text = String::from_utf8(out.stdout).unwrap();
         assert!(text.contains("Hop resolution:"), "{text}");
         assert_eq!(text.contains("How to fix"), has_correction, "{text}");
     }
+}
+
+#[test]
+fn explain_supports_multiple_rules_deduplicated_and_grouped_text_shows_agent_commands() {
+    let out = bin()
+        .args([
+            "explain",
+            "blocking-sleep",
+            "dangling-task",
+            "#blocking-sleep",
+        ])
+        .output()
+        .expect("run batched explain");
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(stdout.matches("blocking-sleep — ").count(), 1, "{stdout}");
+    assert_eq!(stdout.matches("dangling-task — ").count(), 1, "{stdout}");
+    assert!(stdout.contains("[guided-tradeoff]"), "{stdout}");
+    assert!(stdout.contains("Do not"), "{stdout}");
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("app.py"),
+        "import time\n\nasync def handler(flag: bool):\n    if flag:\n        time.sleep(1)\n",
+    )
+    .unwrap();
+    let grouped = bin().arg(dir.path()).output().expect("run grouped text");
+    assert_eq!(grouped.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&grouped.stdout);
+    assert!(
+        text.contains("explain: async-doctor explain blocking-sleep"),
+        "grouped text must show explain command:\n{text}"
+    );
+    assert!(
+        text.contains("why: async-doctor why app.py:5"),
+        "grouped text must show why command:\n{text}"
+    );
+    assert!(
+        text.contains("conditions: async-branch"),
+        "grouped text must show example conditions:\n{text}"
+    );
 }
