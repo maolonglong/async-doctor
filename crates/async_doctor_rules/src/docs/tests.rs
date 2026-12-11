@@ -75,8 +75,8 @@ fn only_async_only_protocol_rules_offer_local_corrections() {
         assert!(!doc.body.is_empty(), "{} needs an explanation", doc.id);
         assert!(!doc.check.is_empty(), "{} needs pre-edit checks", doc.id);
         assert!(
-            !doc.do_not.is_empty(),
-            "{} needs explicit Do-not guardrails",
+            !doc.guardrails.is_empty(),
+            "{} needs explicit Guardrails",
             doc.id
         );
         let text = doc.explain_text();
@@ -91,7 +91,12 @@ fn only_async_only_protocol_rules_offer_local_corrections() {
             doc.id
         );
         assert!(text.contains("Check before editing"), "{}: {text}", doc.id);
-        assert!(text.contains("Do not"), "{}: {text}", doc.id);
+        assert!(text.contains("Guardrails"), "{}: {text}", doc.id);
+        assert!(
+            !text.contains("\nDo not\n"),
+            "{} must not render inverted `Do not` heading: {text}",
+            doc.id
+        );
         let protocol = match doc.id {
             "sync-with-async-cm" => "async with",
             "sync-for-async-iterable" => "async for",
@@ -112,4 +117,29 @@ fn only_async_only_protocol_rules_offer_local_corrections() {
         assert!(doc.fix.contains("same object"), "{}: {}", doc.id, doc.fix);
         assert!(text.contains("How to fix"), "{}: {text}", doc.id);
     }
+}
+
+#[test]
+fn correctness_advice_distinguishes_hazards_from_perf_observations() {
+    for id in [
+        "dangling-task",
+        "shared-async-session",
+        "offload-stateful-session",
+        "useless-local-async-lock",
+    ] {
+        let doc = rule_doc(id).unwrap();
+        assert_eq!(doc.kind, RuleKind::CorrectnessAdvice, "{id}");
+        assert_eq!(doc.kind.label(), "advice", "{id}");
+        let text = doc.explain_text();
+        assert!(
+            text.contains("correctness hazard"),
+            "{id} should describe a correctness hazard:\n{text}"
+        );
+        assert!(
+            !text.contains("Treat it as an observation until"),
+            "{id} must not encourage waiving real correctness hazards:\n{text}"
+        );
+    }
+    let perf = rule_doc("ephemeral-async-client").unwrap();
+    assert_eq!(perf.kind, RuleKind::Advice);
 }

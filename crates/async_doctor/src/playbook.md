@@ -20,7 +20,7 @@ Use this workflow for a full audit or multi-file fix pass over `async-doctor` di
 
 ## 3. Decide every work item
 
-Inspect the code around each group for operation intent, all sync and async callers (including exported APIs, CLIs, and tests beyond `syncCallerCount`), framework execution model (such as FastAPI sync `def` vs `async def` routes), resource/transaction lifetime, and cancellation behavior. Follow the `Actionability`, `Check before editing`, and `Do not` sections returned by `async-doctor explain`.
+Inspect the code around each group for operation intent, all sync and async callers (including exported APIs, CLIs, and tests beyond `syncCallerCount`), framework execution model (such as FastAPI sync `def` vs `async def` routes), resource/transaction lifetime, and cancellation behavior. Follow the `Actionability`, `Check before editing`, and `Guardrails` sections returned by `async-doctor explain`.
 
 Assign each work item **one** explicit outcome with `file:line` evidence:
 

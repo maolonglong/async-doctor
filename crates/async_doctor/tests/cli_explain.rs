@@ -280,7 +280,12 @@ fn why_locates_multihop_sink_with_resolution() {
     assert_eq!(why_json["findings"][0]["fix"]["hint"], "");
     assert_eq!(why_json["rules"][0]["fix"], "");
     assert_eq!(why_json["rules"][0]["actionability"], "guided-tradeoff");
-    assert!(!why_json["rules"][0]["doNot"].as_str().unwrap().is_empty());
+    assert!(
+        !why_json["rules"][0]["guardrails"]
+            .as_str()
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -439,7 +444,8 @@ fn explain_supports_multiple_rules_deduplicated_and_grouped_text_shows_agent_com
     assert_eq!(stdout.matches("blocking-sleep — ").count(), 1, "{stdout}");
     assert_eq!(stdout.matches("dangling-task — ").count(), 1, "{stdout}");
     assert!(stdout.contains("[guided-tradeoff]"), "{stdout}");
-    assert!(stdout.contains("Do not"), "{stdout}");
+    assert!(stdout.contains("Guardrails"), "{stdout}");
+    assert!(!stdout.contains("\nDo not\n"), "{stdout}");
 
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(

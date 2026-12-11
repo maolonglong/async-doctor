@@ -3,8 +3,8 @@
 Stable rule ids for findings, candidates, and advice. This page owns detection
 scope. `async-doctor explain <rule-id...>` owns the agent-facing guidance: the
 rule's kind, actionability tier (`local-fix` / `guided-tradeoff` / `report-only`),
-what its diagnosis proves and does not prove, pre-edit checks, and `Do not`
-guardrails (source: `crates/async_doctor_rules/src/docs/table.rs`).
+what its diagnosis proves and does not prove, pre-edit checks, and `Guardrails`
+(source: `crates/async_doctor_rules/src/docs/table.rs`).
 `async-doctor explain` lists every rule. Inline suppressions:
 `# async-doctor: ignore[<rule-id>]: <reason>`.
 
@@ -108,7 +108,10 @@ event-loop thread (`subprocess.Popen(...)` construction itself is not a finding)
 (`pathlib.Path.read_text` / `write_text` / `mkdir` / `unlink` / `rename` /
 `walk` / `touch`), `importlib.resources` `Traversable` reads, `shutil` file and
 archive helpers, directory walks (`os.listdir` / `pathlib.Path.iterdir` / `glob`),
-archives (`zipfile` / `tarfile`), and blocking `input()` on the loop.
+archives (`zipfile` / `tarfile`), TLS certificate loading (`ssl.create_default_context`,
+`SSLContext.load_default_certs` / `load_verify_locations` / `load_cert_chain`),
+`zoneinfo.ZoneInfo.from_file` / `no_cache` (plus `zoneinfo.ZoneInfo` as a
+`tzdata-cold-load` candidate), and blocking `input()` on the loop.
 
 **Notes:**
 
@@ -157,7 +160,8 @@ archives (`zipfile` / `tarfile`), and blocking `input()` on the loop.
 
 ## blocking-lock
 
-Threading locks, `queue.Queue`, blocking `concurrent.futures.Future.result` /
+Threading locks, `queue.Queue`, `threading.Thread.join` (and `Thread.start` as a
+`thread-start-wait` candidate), blocking `concurrent.futures.Future.result` /
 `exception`, `Executor.map` consumption, and `concurrent.futures.wait` on the loop.
 
 **Notes:**

@@ -18,8 +18,11 @@ pub enum RuleKind {
     Blocking,
     /// A coroutine / async-protocol misuse that fails or drops work (findings).
     Protocol,
-    /// A non-blocking observation; never affects the exit code.
+    /// A non-blocking performance or API-availability observation; never affects the exit code.
     Advice,
+    /// A non-blocking correctness hazard (unreferenced Task GC, shared stateful session,
+    /// cross-thread stateful offload, unshared local lock); never affects the exit code.
+    CorrectnessAdvice,
     /// Reported only as a candidate for inspection; never affects the exit code.
     Candidate,
 }
@@ -30,7 +33,7 @@ impl RuleKind {
         match self {
             Self::Blocking => "blocking",
             Self::Protocol => "protocol",
-            Self::Advice => "advice",
+            Self::Advice | Self::CorrectnessAdvice => "advice",
             Self::Candidate => "candidate",
         }
     }
@@ -42,7 +45,8 @@ impl RuleKind {
                 "\
 Proves: a resolved call chain runs this synchronous call on the event-loop\n\
 thread when the async entry executes, with no offload cut on the chain.\n\
-Conditional or unresolved hops are reported as candidates instead.\n\
+Parameter-guarded or unresolved hops are reported as candidates instead;\n\
+conditional branches inside a proven chain stay findings tagged `async-branch`.\n\
 Does not prove: how long the call blocks in production, that every caller of\n\
 the containing function runs on a loop, or that an offload or async API keeps\n\
 the same ownership, transaction, timeout, and cancellation behaviour."
@@ -59,6 +63,16 @@ containing function between `def` and `async def` is safe for its callers."
 Proves: the pattern is present at this site.\n\
 Does not prove: a defect or a measured cost. Treat it as an observation until\n\
 the inspected code shows harm. Advice never changes the exit code."
+            }
+            Self::CorrectnessAdvice => {
+                "\
+Proves: this correctness hazard pattern is present at this site (such as an\n\
+unreferenced Task subject to mid-execution GC, a shared stateful async session,\n\
+cross-thread stateful handle offload, or an unshared local async lock).\n\
+Does not prove: which lifecycle owner or concurrency contract the surrounding\n\
+code expects. Prefer fixing the ownership or concurrency hazard when this code\n\
+owns the lifecycle; waive only when an external mechanism guarantees safety.\n\
+Advice never changes the exit code."
             }
             Self::Candidate => {
                 "\
@@ -124,8 +138,8 @@ pub struct RuleDoc {
     pub fix: &'static str,
     /// Rule-specific facts to establish from the code before editing.
     pub check: &'static str,
-    /// High-risk automated edits a coding agent must avoid for this rule.
-    pub do_not: &'static str,
+    /// Positive editing guardrails and invariants a coding agent must preserve.
+    pub guardrails: &'static str,
 }
 
 impl RuleDoc {
@@ -142,10 +156,10 @@ impl RuleDoc {
     /// Full text printed by `async-doctor explain <rule-id>`.
     /// Omits the repair section when [`Self::fix`] is empty.
     pub fn explain_text(&self) -> String {
-        let guardrails = if self.do_not.is_empty() {
+        let guardrails = if self.guardrails.is_empty() {
             String::new()
         } else {
-            format!("\n\nDo not\n{}", self.do_not)
+            format!("\n\nGuardrails\n{}", self.guardrails)
         };
         let correction = if self.fix.is_empty() {
             String::new()

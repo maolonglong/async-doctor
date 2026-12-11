@@ -21,7 +21,7 @@ version: "2.2.0"
    - `Skipped:` (`scope.status == "skipped"`): no Python or Python config/lock file changed; report skipped.
    - `complete=false` or an `Environment:` note showing missing packages: coverage is partial; fix the environment and rerun, or carry the gap into your report.
    - Exit 0 (analyzed and complete): no findings in scope.
-   - Exit 1: findings or unused `# async-doctor: ignore[...]` comments in scope. Fetch rule boundaries in one call with `async-doctor explain <rule1> <rule2> ...`, then triage each group using its `Actionability`, `Check before editing`, and `Do not` sections.
+   - Exit 1: findings or unused `# async-doctor: ignore[...]` comments in scope. Fetch rule boundaries in one call with `async-doctor explain <rule1> <rule2> ...`, then triage each group using its `Actionability`, `Check before editing`, and `Guardrails` sections.
 
 For a multi-file audit or full fix pass, run `async-doctor playbook` and follow its triage workflow.
 
@@ -34,7 +34,7 @@ For a multi-file audit or full fix pass, run `async-doctor playbook` and follow 
 
 ## Subcommands and exit codes
 
-- `async-doctor explain <rule1> [<rule2> ...]`: prints each rule's kind, actionability tier, evidence boundary, pre-edit checks, and `Do not` guardrails in one call (`async-doctor explain` lists all rules).
+- `async-doctor explain <rule1> [<rule2> ...]`: prints each rule's kind, actionability tier, evidence boundary, pre-edit checks, and `Guardrails` in one call (`async-doctor explain` lists all rules).
 - `async-doctor why <file:line> --path .`: prints every chain touching that site (`--format json` for structured output, `--expand` past five chains). Use only when a chain or suppression is still unclear from the scan output.
 - Exit codes: scans return `0` clean, `1` findings or unused suppressions, `2` tool error (`--fail-on none` forces `0`). `explain`, `why`, and `playbook` exit `0` on valid queries and `2` on tool errors.
 - Empty `fix.hint` (`""`) means no mechanical edit is established for that rule, not that the site is clean.

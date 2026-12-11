@@ -23,7 +23,7 @@ TTYs; compact single-line JSON when stdout is piped or redirected). See
 | `chain[]` | shortest evidence chain (`file`, `line`, `text`) |
 | `conditions[]` | prove-only tags (see below) |
 | `fix` | always-present object with string `hint` and stable `fixGroupId`; `hint: ""` means no recommended edit; grouping remains available even without a recommendation |
-| `why` | runnable `async-doctor why file:line --path <cwd-relative>` (locations with spaces are quoted); empty on location-less entries. Running `async-doctor why <file:line> --format json` emits `{ schemaVersion, location: { file, line }, findings, candidates, advice, rules }` after applying inline suppressions and exits `0` on valid queries (`2` on tool errors); each `rules[]` entry carries `id`, `kind` (`blocking` / `protocol` / `advice` / `candidate`), `actionability` (`local-fix` / `guided-tradeoff` / `report-only`), `title`, `summary`, `body`, `evidenceBoundary`, `check`, `doNot`, `fix`, `docsAnchor`, `docsUrl` |
+| `why` | runnable `async-doctor why file:line --path <cwd-relative>` (locations with spaces are quoted); empty on location-less entries. Running `async-doctor why <file:line> --format json` emits `{ schemaVersion, location: { file, line }, findings, candidates, advice, rules }` after applying inline suppressions (and automatically surfaces matching hidden unresolved dynamic calls with `surfacedFromHiddenUnresolved: true`) and exits `0` on valid queries (`2` on tool errors); each `rules[]` entry carries `id`, `kind` (`blocking` / `protocol` / `advice` / `candidate`), `actionability` (`local-fix` / `guided-tradeoff` / `report-only`), `title`, `summary`, `body`, `evidenceBoundary`, `check`, `guardrails`, `fix`, `docsAnchor`, `docsUrl` |
 
 ## Diagnosis and repair hints
 

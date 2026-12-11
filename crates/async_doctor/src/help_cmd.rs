@@ -98,7 +98,7 @@ fn rule_doc_json(doc: &async_doctor_rules::RuleDoc, include_fix: bool) -> serde_
         "body": doc.body,
         "evidenceBoundary": doc.kind.evidence_boundary(),
         "check": doc.check,
-        "doNot": doc.do_not,
+        "guardrails": doc.guardrails,
         "fix": if include_fix { doc.fix } else { "" },
         "docsAnchor": doc.docs_anchor(),
         "docsUrl": doc.docs_url(),
@@ -145,7 +145,34 @@ pub fn run_why(
     let mut report = crate::suppress::apply_scoped(report, &scan_root, single_file)?.report;
     report.refresh_sink_sites();
 
-    let matches = findings_at(&report, &file, line);
+    let mut matches = findings_at(&report, &file, line);
+    let mut surfaced_from_hidden_unresolved = false;
+    if matches.findings.is_empty()
+        && matches.candidates.is_empty()
+        && matches.advice.is_empty()
+        && !show_unresolved
+    {
+        let fallback_opts = async_doctor_ty::ScanOptions {
+            analyze: AnalyzeOptions {
+                include_non_production,
+                show_unresolved: true,
+            },
+            python: python.map(resolve_cli_path),
+            cache_dir: None,
+        };
+        if let Ok(mut fallback_report) = async_doctor_ty::scan(&abs_path, &fallback_opts) {
+            crate::rewrite_why_commands(&mut fallback_report, path, python);
+            if let Ok(suppressed) =
+                crate::suppress::apply_scoped(fallback_report, &scan_root, single_file)
+            {
+                let fallback_matches = findings_at(&suppressed.report, &file, line);
+                if !fallback_matches.candidates.is_empty() {
+                    matches.candidates = fallback_matches.candidates;
+                    surfaced_from_hidden_unresolved = true;
+                }
+            }
+        }
+    }
 
     let mut rule_corrections = BTreeMap::new();
     for (rule, fix) in matches
@@ -172,7 +199,7 @@ pub fn run_why(
                 }
             })
             .collect();
-        let doc = json!({
+        let mut doc = json!({
             "schemaVersion": SCHEMA_VERSION,
             "location": {
                 "file": file,
@@ -183,6 +210,9 @@ pub fn run_why(
             "advice": matches.advice,
             "rules": rules,
         });
+        if surfaced_from_hidden_unresolved {
+            doc["surfacedFromHiddenUnresolved"] = json!(true);
+        }
         crate::write_json_stdout(&doc)?;
         return Ok(ExitCode::from(EXIT_OK as u8));
     }
@@ -198,16 +228,31 @@ pub fn run_why(
             out,
             "Hint: paths are reported relative to the scan root; try the path from JSON output."
         )?;
+        if !include_non_production && report.omitted_non_production_entries > 0 {
+            writeln!(
+                out,
+                "Note: {} non-production entry/entries (tests/docs/examples) were omitted; rerun with --include-tests if this path is under tests.",
+                report.omitted_non_production_entries
+            )?;
+        }
         return Ok(ExitCode::from(EXIT_OK as u8));
     }
 
-    writeln!(
-        out,
-        "Evidence for {file}:{line} ({} finding(s), {} candidate(s), {} advice):\n",
-        matches.findings.len(),
-        matches.candidates.len(),
-        matches.advice.len()
-    )?;
+    if surfaced_from_hidden_unresolved {
+        writeln!(
+            out,
+            "Unresolved dynamic call at {file}:{line} ({} candidate(s), hidden from default scan — not proven safe; pass --show-unresolved on scan to list all):\n",
+            matches.candidates.len()
+        )?;
+    } else {
+        writeln!(
+            out,
+            "Evidence for {file}:{line} ({} finding(s), {} candidate(s), {} advice):\n",
+            matches.findings.len(),
+            matches.candidates.len(),
+            matches.advice.len()
+        )?;
+    }
 
     let mut distinct_docs = Vec::new();
     let mut seen_rule_ids: HashSet<&'static str> = HashSet::new();

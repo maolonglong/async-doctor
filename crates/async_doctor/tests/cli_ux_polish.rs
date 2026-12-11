@@ -212,7 +212,7 @@ fn json_shorthand_explain_json_why_json_and_structured_json_errors() {
     assert_eq!(rules.len(), 2);
     assert_eq!(rules[0]["id"], "blocking-sleep");
     assert_eq!(rules[0]["actionability"], "guided-tradeoff");
-    assert!(!rules[0]["doNot"].as_str().unwrap().is_empty());
+    assert!(!rules[0]["guardrails"].as_str().unwrap().is_empty());
     assert_eq!(rules[1]["id"], "dangling-task");
 
     // why --json shorthand.
@@ -442,4 +442,167 @@ fn install_skill_detects_existing_agent_directories_without_creating_unused_ones
             );
         }
     }
+}
+
+#[test]
+fn ssl_zoneinfo_protocol_label_why_unresolved_and_grouped_summaries() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(
+        tmp.path().join("app.py"),
+        "\
+import asyncio
+import sqlite3
+import ssl
+import threading
+from zoneinfo import ZoneInfo
+
+class AsyncGate:
+    async def __aenter__(self):
+        return self
+    async def __aexit__(self, *args):
+        return False
+
+def query_db(path: str):
+    conn = sqlite3.connect(path)
+    cur = conn.cursor()
+    cur.execute('SELECT 1')
+    return cur.fetchone()
+
+def write_blob(path: str, data: bytes):
+    with open(path, 'wb') as f:
+        f.write(data)
+
+async def route_a(cb):
+    query_db('a.db')
+    cb()
+
+async def route_b():
+    query_db('a.db')
+    write_blob('out.bin', b'hi')
+    ssl.create_default_context()
+    ZoneInfo('UTC')
+    t = threading.Thread(target=lambda: None)
+    t.start()
+    with AsyncGate():
+        pass
+    asyncio.create_task(asyncio.sleep(0))  # async-doctor: ignore[dangling-task]: intentional test waiver
+",
+    )
+    .unwrap();
+    fs::create_dir_all(tmp.path().join("tests")).unwrap();
+    fs::write(
+        tmp.path().join("tests/test_app.py"),
+        "from app import query_db\n\ndef test_query():\n    query_db('x.db')\n",
+    )
+    .unwrap();
+
+    // 1. JSON scan checks: ssl finding, ZoneInfo + Thread.start candidates, protocol label,
+    //    entrySummaries, suppressedAdvice, and test-only sync callers excluded.
+    let json_out = bin().args(["--json"]).arg(tmp.path()).output().unwrap();
+    assert_eq!(json_out.status.code(), Some(1));
+    let v: serde_json::Value = serde_json::from_slice(&json_out.stdout).unwrap();
+    let findings = v["findings"].as_array().unwrap();
+    let candidates = v["candidates"].as_array().unwrap();
+    assert!(
+        findings.iter().any(|f| f["rule"] == "blocking-file"
+            && f["chain"].to_string().contains("create_default_context")),
+        "expected ssl.create_default_context finding: {findings:?}"
+    );
+    assert!(
+        candidates
+            .iter()
+            .any(|c| c["rule"] == "blocking-file" && c["reason"] == "tzdata-cold-load"),
+        "expected ZoneInfo candidate: {candidates:?}"
+    );
+    assert!(
+        candidates
+            .iter()
+            .any(|c| c["rule"] == "blocking-lock" && c["reason"] == "thread-start-wait"),
+        "expected Thread.start candidate: {candidates:?}"
+    );
+    let proto = findings
+        .iter()
+        .find(|f| f["rule"] == "sync-with-async-cm")
+        .expect("sync-with-async-cm finding");
+    let proto_res = proto["chain"].as_array().unwrap().last().unwrap()["resolution"]
+        .as_str()
+        .unwrap();
+    assert!(
+        proto_res.starts_with("protocol error ") && !proto_res.contains("blocking sink"),
+        "protocol finding must not be labeled blocking sink: {proto_res}"
+    );
+    assert_eq!(
+        v["suppressedAdvice"], 1,
+        "suppressed advice count must appear in JSON: {v}"
+    );
+    let entries = v["entrySummaries"].as_array().unwrap();
+    assert!(
+        entries.len() >= 2,
+        "expected entrySummaries for route_a and route_b: {entries:?}"
+    );
+    // Test-only sync caller in tests/test_app.py must not be counted as a production sync caller.
+    for site in v["sinkSites"].as_array().unwrap() {
+        assert!(
+            site.get("syncCallerCount").is_none(),
+            "test-only sync caller leaked into production syncCallerCount: {site}"
+        );
+    }
+
+    // 2. Grouped text output checks: Top choke, by entry summary, merged open+write labels.
+    let txt_out = bin().arg(tmp.path()).output().unwrap();
+    assert_eq!(txt_out.status.code(), Some(1));
+    let txt = String::from_utf8_lossy(&txt_out.stdout);
+    assert!(
+        txt.contains("Top choke:"),
+        "expected cross-group Top choke:\n{txt}"
+    );
+    assert!(
+        txt.contains("by entry:"),
+        "expected by entry summary:\n{txt}"
+    );
+    assert!(
+        txt.contains("builtins.open") && txt.contains("io.BufferedWriter.write"),
+        "expected merged open+write labels in grouped header:\n{txt}"
+    );
+    assert!(
+        txt.contains("Candidates (")
+            && txt.contains("[candidate:blocking-file] (tzdata-cold-load)")
+            && txt.contains("[candidate:blocking-lock] (thread-start-wait)"),
+        "expected compact candidate preview in default grouped text:\n{txt}"
+    );
+
+    // 2b. `explain blocking-file` clarifies async-branch evidence boundary.
+    let exp_out = bin().args(["explain", "blocking-file"]).output().unwrap();
+    assert_eq!(exp_out.status.code(), Some(0));
+    let exp_s = String::from_utf8_lossy(&exp_out.stdout);
+    assert!(
+        exp_s.contains("async-branch") && exp_s.contains("os.set_blocking"),
+        "explain blocking-file should clarify async-branch and non-blocking pipe/PTY fds:\n{exp_s}"
+    );
+
+    // 3. `why` on unresolved dynamic callback `cb()` (line 25) surfaces it transparently!
+    let why_txt = bin()
+        .args(["why", "app.py:25", "--path"])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    assert_eq!(why_txt.status.code(), Some(0));
+    let why_s = String::from_utf8_lossy(&why_txt.stdout);
+    assert!(
+        why_s.contains("Unresolved dynamic call") && why_s.contains("not proven safe"),
+        "why on dynamic callback must explain unresolved call:\n{why_s}"
+    );
+
+    let why_json_out = bin()
+        .args(["why", "app.py:25", "--json", "--path"])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    assert_eq!(why_json_out.status.code(), Some(0));
+    let why_j: serde_json::Value = serde_json::from_slice(&why_json_out.stdout).unwrap();
+    assert_eq!(why_j["surfacedFromHiddenUnresolved"], true);
+    assert!(
+        !why_j["candidates"].as_array().unwrap().is_empty(),
+        "why --json must include surfaced unresolved candidate: {why_j}"
+    );
 }
