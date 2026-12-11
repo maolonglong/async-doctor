@@ -541,6 +541,7 @@ fn waitpid_wnohang_nonblocking_pipe_fds_and_copyfileobj_stay_clean() {
         r#"
 import io
 import os
+import pty
 import shutil
 
 async def waitpid_wnohang_ok():
@@ -587,6 +588,15 @@ async def pipe_set_nonblocking_read_ok():
 async def pipe2_nonblock_write_ok():
     r, w = os.pipe2(os.O_NONBLOCK)
     os.write(w, b"x")
+
+async def pty_set_nonblocking_read_ok():
+    master, _slave = pty.openpty()
+    os.set_blocking(master, False)
+    os.read(master, 1024)
+
+async def blocking_pty_read_blocks():
+    master, _slave = pty.openpty()
+    os.read(master, 1024)
 
 async def blocking_pipe_read_blocks():
     r, w = os.pipe()
@@ -646,6 +656,7 @@ async def copyfileobj_disk_dst_blocks(fdst):
         "waitpid_wnohang_as_alias_ok",
         "pipe_set_nonblocking_read_ok",
         "pipe2_nonblock_write_ok",
+        "pty_set_nonblocking_read_ok",
         "copyfileobj_all_memory_ok",
         "copyfileobj_kwargs_memory_ok",
     ] {
@@ -662,6 +673,7 @@ async def copyfileobj_disk_dst_blocks(fdst):
         "waitpid_unknown_option_blocks",
         "waitpid_literal_option_blocks",
         "blocking_pipe_read_blocks",
+        "blocking_pty_read_blocks",
         "reblocked_pipe_read_blocks",
         "open_fd_set_nonblocking_blocks",
         "rebound_pipe_read_blocks",

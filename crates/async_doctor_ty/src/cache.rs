@@ -74,7 +74,11 @@ use serde::{Deserialize, Serialize};
 /// `ConditionTag`, `LiteralArg`, `ParamGuard`, `AntiPatternSite`).
 /// v35: `cache_miss_dependent` blocking paths route to candidates; performance
 /// advice no longer deducts from health score; choke points require >=2 hits.
-pub const CACHE_SCHEMA_VERSION: u32 = 35;
+/// v36: `ssl` cert-loading and `zoneinfo` sinks, `threading.Thread.start`
+/// candidate, `pty.openpty()` non-blocking fd tracking, ternary `Expr::If`
+/// branch/dead tagging, protocol-error step resolution labels, non-production
+/// sync-caller filtering, and additive `entrySummaries` / `suppressed*` fields.
+pub const CACHE_SCHEMA_VERSION: u32 = 36;
 
 /// Tool version embedded in the cache path (from this crate's Cargo.toml).
 pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");

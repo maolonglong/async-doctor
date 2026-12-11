@@ -404,8 +404,23 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         }
 
         if let Some(q) = ext_qual {
+            // Injected `Callable[...]` attribute on a project class instance
+            // (e.g. `self.refresh_jwt_func: Callable[[], str]`) has no statically
+            // known body; record as an unresolved dynamic-callable candidate while
+            // leaving stdlib and third-party symbols (`httpx2.websocket`, `connect_ws`) intact.
+            if self.is_project_instance_attr(func) && self.is_abstract_callable_type(func) {
+                return Some(CalleeRef::Unresolved {
+                    reason: "dynamic-callable".into(),
+                });
+            }
             self.note_follow_target(func, &q);
             return Some(CalleeRef::External { qualname: q });
+        }
+
+        if self.is_abstract_callable_type(func) {
+            return Some(CalleeRef::Unresolved {
+                reason: "dynamic-callable".into(),
+            });
         }
 
         // Clearly dynamic / registry-style callables → candidates.
@@ -419,6 +434,50 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 })
             }
             _ => None,
+        }
+    }
+
+    /// True when `expr` is an attribute access on a first-party project class instance
+    /// (such as `self.refresh_jwt_func`), not a module or stdlib/third-party object.
+    fn is_project_instance_attr(&self, expr: &Expr) -> bool {
+        let Expr::Attribute(attr) = expr else {
+            return false;
+        };
+        let Some(val_ty) = self.inferred_type_cached(&attr.value) else {
+            return false;
+        };
+        let env = self.model.program_environment();
+        let Some(TypeDefinition::StaticClass(def) | TypeDefinition::DynamicClass(def)) =
+            val_ty.definition(self.model.db(), &env)
+        else {
+            return false;
+        };
+        self.def_file_project_rel(def.file(self.model.db()))
+            .is_some()
+    }
+
+    /// True when `ty` infers an abstract `Callable[...]` type (or `Callable[...] | None`),
+    /// never a concrete function literal, bound method, or class constructor.
+    fn is_abstract_callable_type(&self, expr: &Expr) -> bool {
+        let Some(ty) = self.inferred_type_cached(expr) else {
+            return false;
+        };
+        match ty {
+            Type::Callable(_) => true,
+            Type::Union(u) => {
+                let mut saw_callable = false;
+                for elem in u.elements(self.model.db()).iter() {
+                    if matches!(elem, Type::Callable(_)) {
+                        saw_callable = true;
+                    } else if matches!(elem, Type::Never) || elem.is_none(self.model.db()) {
+                        continue;
+                    } else {
+                        return false;
+                    }
+                }
+                saw_callable
+            }
+            _ => false,
         }
     }
 

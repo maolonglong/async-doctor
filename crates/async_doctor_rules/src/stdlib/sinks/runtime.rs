@@ -28,6 +28,11 @@ pub(super) const RUNTIME_SINKS: &[BuiltinSink] = &[
     BuiltinSink::finding("threading.Semaphore.acquire", RULE_BLOCKING_LOCK),
     BuiltinSink::finding("threading.Barrier.wait", RULE_BLOCKING_LOCK),
     BuiltinSink::finding("threading.Thread.join", RULE_BLOCKING_LOCK),
+    BuiltinSink::candidate(
+        "threading.Thread.start",
+        RULE_BLOCKING_LOCK,
+        "thread-start-wait",
+    ),
     BuiltinSink::finding("queue.Queue.get", RULE_BLOCKING_LOCK),
     BuiltinSink::finding("queue.Queue.put", RULE_BLOCKING_LOCK),
     BuiltinSink::finding("queue.SimpleQueue.get", RULE_BLOCKING_LOCK),

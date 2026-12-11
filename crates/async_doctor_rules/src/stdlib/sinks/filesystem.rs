@@ -127,6 +127,15 @@ pub(super) const FILESYSTEM_SINKS: &[BuiltinSink] = &[
     BuiltinSink::finding("pathlib.Path.iterdir", RULE_BLOCKING_FILE),
     BuiltinSink::finding("pathlib.Path.glob", RULE_BLOCKING_FILE),
     BuiltinSink::finding("pathlib.Path.rglob", RULE_BLOCKING_FILE),
+    // --- TLS certificate loading (disk reads + OpenSSL PEM parsing) ---
+    BuiltinSink::finding("ssl.create_default_context", RULE_BLOCKING_FILE),
+    BuiltinSink::finding("ssl.SSLContext.load_default_certs", RULE_BLOCKING_FILE),
+    BuiltinSink::finding("ssl.SSLContext.load_verify_locations", RULE_BLOCKING_FILE),
+    BuiltinSink::finding("ssl.SSLContext.load_cert_chain", RULE_BLOCKING_FILE),
+    // --- zoneinfo tzdata reads (`from_file`/`no_cache` always read disk; `ZoneInfo` weak-caches) ---
+    BuiltinSink::finding("zoneinfo.ZoneInfo.from_file", RULE_BLOCKING_FILE),
+    BuiltinSink::finding("zoneinfo.ZoneInfo.no_cache", RULE_BLOCKING_FILE),
+    BuiltinSink::candidate("zoneinfo.ZoneInfo", RULE_BLOCKING_FILE, "tzdata-cold-load"),
     // --- stdin ---
     BuiltinSink::finding("builtins.input", RULE_BLOCKING_FILE),
 ];

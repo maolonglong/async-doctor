@@ -200,14 +200,14 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         }
     }
 
-    /// Track `r, w = os.pipe()` / `os.pipe2(flags)` tuple targets.
-    /// Returns `Some(nonblocking)` for pipe calls, `None` otherwise.
+    /// Track `r, w = os.pipe()` / `os.pipe2(flags)` / `pty.openpty()` tuple targets.
+    /// Returns `Some(nonblocking)` for pipe/PTY calls, `None` otherwise.
     pub(super) fn pipe_call_kind(&mut self, value: &Expr) -> Option<bool> {
         let Expr::Call(call) = value else {
             return None;
         };
         let q = self.external_qualname(&call.func)?;
-        if is_os_qual(&q, "pipe") {
+        if is_os_qual(&q, "pipe") || q == "pty.openpty" {
             Some(false)
         } else if is_os_qual(&q, "pipe2") {
             Some(

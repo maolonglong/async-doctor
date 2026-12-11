@@ -253,3 +253,40 @@ fn slow_kdf_apis_grade_strictly_as_candidates_never_findings() {
         assert!(t.lookup(fast).is_none(), "{fast} must not be a sink");
     }
 }
+
+#[test]
+fn ssl_cert_loading_zoneinfo_and_thread_start_sinks_resolve() {
+    let t = BuiltinSinkTable::new();
+    for q in [
+        "ssl.create_default_context",
+        "ssl.SSLContext.load_default_certs",
+        "ssl.SSLContext.load_verify_locations",
+        "ssl.SSLContext.load_cert_chain",
+        "_ssl._SSLContext.load_verify_locations",
+        "zoneinfo.ZoneInfo.from_file",
+        "zoneinfo.ZoneInfo.no_cache",
+        "_zoneinfo.ZoneInfo.no_cache",
+    ] {
+        let hit = t.lookup(q).unwrap_or_else(|| panic!("expected sink {q}"));
+        assert_eq!(hit.rule, RULE_BLOCKING_FILE, "{q}");
+        assert!(!hit.candidate_only, "{q} must be a finding");
+    }
+    for q in [
+        "zoneinfo.ZoneInfo",
+        "_zoneinfo.ZoneInfo",
+        "zoneinfo._zoneinfo.ZoneInfo",
+    ] {
+        let hit = t
+            .lookup(q)
+            .unwrap_or_else(|| panic!("expected candidate {q}"));
+        assert_eq!(hit.rule, RULE_BLOCKING_FILE, "{q}");
+        assert!(hit.candidate_only, "{q} must be a candidate");
+        assert_eq!(hit.candidate_reason, Some("tzdata-cold-load"));
+    }
+    let start = t
+        .lookup("threading.Thread.start")
+        .expect("Thread.start candidate");
+    assert_eq!(start.rule, "blocking-lock");
+    assert!(start.candidate_only);
+    assert_eq!(start.candidate_reason, Some("thread-start-wait"));
+}

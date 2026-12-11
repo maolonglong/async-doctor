@@ -250,3 +250,65 @@ fn comprehension_filter_is_branch() {
     );
     let _ = fs::remove_dir_all(dir);
 }
+
+#[test]
+fn ternary_expr_if_tags_arms_as_async_branch_and_prunes_dead_arm() {
+    let dir = temp_project(&[(
+        "ternary.py",
+        "\
+import json
+import time
+from pathlib import Path
+
+async def runtime_ternary(p: Path):
+    return json.loads(p.read_text()) if p.exists() else {}
+
+async def dead_ternary_arm():
+    return time.sleep(1) if False else None
+
+async def always_true_ternary_arm():
+    return time.sleep(1) if True else None
+",
+    )]);
+    let report = scan_path(&dir).unwrap();
+    let _ = fs::remove_dir_all(dir);
+
+    let runtime = report
+        .findings
+        .iter()
+        .find(|f| f.entry.name == "runtime_ternary")
+        .expect("runtime ternary blocking arm stays a finding");
+    assert!(
+        runtime.conditions.iter().any(|c| c == "async-branch"),
+        "ternary body must be tagged async-branch: {:?}",
+        runtime.conditions
+    );
+    assert!(
+        !runtime
+            .conditions
+            .iter()
+            .any(|c| c == "unconditional" || c == "all-paths"),
+        "ternary body must not claim unconditional/all-paths: {:?}",
+        runtime.conditions
+    );
+
+    assert!(
+        !report
+            .findings
+            .iter()
+            .any(|f| f.entry.name == "dead_ternary_arm"),
+        "statically dead ternary arm must be pruned: {:?}",
+        report.findings
+    );
+
+    let always = report
+        .findings
+        .iter()
+        .find(|f| f.entry.name == "always_true_ternary_arm")
+        .expect("always-true ternary arm stays a finding");
+    assert!(
+        always.conditions.iter().any(|c| c == "unconditional"),
+        "always-true ternary arm should remain unconditional: {:?}",
+        always.conditions
+    );
+}

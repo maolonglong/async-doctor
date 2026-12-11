@@ -223,22 +223,59 @@ impl<'a, 'db> Visitor<'a> for CallCollector<'a, 'db> {
                 }
             }
             // Either polarity can establish completion, but the other branch
-            // must start with its own receiver state.
+            // must start with its own receiver state. Runtime tests execute only
+            // one arm, so mark both arms as conditional (`async-branch`).
             Expr::If(ifexp) => {
+                let dead = self.is_dead_branch_test(&ifexp.test);
+                let always = self.is_always_truthy(&ifexp.test);
                 self.visit_expr(&ifexp.test);
                 let before = self.locals.future_done_receivers.clone();
+                let before_guards = self.local_guards();
                 self.locals
                     .future_done_receivers
                     .extend(self.futures_proven_done_in_test(&ifexp.test, true));
+                if dead {
+                    self.depths.dead += 1;
+                } else if !always {
+                    self.depths.branch += 1;
+                }
                 self.visit_expr(&ifexp.body);
+                if dead {
+                    self.depths.dead -= 1;
+                } else if !always {
+                    self.depths.branch -= 1;
+                }
                 let body = std::mem::replace(&mut self.locals.future_done_receivers, before);
+                let body_guards = self.local_guards();
+                self.restore_local_guards(before_guards);
                 self.locals
                     .future_done_receivers
                     .extend(self.futures_proven_done_in_test(&ifexp.test, false));
+                if always {
+                    self.depths.dead += 1;
+                } else if !dead {
+                    self.depths.branch += 1;
+                }
                 self.visit_expr(&ifexp.orelse);
-                self.locals
-                    .future_done_receivers
-                    .retain(|path| body.contains(path));
+                if always {
+                    self.depths.dead -= 1;
+                } else if !dead {
+                    self.depths.branch -= 1;
+                }
+                if dead {
+                    // Only `orelse` ran; keep its receiver and local-guard state.
+                } else if always {
+                    self.locals.future_done_receivers = body;
+                    self.restore_local_guards(body_guards);
+                } else {
+                    self.locals
+                        .future_done_receivers
+                        .retain(|path| body.contains(path));
+                    let orelse_guards = self.local_guards();
+                    let mut joined = body_guards;
+                    joined.intersect(&orelse_guards);
+                    self.restore_local_guards(joined);
+                }
             }
             Expr::Attribute(attr) => {
                 if !self.in_callee_position {

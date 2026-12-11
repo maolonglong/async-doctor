@@ -24,7 +24,10 @@ impl StdlibSinkTable {
             ("_io.", "io."),
             ("_sqlite3.", "sqlite3."),
             ("_socket.socket.", "socket.socket."),
+            ("_ssl._SSLContext.", "ssl.SSLContext."),
             ("_ssl.", "ssl."),
+            ("_zoneinfo.", "zoneinfo."),
+            ("zoneinfo._zoneinfo.", "zoneinfo."),
             ("_hashlib.", "hashlib."),
             // CPython runtime types behind `threading.Lock()` / `RLock()`.
             ("_thread.lock.", "threading.Lock."),
@@ -117,6 +120,8 @@ impl SinkTable for StdlibSinkTable {
                 | "_sqlite3"
                 | "_socket"
                 | "_ssl"
+                | "_zoneinfo"
+                | "zoneinfo"
                 | "_hashlib"
                 | "_thread"
                 | "pathlib"
