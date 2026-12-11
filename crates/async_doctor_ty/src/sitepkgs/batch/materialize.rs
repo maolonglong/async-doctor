@@ -2,13 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use async_doctor_core::{
-    CallEdge, CallKind, CalleeRef, ConditionTag, EntryLabel, FunctionFact, FunctionId, LiteralArg,
-    OffloadKind, ParamGuard, ProjectFacts,
-};
+use async_doctor_core::{CallEdge, CalleeRef, EntryLabel, FunctionFact, FunctionId, ProjectFacts};
 use ruff_db::system::SystemPathBuf;
 
-use crate::cache::{CachedEdge, PackageCache};
+use crate::cache::{CachedCallee, CachedEdge, PackageCache};
 
 use super::super::FollowTarget;
 use super::{PackageCacheBatch, for_each_edge_target_qual, race_hold_sticky_miss_until_peer_files};
@@ -226,45 +223,19 @@ pub(crate) fn materialize_cached_functions_with_deferred(
     });
     for (caller, mut edges) in pending_edges {
         edges.sort_by(|a, b| {
-            (
-                a.line,
-                a.occurrence,
-                a.callee_qualname.as_str(),
-                a.text.as_str(),
-            )
-                .cmp(&(
-                    b.line,
-                    b.occurrence,
-                    b.callee_qualname.as_str(),
-                    b.text.as_str(),
-                ))
+            (a.line, a.occurrence, a.callee.sort_key(), a.text.as_str()).cmp(&(
+                b.line,
+                b.occurrence,
+                b.callee.sort_key(),
+                b.text.as_str(),
+            ))
         });
         for edge in edges {
-            let callee = cached_callee_to_ref(&edge, qual_to_id);
-            let positional_literals = edge
-                .positional_literals
-                .iter()
-                .map(|o| o.as_deref().and_then(parse_literal))
-                .collect();
-            let keyword_literals = edge
-                .keyword_literals
-                .iter()
-                .map(|(k, o)| (k.clone(), o.as_deref().and_then(parse_literal)))
-                .collect();
+            let callee = cached_callee_to_ref(&edge.callee, qual_to_id);
             let positional_callables = edge
                 .positional_callable_quals
                 .iter()
                 .map(|o| o.as_ref().and_then(|q| qual_to_id.get(q).copied()))
-                .collect();
-            let param_guards = edge
-                .param_guards
-                .iter()
-                .map(|&(index, inverted)| ParamGuard { index, inverted })
-                .collect();
-            let conditions: Vec<ConditionTag> = edge
-                .conditions
-                .iter()
-                .filter_map(|s| parse_condition(s))
                 .collect();
             let edge_file = if edge.file.is_empty() {
                 facts.functions[caller.index()].file.clone()
@@ -292,17 +263,17 @@ pub(crate) fn materialize_cached_functions_with_deferred(
                 file: edge_file,
                 line: edge.line,
                 text: edge.text.clone(),
-                kind: parse_call_kind(&edge.kind),
-                conditions,
+                kind: edge.kind,
+                conditions: edge.conditions.clone(),
                 occurrence: edge.occurrence,
                 is_offload_wrapper: edge.is_offload_wrapper,
-                positional_literals,
-                keyword_literals,
+                positional_literals: edge.positional_literals.clone(),
+                keyword_literals: edge.keyword_literals.clone(),
                 positional_callables,
                 positional_externals: edge.positional_externals.clone(),
                 positional_constructed_receivers: edge.positional_constructed_receivers.clone(),
                 keyword_callables,
-                param_guards,
+                param_guards: edge.param_guards.clone(),
                 is_awaited: edge.is_awaited,
                 callee_is_coroutine: edge.callee_is_coroutine,
                 is_eager_offload_arg: edge.is_eager_offload_arg,
@@ -344,75 +315,24 @@ fn reachable_quals_from_wanted(cache: &PackageCache, wanted: &[String]) -> BTree
     reachable
 }
 
-fn parse_call_kind(s: &str) -> CallKind {
-    match s {
-        "WithEnter" => CallKind::WithEnter,
-        "WithExit" => CallKind::WithExit,
-        "ForIter" => CallKind::ForIter,
-        "PropertyGet" => CallKind::PropertyGet,
-        "GeneratorConsume" => CallKind::GeneratorConsume,
-        _ => CallKind::Call,
-    }
-}
-
-fn parse_condition(s: &str) -> Option<ConditionTag> {
-    match s {
-        "unconditional" => Some(ConditionTag::Unconditional),
-        "all-paths" => Some(ConditionTag::AllPaths),
-        "loop" => Some(ConditionTag::Loop),
-        "async-branch" => Some(ConditionTag::AsyncBranch),
-        "cache_miss_dependent" => Some(ConditionTag::CacheMissDependent),
-        "no_running_loop_guard" => Some(ConditionTag::NoRunningLoopGuard),
-        "sync_entry" => Some(ConditionTag::SyncEntry),
-        _ => None,
-    }
-}
-
-fn parse_literal(s: &str) -> Option<LiteralArg> {
-    match s {
-        "true" => Some(LiteralArg::True),
-        "false" => Some(LiteralArg::False),
-        "none" => Some(LiteralArg::None),
-        _ => s
-            .strip_prefix("param:")?
-            .parse()
-            .ok()
-            .map(LiteralArg::Param),
-    }
-}
-
-fn cached_callee_to_ref(edge: &CachedEdge, qual_to_id: &BTreeMap<String, FunctionId>) -> CalleeRef {
-    match edge.callee_kind.as_str() {
-        "offload" => {
-            let kind = match edge.offload_kind.as_deref() {
-                Some("asyncio.to_thread") => OffloadKind::AsyncioToThread,
-                Some("loop.run_in_executor") => OffloadKind::RunInExecutor,
-                Some("anyio.to_thread.run_sync") => OffloadKind::AnyioToThread,
-                Some("starlette.concurrency.run_in_threadpool") => OffloadKind::StarletteThreadpool,
-                Some("concurrent.futures.ThreadPoolExecutor") => OffloadKind::ThreadPoolExecutor,
-                Some("asgiref.sync.sync_to_async") => OffloadKind::AsgirefSyncToAsync,
-                Some("channels.db.database_sync_to_async") => OffloadKind::ChannelsDbSyncToAsync,
-                _ => OffloadKind::AsyncioToThread,
-            };
-            CalleeRef::Offload(kind)
-        }
-        "unresolved" => CalleeRef::Unresolved {
-            reason: edge.callee_qualname.clone(),
+fn cached_callee_to_ref(
+    callee: &CachedCallee,
+    qual_to_id: &BTreeMap<String, FunctionId>,
+) -> CalleeRef {
+    match callee {
+        CachedCallee::Offload { offload } => CalleeRef::Offload(*offload),
+        CachedCallee::Unresolved { reason } => CalleeRef::Unresolved {
+            reason: reason.clone(),
         },
-        "param_invoke" => CalleeRef::ParamInvoke {
-            index: edge.param_invoke_index.unwrap_or(0),
-        },
-        "third_party" | "external" => {
-            if let Some(id) = qual_to_id.get(&edge.callee_qualname) {
+        CachedCallee::ParamInvoke { index } => CalleeRef::ParamInvoke { index: *index },
+        CachedCallee::ThirdParty { qualname } | CachedCallee::External { qualname } => {
+            if let Some(id) = qual_to_id.get(qualname) {
                 CalleeRef::Project(*id)
             } else {
                 CalleeRef::External {
-                    qualname: edge.callee_qualname.clone(),
+                    qualname: qualname.clone(),
                 }
             }
         }
-        _ => CalleeRef::External {
-            qualname: edge.callee_qualname.clone(),
-        },
     }
 }

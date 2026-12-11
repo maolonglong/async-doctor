@@ -1,5 +1,7 @@
 //! Plain call-graph facts emitted by the ty adapter (no ty types leak here).
 
+use serde::{Deserialize, Serialize};
+
 use crate::environment::ScanEnvironment;
 use crate::report::EntryLabel;
 
@@ -17,7 +19,7 @@ impl FunctionId {
 ///
 /// Only emit a tag you can prove. `Unconditional` / `AllPaths` must not appear
 /// alongside any branch/try/match guard on the same hop or merged chain.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ConditionTag {
     Unconditional,
     AllPaths,
@@ -57,7 +59,7 @@ impl ConditionTag {
 
 /// Proven literal value, or a caller parameter whose literal binding can be
 /// resolved along the concrete call path.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum LiteralArg {
     True,
     False,
@@ -81,7 +83,7 @@ pub enum CalleeRef {
     ParamInvoke { index: u32 },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum OffloadKind {
     AsyncioToThread,
     RunInExecutor,
@@ -119,7 +121,7 @@ impl OffloadKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CallKind {
     /// Ordinary call expression.
     Call,
@@ -204,7 +206,7 @@ pub struct CallEdge {
 }
 
 /// Parameter-controlled branch guarding a call site.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ParamGuard {
     /// Parameter index in [`FunctionFact::param_names`] of the enclosing function.
     pub index: u32,

@@ -9,10 +9,10 @@ pub(crate) use materialize::{DeferredCallablePatch, materialize_cached_functions
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-use async_doctor_core::{CallEdge, CallKind, CalleeRef, FunctionFact, FunctionId, LiteralArg};
+use async_doctor_core::{CallEdge, CalleeRef, FunctionFact, FunctionId};
 
 use crate::cache::{
-    CachedEdge, CachedFollowTarget, CachedFunction, PackageCache, load_package_cache,
+    CachedCallee, CachedEdge, CachedFollowTarget, CachedFunction, PackageCache, load_package_cache,
     save_package_cache,
 };
 
@@ -71,8 +71,8 @@ pub(super) fn race_hold_sticky_miss_until_peer_files(
 }
 
 pub(super) fn for_each_edge_target_qual<'a>(edge: &'a CachedEdge, mut f: impl FnMut(&'a str)) {
-    if matches!(edge.callee_kind.as_str(), "external" | "third_party") {
-        f(&edge.callee_qualname);
+    if let Some(q) = edge.callee.target_qualname() {
+        f(q);
     }
     for q in edge.positional_callable_quals.iter().flatten() {
         f(q);
@@ -197,18 +197,12 @@ impl PackageCacheBatch {
             .map(|e| edge_to_cached(e, id_to_external_key))
             .collect();
         cached_edges.sort_by(|a, b| {
-            (
-                a.line,
-                a.occurrence,
-                a.callee_qualname.as_str(),
-                a.text.as_str(),
-            )
-                .cmp(&(
-                    b.line,
-                    b.occurrence,
-                    b.callee_qualname.as_str(),
-                    b.text.as_str(),
-                ))
+            (a.line, a.occurrence, a.callee.sort_key(), a.text.as_str()).cmp(&(
+                b.line,
+                b.occurrence,
+                b.callee.sort_key(),
+                b.text.as_str(),
+            ))
         });
         for e in &cached_edges {
             for_each_edge_target_qual(e, |qual| {
@@ -282,44 +276,24 @@ impl PackageCacheBatch {
 }
 
 fn edge_to_cached(e: &CallEdge, id_to_external_key: &HashMap<FunctionId, String>) -> CachedEdge {
-    let (callee_kind, callee_qualname, offload_kind, param_invoke_index) = match &e.callee {
-        CalleeRef::External { qualname } => ("external".to_string(), qualname.clone(), None, None),
-        CalleeRef::Offload(k) => (
-            "offload".to_string(),
-            k.as_str().to_string(),
-            Some(k.as_str().to_string()),
-            None,
-        ),
-        CalleeRef::Unresolved { reason } => ("unresolved".to_string(), reason.clone(), None, None),
-        CalleeRef::Project(id) => {
-            let key = id_to_external_key
-                .get(id)
-                .cloned()
-                .unwrap_or_else(|| format!("unresolved:project:{}", id.0));
-            let kind = if id_to_external_key.contains_key(id) {
-                "third_party"
-            } else {
-                "unresolved"
-            };
-            (kind.to_string(), key, None, None)
-        }
-        CalleeRef::ParamInvoke { index } => (
-            "param_invoke".to_string(),
-            format!("param:{index}"),
-            None,
-            Some(*index),
-        ),
+    let callee = match &e.callee {
+        CalleeRef::External { qualname } => CachedCallee::External {
+            qualname: qualname.clone(),
+        },
+        CalleeRef::Offload(offload) => CachedCallee::Offload { offload: *offload },
+        CalleeRef::Unresolved { reason } => CachedCallee::Unresolved {
+            reason: reason.clone(),
+        },
+        CalleeRef::Project(id) => match id_to_external_key.get(id) {
+            Some(qualname) => CachedCallee::ThirdParty {
+                qualname: qualname.clone(),
+            },
+            None => CachedCallee::Unresolved {
+                reason: format!("unresolved:project:{}", id.0),
+            },
+        },
+        CalleeRef::ParamInvoke { index } => CachedCallee::ParamInvoke { index: *index },
     };
-    let positional_literals = e
-        .positional_literals
-        .iter()
-        .map(|lit| lit.map(literal_str))
-        .collect();
-    let keyword_literals = e
-        .keyword_literals
-        .iter()
-        .map(|(k, lit)| (k.clone(), lit.map(literal_str)))
-        .collect();
     let positional_callable_quals = e
         .positional_callables
         .iter()
@@ -330,58 +304,26 @@ fn edge_to_cached(e: &CallEdge, id_to_external_key: &HashMap<FunctionId, String>
         .iter()
         .filter_map(|(k, fid)| id_to_external_key.get(fid).cloned().map(|q| (k.clone(), q)))
         .collect();
-    let param_guards = e
-        .param_guards
-        .iter()
-        .map(|g| (g.index, g.inverted))
-        .collect();
     CachedEdge {
-        callee_qualname,
-        callee_kind,
-        offload_kind,
-        param_invoke_index,
+        callee,
         is_offload_wrapper: e.is_offload_wrapper,
-        kind: call_kind_str(e.kind).to_string(),
+        kind: e.kind,
         file: e.file.clone(),
         line: e.line,
         text: e.text.clone(),
-        conditions: e
-            .conditions
-            .iter()
-            .map(|c| c.as_str().to_string())
-            .collect(),
+        conditions: e.conditions.clone(),
         occurrence: e.occurrence,
-        positional_literals,
-        keyword_literals,
+        positional_literals: e.positional_literals.clone(),
+        keyword_literals: e.keyword_literals.clone(),
         positional_callable_quals,
         positional_externals: e.positional_externals.clone(),
         positional_constructed_receivers: e.positional_constructed_receivers.clone(),
         keyword_callable_quals,
-        param_guards,
+        param_guards: e.param_guards.clone(),
         is_awaited: e.is_awaited,
         callee_is_coroutine: e.callee_is_coroutine,
         is_eager_offload_arg: e.is_eager_offload_arg,
         is_bound_call: e.is_bound_call,
         constructed_receiver: e.constructed_receiver.clone(),
-    }
-}
-
-fn literal_str(lit: LiteralArg) -> String {
-    match lit {
-        LiteralArg::True => "true".to_string(),
-        LiteralArg::False => "false".to_string(),
-        LiteralArg::None => "none".to_string(),
-        LiteralArg::Param(index) => format!("param:{index}"),
-    }
-}
-
-fn call_kind_str(kind: CallKind) -> &'static str {
-    match kind {
-        CallKind::Call => "Call",
-        CallKind::WithEnter => "WithEnter",
-        CallKind::WithExit => "WithExit",
-        CallKind::ForIter => "ForIter",
-        CallKind::PropertyGet => "PropertyGet",
-        CallKind::GeneratorConsume => "GeneratorConsume",
     }
 }

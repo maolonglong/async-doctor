@@ -7,10 +7,11 @@ use async_doctor_core::ProjectFacts;
 
 use super::helpers::{clone_fixture, fresh_cache_dir, report_json_with_cache_budget};
 use crate::cache::{
-    CachedEdge, CachedFollowTarget, CachedFunction, PackageCache, save_package_cache,
+    CachedCallee, CachedEdge, CachedFollowTarget, CachedFunction, PackageCache, save_package_cache,
 };
 use crate::extract::FOLLOW_BUDGET_DEFAULT;
 use crate::sitepkgs::{PackageCacheBatch, materialize_cached_functions};
+use async_doctor_core::{CallKind, ConditionTag};
 
 /// Tiny budget: `a0` free, then `a1`/`a2` consume it — never enters `libb.gate`.
 const TINY_BUDGET: usize = 2;
@@ -151,16 +152,15 @@ fn materialize_cached_functions_loads_only_wanted_keys() {
             is_offload_wrapper: false,
             decorator_quals: vec![],
             edges: vec![CachedEdge {
-                callee_qualname: "liba.core.a1".into(),
-                callee_kind: "third_party".into(),
-                offload_kind: None,
-                param_invoke_index: None,
+                callee: CachedCallee::ThirdParty {
+                    qualname: "liba.core.a1".into(),
+                },
                 is_offload_wrapper: false,
-                kind: "Call".into(),
+                kind: CallKind::Call,
                 file: "site-packages/liba/core.py".into(),
                 line: 2,
                 text: "a1()".into(),
-                conditions: vec!["unconditional".into()],
+                conditions: vec![ConditionTag::Unconditional],
                 occurrence: 0,
                 positional_literals: vec![],
                 keyword_literals: vec![],
@@ -192,16 +192,15 @@ fn materialize_cached_functions_loads_only_wanted_keys() {
             is_offload_wrapper: false,
             decorator_quals: vec![],
             edges: vec![CachedEdge {
-                callee_qualname: "time.sleep".into(),
-                callee_kind: "external".into(),
-                offload_kind: None,
-                param_invoke_index: None,
+                callee: CachedCallee::External {
+                    qualname: "time.sleep".into(),
+                },
                 is_offload_wrapper: false,
-                kind: "Call".into(),
+                kind: CallKind::Call,
                 file: "site-packages/liba/core.py".into(),
                 line: 6,
                 text: "time.sleep(1)".into(),
-                conditions: vec!["unconditional".into()],
+                conditions: vec![ConditionTag::Unconditional],
                 occurrence: 0,
                 positional_literals: vec![],
                 keyword_literals: vec![],

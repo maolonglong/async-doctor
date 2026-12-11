@@ -475,11 +475,13 @@ fn follow_third_party_groups_same_file_functions_into_single_parse() {
 #[test]
 fn wanted_scoped_cross_probes_and_disjoint_flush_union() {
     use crate::cache::{
-        CachedEdge, CachedFollowTarget, CachedFunction, PackageCache, load_package_cache,
-        save_package_cache,
+        CachedCallee, CachedEdge, CachedFollowTarget, CachedFunction, PackageCache,
+        load_package_cache, save_package_cache,
     };
     use crate::sitepkgs::{PackageCacheBatch, materialize_cached_functions};
-    use async_doctor_core::{EntryLabel, FunctionFact, FunctionId, ProjectFacts};
+    use async_doctor_core::{
+        CallKind, ConditionTag, EntryLabel, FunctionFact, FunctionId, ProjectFacts,
+    };
     use std::collections::{BTreeMap, HashMap};
 
     let root = fresh_cache_dir("wanted-cross-and-union");
@@ -517,16 +519,15 @@ fn wanted_scoped_cross_probes_and_disjoint_flush_union() {
     }))
     .unwrap();
     broken_cf.edges.push(CachedEdge {
-        callee_qualname: "missing_pkg.fn_x".into(),
-        callee_kind: "external".into(),
-        offload_kind: None,
-        param_invoke_index: None,
+        callee: CachedCallee::External {
+            qualname: "missing_pkg.fn_x".into(),
+        },
         is_offload_wrapper: false,
-        kind: "Call".into(),
+        kind: CallKind::Call,
         file: "site-packages/pkg1/__init__.py".into(),
         line: 11,
         text: "fn_x()".into(),
-        conditions: vec!["unconditional".into()],
+        conditions: vec![ConditionTag::Unconditional],
         occurrence: 0,
         positional_literals: vec![],
         keyword_literals: vec![],
