@@ -11,10 +11,12 @@ use std::collections::VecDeque;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::graph::{
-    CalleeRef, ConditionTag, FunctionId, ProjectFacts, is_non_production_entry_path,
+    AntiPatternSite, CalleeRef, ConditionTag, FunctionId, ProjectFacts,
+    is_non_production_entry_path,
 };
 use crate::id::{FindingIdParts, fix_group_id};
 use crate::report::{Advice, AdviceCategory, ChainStep, Entry, EntryLabel, Fix};
+use crate::rule::RuleId;
 
 use super::grade::{
     ClassInitIndex, EmittedSet, EmittedSitesMap, ItemSpanMap, PathToEntry, chain_step_for,
@@ -22,92 +24,45 @@ use super::grade::{
     unique_site_finding_id,
 };
 
-pub(super) const RULE_DANGLING_TASK: &str = "dangling-task";
-pub(super) const RULE_EPHEMERAL_ASYNC_CLIENT: &str = "ephemeral-async-client";
-pub(super) const RULE_SHARED_ASYNC_SESSION: &str = "shared-async-session";
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn collect_anti_pattern_advice(
-    facts: &ProjectFacts,
-    reverse: &[Vec<usize>],
-    include_non_production: bool,
-    class_inits: &ClassInitIndex<'_>,
-    item_spans: &mut ItemSpanMap,
-    advice: &mut Vec<Advice>,
-    emitted_sites: &mut EmittedSitesMap,
-    emitted: &mut EmittedSet,
-) {
-    collect_dangling_task_advice(
-        facts,
-        reverse,
-        include_non_production,
-        class_inits,
-        item_spans,
-        advice,
-        emitted_sites,
-        emitted,
-    );
-    collect_ephemeral_async_client_advice(
-        facts,
-        reverse,
-        include_non_production,
-        class_inits,
-        item_spans,
-        advice,
-        emitted_sites,
-        emitted,
-    );
-    collect_shared_async_session_advice(
-        facts,
-        reverse,
-        include_non_production,
-        class_inits,
-        item_spans,
-        advice,
-        emitted_sites,
-        emitted,
-    );
-    llm_rules::collect_llm_advice(
-        facts,
-        reverse,
-        include_non_production,
-        class_inits,
-        item_spans,
-        advice,
-        emitted_sites,
-        emitted,
-    );
+pub(super) struct AntiPatternAdviceCtx<'a> {
+    pub facts: &'a ProjectFacts,
+    pub reverse: &'a [Vec<usize>],
+    pub include_non_production: bool,
+    pub class_inits: &'a ClassInitIndex<'a>,
+    pub item_spans: &'a mut ItemSpanMap,
+    pub advice: &'a mut Vec<Advice>,
+    pub emitted_sites: &'a mut EmittedSitesMap,
+    pub emitted: &'a mut EmittedSet,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn collect_dangling_task_advice(
-    facts: &ProjectFacts,
-    reverse: &[Vec<usize>],
-    include_non_production: bool,
-    class_inits: &ClassInitIndex<'_>,
-    item_spans: &mut ItemSpanMap,
-    advice: &mut Vec<Advice>,
-    emitted_sites: &mut EmittedSitesMap,
-    emitted: &mut EmittedSet,
-) {
+pub(super) fn collect_anti_pattern_advice(ctx: &mut AntiPatternAdviceCtx<'_>) {
+    collect_dangling_task_advice(ctx);
+    collect_ephemeral_async_client_advice(ctx);
+    collect_shared_async_session_advice(ctx);
+    llm_rules::collect_llm_advice(ctx);
+}
+
+fn collect_dangling_task_advice(ctx: &mut AntiPatternAdviceCtx<'_>) {
+    let facts = ctx.facts;
+    let rule = RuleId::DanglingTask.as_str();
     for edge in &facts.edges {
-        let CalleeRef::External { qualname } = &edge.callee else {
-            continue;
-        };
-        if qualname != RULE_DANGLING_TASK {
+        if !matches!(
+            edge.callee,
+            CalleeRef::AntiPattern(AntiPatternSite::DanglingTask)
+        ) {
             continue;
         }
         if facts.function(edge.caller).is_installed_third_party() {
             continue;
         }
-        let paths = shortest_paths_to_async_entries(facts, reverse, edge.caller);
+        let paths = shortest_paths_to_async_entries(facts, ctx.reverse, edge.caller);
         for path in paths {
             let entry_id = path.entry;
             let entry = facts.function(entry_id);
             if entry.is_sync_route || !entry.is_async || entry.is_third_party {
                 continue;
             }
-            if !include_non_production && is_non_production_entry_path(&entry.file) {
+            if !ctx.include_non_production && is_non_production_entry_path(&entry.file) {
                 continue;
             }
 
@@ -116,31 +71,31 @@ fn collect_dangling_task_advice(
                 &path,
                 edge,
                 "fire-and-forget task (`Task` reference discarded)".to_string(),
-                RULE_DANGLING_TASK.to_string(),
+                rule.to_string(),
             );
             let chain_refs: Vec<&str> = chain_qualnames.iter().map(String::as_str).collect();
             let Some(id) = unique_site_finding_id(
                 FindingIdParts {
-                    rule: RULE_DANGLING_TASK,
+                    rule,
                     entry_qualname: &entry.full_qualname(),
-                    sink_qualname: RULE_DANGLING_TASK,
+                    sink_qualname: rule,
                     chain_qualnames: &chain_refs,
                     occurrence: edge.occurrence,
                 },
                 entry_id,
                 (&edge.file, edge.line),
-                emitted_sites,
-                emitted,
+                ctx.emitted_sites,
+                ctx.emitted,
             ) else {
                 continue;
             };
-            item_spans.insert(
+            ctx.item_spans.insert(
                 id.clone(),
-                collect_item_spans(facts, class_inits, &path, edge),
+                collect_item_spans(facts, ctx.class_inits, &path, edge),
             );
-            advice.push(Advice {
+            ctx.advice.push(Advice {
                 id,
-                rule: RULE_DANGLING_TASK.to_string(),
+                rule: rule.to_string(),
                 category: AdviceCategory::Correctness,
                 entry: Entry {
                     file: entry.file.clone(),
@@ -151,34 +106,25 @@ fn collect_dangling_task_advice(
                 chain: chain_steps,
                 fix: Fix {
                     hint: String::new(),
-                    fix_group_id: fix_group_id(RULE_DANGLING_TASK, RULE_DANGLING_TASK),
+                    fix_group_id: fix_group_id(rule, rule),
                 },
                 why: format!("async-doctor why {}:{}", edge.file, edge.line),
-                docs_anchor: "#dangling-task".into(),
-                docs_url:
-                    "https://github.com/maolonglong/async-doctor/blob/main/docs/rules.md#dangling-task"
-                        .into(),
+                docs_anchor: format!("#{rule}"),
+                docs_url: format!(
+                    "https://github.com/maolonglong/async-doctor/blob/main/docs/rules.md#{rule}"
+                ),
             });
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn collect_ephemeral_async_client_advice(
-    facts: &ProjectFacts,
-    reverse: &[Vec<usize>],
-    include_non_production: bool,
-    class_inits: &ClassInitIndex<'_>,
-    item_spans: &mut ItemSpanMap,
-    advice: &mut Vec<Advice>,
-    emitted_sites: &mut EmittedSitesMap,
-    emitted: &mut EmittedSet,
-) {
+fn collect_ephemeral_async_client_advice(ctx: &mut AntiPatternAdviceCtx<'_>) {
+    let facts = ctx.facts;
+    let rule = RuleId::EphemeralAsyncClient.as_str();
     for edge in &facts.edges {
-        let CalleeRef::External { qualname } = &edge.callee else {
-            continue;
-        };
-        let Some(client_name) = qualname.strip_prefix("ephemeral-async-client:") else {
+        let CalleeRef::AntiPattern(AntiPatternSite::EphemeralAsyncClient { client_name }) =
+            &edge.callee
+        else {
             continue;
         };
         if facts.function(edge.caller).is_installed_third_party() {
@@ -186,7 +132,7 @@ fn collect_ephemeral_async_client_advice(
         }
         let seed_has_loop = edge.conditions.contains(&ConditionTag::Loop);
         let paths =
-            shortest_paths_to_route_or_loop_entries(facts, reverse, edge.caller, seed_has_loop);
+            shortest_paths_to_route_or_loop_entries(facts, ctx.reverse, edge.caller, seed_has_loop);
         for path in paths {
             let entry_id = path.entry;
             let entry = facts.function(entry_id);
@@ -197,11 +143,11 @@ fn collect_ephemeral_async_client_advice(
             {
                 continue;
             }
-            if !include_non_production && is_non_production_entry_path(&entry.file) {
+            if !ctx.include_non_production && is_non_production_entry_path(&entry.file) {
                 continue;
             }
 
-            let sink_key = format!("{RULE_EPHEMERAL_ASYNC_CLIENT}:{client_name}");
+            let sink_key = format!("{rule}:{client_name}");
             let (chain_steps, chain_qualnames) = build_advice_chain(
                 facts,
                 &path,
@@ -212,7 +158,7 @@ fn collect_ephemeral_async_client_advice(
             let chain_refs: Vec<&str> = chain_qualnames.iter().map(String::as_str).collect();
             let Some(id) = unique_site_finding_id(
                 FindingIdParts {
-                    rule: RULE_EPHEMERAL_ASYNC_CLIENT,
+                    rule,
                     entry_qualname: &entry.full_qualname(),
                     sink_qualname: &sink_key,
                     chain_qualnames: &chain_refs,
@@ -220,18 +166,18 @@ fn collect_ephemeral_async_client_advice(
                 },
                 entry_id,
                 (&edge.file, edge.line),
-                emitted_sites,
-                emitted,
+                ctx.emitted_sites,
+                ctx.emitted,
             ) else {
                 continue;
             };
-            item_spans.insert(
+            ctx.item_spans.insert(
                 id.clone(),
-                collect_item_spans(facts, class_inits, &path, edge),
+                collect_item_spans(facts, ctx.class_inits, &path, edge),
             );
-            advice.push(Advice {
+            ctx.advice.push(Advice {
                 id,
-                rule: RULE_EPHEMERAL_ASYNC_CLIENT.to_string(),
+                rule: rule.to_string(),
                 category: AdviceCategory::Performance,
                 entry: Entry {
                     file: entry.file.clone(),
@@ -242,51 +188,42 @@ fn collect_ephemeral_async_client_advice(
                 chain: chain_steps,
                 fix: Fix {
                     hint: String::new(),
-                    fix_group_id: fix_group_id(RULE_EPHEMERAL_ASYNC_CLIENT, client_name),
+                    fix_group_id: fix_group_id(rule, client_name),
                 },
                 why: format!("async-doctor why {}:{}", edge.file, edge.line),
-                docs_anchor: format!("#{RULE_EPHEMERAL_ASYNC_CLIENT}"),
+                docs_anchor: format!("#{rule}"),
                 docs_url: format!(
-                    "https://github.com/maolonglong/async-doctor/blob/main/docs/rules.md#{RULE_EPHEMERAL_ASYNC_CLIENT}"
+                    "https://github.com/maolonglong/async-doctor/blob/main/docs/rules.md#{rule}"
                 ),
             });
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn collect_shared_async_session_advice(
-    facts: &ProjectFacts,
-    reverse: &[Vec<usize>],
-    include_non_production: bool,
-    class_inits: &ClassInitIndex<'_>,
-    item_spans: &mut ItemSpanMap,
-    advice: &mut Vec<Advice>,
-    emitted_sites: &mut EmittedSitesMap,
-    emitted: &mut EmittedSet,
-) {
+fn collect_shared_async_session_advice(ctx: &mut AntiPatternAdviceCtx<'_>) {
+    let facts = ctx.facts;
+    let rule = RuleId::SharedAsyncSession.as_str();
     for edge in &facts.edges {
-        let CalleeRef::External { qualname } = &edge.callee else {
-            continue;
-        };
-        let Some(handle_name) = qualname.strip_prefix("shared-async-session:") else {
+        let CalleeRef::AntiPattern(AntiPatternSite::SharedAsyncSession { handle_name }) =
+            &edge.callee
+        else {
             continue;
         };
         if facts.function(edge.caller).is_installed_third_party() {
             continue;
         }
-        let paths = shortest_paths_to_async_entries(facts, reverse, edge.caller);
+        let paths = shortest_paths_to_async_entries(facts, ctx.reverse, edge.caller);
         for path in paths {
             let entry_id = path.entry;
             let entry = facts.function(entry_id);
             if entry.is_sync_route || !entry.is_async || entry.is_third_party {
                 continue;
             }
-            if !include_non_production && is_non_production_entry_path(&entry.file) {
+            if !ctx.include_non_production && is_non_production_entry_path(&entry.file) {
                 continue;
             }
 
-            let sink_key = format!("{RULE_SHARED_ASYNC_SESSION}:{handle_name}");
+            let sink_key = format!("{rule}:{handle_name}");
             let (chain_steps, chain_qualnames) = build_advice_chain(
                 facts,
                 &path,
@@ -299,7 +236,7 @@ fn collect_shared_async_session_advice(
             let chain_refs: Vec<&str> = chain_qualnames.iter().map(String::as_str).collect();
             let Some(id) = unique_site_finding_id(
                 FindingIdParts {
-                    rule: RULE_SHARED_ASYNC_SESSION,
+                    rule,
                     entry_qualname: &entry.full_qualname(),
                     sink_qualname: &sink_key,
                     chain_qualnames: &chain_refs,
@@ -307,18 +244,18 @@ fn collect_shared_async_session_advice(
                 },
                 entry_id,
                 (&edge.file, edge.line),
-                emitted_sites,
-                emitted,
+                ctx.emitted_sites,
+                ctx.emitted,
             ) else {
                 continue;
             };
-            item_spans.insert(
+            ctx.item_spans.insert(
                 id.clone(),
-                collect_item_spans(facts, class_inits, &path, edge),
+                collect_item_spans(facts, ctx.class_inits, &path, edge),
             );
-            advice.push(Advice {
+            ctx.advice.push(Advice {
                 id,
-                rule: RULE_SHARED_ASYNC_SESSION.to_string(),
+                rule: rule.to_string(),
                 category: AdviceCategory::Correctness,
                 entry: Entry {
                     file: entry.file.clone(),
@@ -329,12 +266,12 @@ fn collect_shared_async_session_advice(
                 chain: chain_steps,
                 fix: Fix {
                     hint: String::new(),
-                    fix_group_id: fix_group_id(RULE_SHARED_ASYNC_SESSION, RULE_SHARED_ASYNC_SESSION),
+                    fix_group_id: fix_group_id(rule, rule),
                 },
                 why: format!("async-doctor why {}:{}", edge.file, edge.line),
-                docs_anchor: format!("#{RULE_SHARED_ASYNC_SESSION}"),
+                docs_anchor: format!("#{rule}"),
                 docs_url: format!(
-                    "https://github.com/maolonglong/async-doctor/blob/main/docs/rules.md#{RULE_SHARED_ASYNC_SESSION}"
+                    "https://github.com/maolonglong/async-doctor/blob/main/docs/rules.md#{rule}"
                 ),
             });
         }

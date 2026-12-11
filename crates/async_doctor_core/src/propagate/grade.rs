@@ -102,6 +102,9 @@ pub(super) fn resolution_for_edge(facts: &ProjectFacts, edge: &crate::graph::Cal
         CalleeRef::ParamInvoke { index } => {
             format!("higher-order arg (positional {index})")
         }
+        CalleeRef::AntiPattern(site) => {
+            format!("typed external → `{}`", site.display_key())
+        }
     }
 }
 

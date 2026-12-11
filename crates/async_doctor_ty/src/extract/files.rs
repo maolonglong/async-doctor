@@ -525,6 +525,7 @@ fn stabilize_facts(facts: &mut ProjectFacts) {
     let cmp_callee = |ca: &CalleeRef, cb: &CalleeRef| -> std::cmp::Ordering {
         let tag = |c: &CalleeRef| -> u8 {
             match c {
+                CalleeRef::AntiPattern(_) => b'A',
                 CalleeRef::External { .. } => b'E',
                 CalleeRef::ParamInvoke { .. } => b'I',
                 CalleeRef::Offload(_) => b'O',
@@ -533,6 +534,7 @@ fn stabilize_facts(facts: &mut ProjectFacts) {
             }
         };
         tag(ca).cmp(&tag(cb)).then_with(|| match (ca, cb) {
+            (CalleeRef::AntiPattern(sa), CalleeRef::AntiPattern(sb)) => sa.cmp(sb),
             (CalleeRef::External { qualname: qa }, CalleeRef::External { qualname: qb }) => {
                 qa.as_str().cmp(qb.as_str())
             }

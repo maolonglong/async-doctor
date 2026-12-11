@@ -293,6 +293,7 @@ fn edge_to_cached(e: &CallEdge, id_to_external_key: &HashMap<FunctionId, String>
             },
         },
         CalleeRef::ParamInvoke { index } => CachedCallee::ParamInvoke { index: *index },
+        CalleeRef::AntiPattern(site) => CachedCallee::AntiPattern { site: site.clone() },
     };
     let positional_callable_quals = e
         .positional_callables

@@ -96,9 +96,10 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         self.clear_pending_call_args();
         self.push_edge(
             caller,
-            CalleeRef::External {
-                qualname: format!("offload-stateful-session:{}:{handle_name}", kind.as_str()),
-            },
+            CalleeRef::AntiPattern(async_doctor_core::AntiPatternSite::OffloadStatefulSession {
+                offload: kind,
+                handle_name: handle_name.to_string(),
+            }),
             offload_range,
             CallKind::Call,
             false,

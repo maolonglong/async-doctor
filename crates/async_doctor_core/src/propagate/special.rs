@@ -3,10 +3,12 @@
 //! and `eager-offload-call`.
 
 use crate::graph::{
-    CalleeRef, ConditionTag, FunctionFact, ProjectFacts, is_non_production_entry_path,
+    AntiPatternSite, CalleeRef, ConditionTag, FunctionFact, ProjectFacts,
+    is_non_production_entry_path,
 };
 use crate::id::{FindingIdParts, fix_group_id};
 use crate::report::{Entry, Finding, Fix};
+use crate::rule::RuleId;
 
 use super::SinkHit;
 use super::grade::{
@@ -15,65 +17,64 @@ use super::grade::{
     unique_site_finding_id,
 };
 
-pub(super) const RULE_NESTED_EVENT_LOOP: &str = "nested-event-loop";
-pub(super) const RULE_OFFLOAD_COROUTINE: &str = "offload-coroutine";
-pub(super) const RULE_SYNC_WITH_ASYNC_CM: &str = "sync-with-async-cm";
-pub(super) const RULE_SYNC_FOR_ASYNC_ITERABLE: &str = "sync-for-async-iterable";
-pub(super) const RULE_EAGER_OFFLOAD_CALL: &str = "eager-offload-call";
-pub(super) const RULE_UNAWAITED_COROUTINE: &str = "unawaited-coroutine";
-
-/// Seed a special finding hit (`nested-event-loop` or first-party async anti-patterns).
-pub(super) fn special_finding_hit(qualname: &str, caller: &FunctionFact) -> Option<SinkHit> {
-    if !caller.is_installed_third_party() {
-        if qualname == RULE_SYNC_WITH_ASYNC_CM {
-            return Some(SinkHit {
-                rule: RULE_SYNC_WITH_ASYNC_CM,
-                sink_qualname: RULE_SYNC_WITH_ASYNC_CM,
-                fix_hint: if caller.is_async {
-                    "Use `async with ...:` instead of sync `with ...:` — \
-                     this context manager only implements the async context protocol (`__aenter__` / `__aexit__`)."
-                } else {
-                    ""
-                },
-                candidate_only: false,
-                candidate_reason: None,
-                with_only: true,
-                consume_only: false,
-            });
-        }
-        if qualname == RULE_SYNC_FOR_ASYNC_ITERABLE {
-            return Some(SinkHit {
-                rule: RULE_SYNC_FOR_ASYNC_ITERABLE,
-                sink_qualname: RULE_SYNC_FOR_ASYNC_ITERABLE,
-                fix_hint: if caller.is_async {
-                    "Use `async for ... in ...:` (or `[x async for x in ...]`) instead of \
-                     sync iteration — this object only implements the async iterator protocol \
-                     (`__aiter__` / `__anext__`)."
-                } else {
-                    ""
-                },
-                candidate_only: false,
-                candidate_reason: None,
-                with_only: false,
-                consume_only: true,
-            });
-        }
-        if qualname == RULE_UNAWAITED_COROUTINE {
-            return Some(SinkHit {
-                rule: RULE_UNAWAITED_COROUTINE,
-                sink_qualname: RULE_UNAWAITED_COROUTINE,
-                fix_hint: "",
-                candidate_only: false,
-                candidate_reason: None,
-                with_only: false,
-                consume_only: false,
-            });
-        }
+/// Seed a typed first-party async anti-pattern finding (`sync-with-async-cm`,
+/// `sync-for-async-iterable`, or `unawaited-coroutine`).
+pub(super) fn special_anti_pattern_hit(
+    site: &AntiPatternSite,
+    caller: &FunctionFact,
+) -> Option<SinkHit> {
+    if caller.is_installed_third_party() {
+        return None;
     }
+    match site {
+        AntiPatternSite::SyncWithAsyncCm => Some(SinkHit {
+            rule: RuleId::SyncWithAsyncCm.as_str(),
+            sink_qualname: RuleId::SyncWithAsyncCm.as_str(),
+            fix_hint: if caller.is_async {
+                "Use `async with ...:` instead of sync `with ...:` — \
+                 this context manager only implements the async context protocol (`__aenter__` / `__aexit__`)."
+            } else {
+                ""
+            },
+            candidate_only: false,
+            candidate_reason: None,
+            with_only: true,
+            consume_only: false,
+        }),
+        AntiPatternSite::SyncForAsyncIterable => Some(SinkHit {
+            rule: RuleId::SyncForAsyncIterable.as_str(),
+            sink_qualname: RuleId::SyncForAsyncIterable.as_str(),
+            fix_hint: if caller.is_async {
+                "Use `async for ... in ...:` (or `[x async for x in ...]`) instead of \
+                 sync iteration — this object only implements the async iterator protocol \
+                 (`__aiter__` / `__anext__`)."
+            } else {
+                ""
+            },
+            candidate_only: false,
+            candidate_reason: None,
+            with_only: false,
+            consume_only: true,
+        }),
+        AntiPatternSite::UnawaitedCoroutine => Some(SinkHit {
+            rule: RuleId::UnawaitedCoroutine.as_str(),
+            sink_qualname: RuleId::UnawaitedCoroutine.as_str(),
+            fix_hint: "",
+            candidate_only: false,
+            candidate_reason: None,
+            with_only: false,
+            consume_only: false,
+        }),
+        _ => None,
+    }
+}
+
+/// Seed a special finding hit from a resolved external qualname (`nested-event-loop`).
+pub(super) fn special_finding_hit(qualname: &str, _caller: &FunctionFact) -> Option<SinkHit> {
     if is_nested_event_loop_qual(qualname) {
         Some(SinkHit {
-            rule: RULE_NESTED_EVENT_LOOP,
-            sink_qualname: "nested-event-loop",
+            rule: RuleId::NestedEventLoop.as_str(),
+            sink_qualname: RuleId::NestedEventLoop.as_str(),
             fix_hint: "",
             candidate_only: false,
             candidate_reason: None,
@@ -186,13 +187,14 @@ pub(super) fn collect_offload_coroutine_findings(ctx: &mut SpecialFindingCtx<'_>
             condition_tags.extend(edge.conditions.iter().copied());
             chain_qualnames.push(format!("offload-coroutine:{}", kind.as_str()));
 
+            let rule = RuleId::OffloadCoroutine.as_str();
             let conditions = reconcile_conditions(&condition_tags);
             let chain_refs: Vec<&str> = chain_qualnames.iter().map(String::as_str).collect();
             let Some(id) = unique_site_finding_id(
                 FindingIdParts {
-                    rule: RULE_OFFLOAD_COROUTINE,
+                    rule,
                     entry_qualname: &entry.full_qualname(),
-                    sink_qualname: RULE_OFFLOAD_COROUTINE,
+                    sink_qualname: rule,
                     chain_qualnames: &chain_refs,
                     occurrence: edge.occurrence,
                 },
@@ -209,7 +211,7 @@ pub(super) fn collect_offload_coroutine_findings(ctx: &mut SpecialFindingCtx<'_>
             );
             out.push(Finding {
                 id,
-                rule: RULE_OFFLOAD_COROUTINE.to_string(),
+                rule: rule.to_string(),
                 entry: Entry {
                     file: entry.file.clone(),
                     line: entry.line,
@@ -220,12 +222,12 @@ pub(super) fn collect_offload_coroutine_findings(ctx: &mut SpecialFindingCtx<'_>
                 conditions,
                 fix: Fix {
                     hint: String::new(),
-                    fix_group_id: fix_group_id(RULE_OFFLOAD_COROUTINE, kind.as_str()),
+                    fix_group_id: fix_group_id(rule, kind.as_str()),
                 },
                 why: format!("async-doctor why {}:{}", edge.file, edge.line),
-                docs_anchor: format!("#{RULE_OFFLOAD_COROUTINE}"),
+                docs_anchor: format!("#{rule}"),
                 docs_url: format!(
-                    "https://github.com/maolonglong/async-doctor/blob/main/docs/rules.md#{RULE_OFFLOAD_COROUTINE}"
+                    "https://github.com/maolonglong/async-doctor/blob/main/docs/rules.md#{rule}"
                 ),
             });
         }
@@ -246,21 +248,21 @@ pub(super) fn collect_eager_offload_findings(
     let reverse = ctx.reverse;
     let include_non_production = ctx.include_non_production;
     let class_inits = ctx.class_inits;
+    let rule = RuleId::EagerOffloadCall.as_str();
     let mut out = Vec::new();
     for edge in &facts.edges {
-        let CalleeRef::External { qualname } = &edge.callee else {
-            continue;
-        };
-        let Some(rest) = qualname.strip_prefix("eager-offload-call:") else {
+        let CalleeRef::AntiPattern(AntiPatternSite::EagerOffloadCall {
+            offload,
+            inner_line,
+        }) = &edge.callee
+        else {
             continue;
         };
         if facts.function(edge.caller).is_installed_third_party() {
             continue;
         }
-        let (offload_name, inner_line) = match rest.rsplit_once(':') {
-            Some((name, line_str)) => (name, line_str.parse::<u32>().ok()),
-            None => (rest, None),
-        };
+        let offload_name = offload.as_str();
+        let inner_line = Some(*inner_line);
 
         let paths = shortest_paths_to_async_entries(facts, reverse, edge.caller);
         for path in paths {
@@ -317,15 +319,15 @@ pub(super) fn collect_eager_offload_findings(
                 ),
             ));
             condition_tags.extend(edge.conditions.iter().copied());
-            chain_qualnames.push(format!("eager-offload-call:{offload_name}"));
+            chain_qualnames.push(format!("{rule}:{offload_name}"));
 
             let conditions = reconcile_conditions(&condition_tags);
             let chain_refs: Vec<&str> = chain_qualnames.iter().map(String::as_str).collect();
             let Some(id) = unique_site_finding_id(
                 FindingIdParts {
-                    rule: RULE_EAGER_OFFLOAD_CALL,
+                    rule,
                     entry_qualname: &entry.full_qualname(),
-                    sink_qualname: RULE_EAGER_OFFLOAD_CALL,
+                    sink_qualname: rule,
                     chain_qualnames: &chain_refs,
                     occurrence: edge.occurrence,
                 },
@@ -342,7 +344,7 @@ pub(super) fn collect_eager_offload_findings(
             );
             out.push(Finding {
                 id,
-                rule: RULE_EAGER_OFFLOAD_CALL.to_string(),
+                rule: rule.to_string(),
                 entry: Entry {
                     file: entry.file.clone(),
                     line: entry.line,
@@ -353,12 +355,12 @@ pub(super) fn collect_eager_offload_findings(
                 conditions,
                 fix: Fix {
                     hint: String::new(),
-                    fix_group_id: fix_group_id(RULE_EAGER_OFFLOAD_CALL, offload_name),
+                    fix_group_id: fix_group_id(rule, offload_name),
                 },
                 why: format!("async-doctor why {}:{}", edge.file, edge.line),
-                docs_anchor: format!("#{RULE_EAGER_OFFLOAD_CALL}"),
+                docs_anchor: format!("#{rule}"),
                 docs_url: format!(
-                    "https://github.com/maolonglong/async-doctor/blob/main/docs/rules.md#{RULE_EAGER_OFFLOAD_CALL}"
+                    "https://github.com/maolonglong/async-doctor/blob/main/docs/rules.md#{rule}"
                 ),
             });
         }

@@ -325,6 +325,7 @@ fn cached_callee_to_ref(
             reason: reason.clone(),
         },
         CachedCallee::ParamInvoke { index } => CalleeRef::ParamInvoke { index: *index },
+        CachedCallee::AntiPattern { site } => CalleeRef::AntiPattern(site.clone()),
         CachedCallee::ThirdParty { qualname } | CachedCallee::External { qualname } => {
             if let Some(id) = qual_to_id.get(qualname) {
                 CalleeRef::Project(*id)

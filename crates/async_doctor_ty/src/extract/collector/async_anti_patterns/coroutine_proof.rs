@@ -1,7 +1,6 @@
 //! Coroutine-return proofs, class protocol checks, and `dangling-task` detection.
 
-use async_doctor_core::{CallKind, CalleeRef, FunctionId};
-use async_doctor_rules::RULE_DANGLING_TASK;
+use async_doctor_core::{AntiPatternSite, CallKind, CalleeRef, FunctionId};
 use ruff_db::files::FilePath;
 use ruff_db::parsed::parsed_module;
 use ruff_db::source::source_text;
@@ -377,9 +376,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         self.clear_pending_call_args();
         self.push_edge(
             caller,
-            CalleeRef::External {
-                qualname: RULE_DANGLING_TASK.to_string(),
-            },
+            CalleeRef::AntiPattern(AntiPatternSite::DanglingTask),
             call.range(),
             CallKind::Call,
             false,

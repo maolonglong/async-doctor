@@ -15,7 +15,7 @@ use super::grade::{
     resolution_for_edge, shortest_paths_to_async_entries, unique_site_finding_id,
     unresolved_pattern,
 };
-use super::special::{self, special_finding_hit};
+use super::special::{special_anti_pattern_hit, special_finding_hit};
 use super::{SinkHit, SinkTable};
 
 pub(super) struct SeedDiagnostics {
@@ -272,7 +272,7 @@ pub(super) fn collect_seed_diagnostics(
             // drop entirely. Other conditional nested-loop sites stay findings.
             if matches!(
                 &seed.kind,
-                SeedKind::Sink(h) if h.rule == special::RULE_NESTED_EVENT_LOOP
+                SeedKind::Sink(h) if h.rule == crate::rule::RuleId::NestedEventLoop.as_str()
             ) && condition_tags
                 .iter()
                 .any(|c| matches!(c, ConditionTag::NoRunningLoopGuard))
@@ -472,6 +472,25 @@ fn collect_seeds(facts: &ProjectFacts, sinks: &dyn SinkTable) -> Vec<Seed> {
                         hit.candidate_only = true;
                         hit.candidate_reason = Some("cheap-path-op");
                     }
+                    if hit.with_only && !matches!(edge.kind, CallKind::WithEnter) {
+                        continue;
+                    }
+                    if hit.consume_only
+                        && !matches!(edge.kind, CallKind::GeneratorConsume | CallKind::ForIter)
+                    {
+                        continue;
+                    }
+                    seeds.push(Seed {
+                        edge_idx: idx,
+                        kind: SeedKind::Sink(hit),
+                    });
+                }
+            }
+            CalleeRef::AntiPattern(site) => {
+                if edge.callee_is_coroutine == Some(true) {
+                    continue;
+                }
+                if let Some(hit) = special_anti_pattern_hit(site, facts.function(edge.caller)) {
                     if hit.with_only && !matches!(edge.kind, CallKind::WithEnter) {
                         continue;
                     }

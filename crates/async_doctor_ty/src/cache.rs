@@ -22,7 +22,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use async_doctor_core::{CallKind, ConditionTag, LiteralArg, OffloadKind, ParamGuard};
+use async_doctor_core::{
+    AntiPatternSite, CallKind, ConditionTag, LiteralArg, OffloadKind, ParamGuard,
+};
 use serde::{Deserialize, Serialize};
 
 /// Bump when the on-disk shape, keys, or extracted execution semantics change.
@@ -69,7 +71,7 @@ use serde::{Deserialize, Serialize};
 /// v33: first-class `httpx2` sync sinks, async counterparts, async-twin
 /// mappings, and async protocol/ephemeral-client/eager-offload rules.
 /// v34: typed serde enums for `CachedEdge` (`CachedCallee`, `CallKind`,
-/// `ConditionTag`, `LiteralArg`, `ParamGuard`).
+/// `ConditionTag`, `LiteralArg`, `ParamGuard`, `AntiPatternSite`).
 pub const CACHE_SCHEMA_VERSION: u32 = 34;
 
 /// Tool version embedded in the cache path (from this crate's Cargo.toml).
@@ -157,13 +159,17 @@ pub enum CachedCallee {
     Offload { offload: OffloadKind },
     Unresolved { reason: String },
     ParamInvoke { index: u32 },
+    AntiPattern { site: AntiPatternSite },
 }
 
 impl CachedCallee {
     pub(crate) fn target_qualname(&self) -> Option<&str> {
         match self {
             Self::External { qualname } | Self::ThirdParty { qualname } => Some(qualname),
-            Self::Offload { .. } | Self::Unresolved { .. } | Self::ParamInvoke { .. } => None,
+            Self::Offload { .. }
+            | Self::Unresolved { .. }
+            | Self::ParamInvoke { .. }
+            | Self::AntiPattern { .. } => None,
         }
     }
 
@@ -173,6 +179,7 @@ impl CachedCallee {
             Self::Offload { offload } => Cow::Borrowed(offload.as_str()),
             Self::Unresolved { reason } => Cow::Borrowed(reason),
             Self::ParamInvoke { index } => Cow::Owned(format!("param:{index}")),
+            Self::AntiPattern { site } => Cow::Owned(site.display_key()),
         }
     }
 }

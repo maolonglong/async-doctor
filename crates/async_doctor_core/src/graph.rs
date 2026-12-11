@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::environment::ScanEnvironment;
 use crate::report::EntryLabel;
+use crate::rule::RuleId;
 
 /// Stable index into [`ProjectFacts::functions`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -67,6 +68,81 @@ pub enum LiteralArg {
     Param(u32),
 }
 
+/// Typed anti-pattern or async-protocol violation recorded directly by the
+/// semantic extractor.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum AntiPatternSite {
+    SyncWithAsyncCm,
+    SyncForAsyncIterable,
+    UnawaitedCoroutine,
+    DanglingTask,
+    EagerOffloadCall {
+        offload: OffloadKind,
+        inner_line: u32,
+    },
+    EphemeralAsyncClient {
+        client_name: String,
+    },
+    SharedAsyncSession {
+        handle_name: String,
+    },
+    OffloadStatefulSession {
+        offload: OffloadKind,
+        handle_name: String,
+    },
+    UselessLocalAsyncLock {
+        lock_kind: String,
+    },
+}
+
+impl AntiPatternSite {
+    /// Canonical diagnostic rule associated with this anti-pattern site.
+    pub const fn rule(&self) -> RuleId {
+        match self {
+            Self::SyncWithAsyncCm => RuleId::SyncWithAsyncCm,
+            Self::SyncForAsyncIterable => RuleId::SyncForAsyncIterable,
+            Self::UnawaitedCoroutine => RuleId::UnawaitedCoroutine,
+            Self::DanglingTask => RuleId::DanglingTask,
+            Self::EagerOffloadCall { .. } => RuleId::EagerOffloadCall,
+            Self::EphemeralAsyncClient { .. } => RuleId::EphemeralAsyncClient,
+            Self::SharedAsyncSession { .. } => RuleId::SharedAsyncSession,
+            Self::OffloadStatefulSession { .. } => RuleId::OffloadStatefulSession,
+            Self::UselessLocalAsyncLock { .. } => RuleId::UselessLocalAsyncLock,
+        }
+    }
+
+    /// Stable human-readable label for edge resolution and deterministic sorting.
+    pub fn display_key(&self) -> String {
+        match self {
+            Self::SyncWithAsyncCm
+            | Self::SyncForAsyncIterable
+            | Self::UnawaitedCoroutine
+            | Self::DanglingTask => self.rule().as_str().to_string(),
+            Self::EagerOffloadCall {
+                offload,
+                inner_line,
+            } => format!("{}:{}:{inner_line}", self.rule().as_str(), offload.as_str()),
+            Self::EphemeralAsyncClient { client_name } => {
+                format!("{}:{client_name}", self.rule().as_str())
+            }
+            Self::SharedAsyncSession { handle_name } => {
+                format!("{}:{handle_name}", self.rule().as_str())
+            }
+            Self::OffloadStatefulSession {
+                offload,
+                handle_name,
+            } => format!(
+                "{}:{}:{handle_name}",
+                self.rule().as_str(),
+                offload.as_str()
+            ),
+            Self::UselessLocalAsyncLock { lock_kind } => {
+                format!("{}:{lock_kind}", self.rule().as_str())
+            }
+        }
+    }
+}
+
 /// What a call resolves to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CalleeRef {
@@ -81,6 +157,8 @@ pub enum CalleeRef {
     Offload(OffloadKind),
     /// Call of a positional parameter (higher-order): resolve via caller args.
     ParamInvoke { index: u32 },
+    /// Proven first-party async anti-pattern / protocol violation site.
+    AntiPattern(AntiPatternSite),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

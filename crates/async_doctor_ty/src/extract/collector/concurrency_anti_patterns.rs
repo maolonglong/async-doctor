@@ -157,9 +157,9 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         self.clear_pending_call_args();
         self.push_edge(
             caller,
-            CalleeRef::External {
-                qualname: format!("ephemeral-async-client:{client_name}"),
-            },
+            CalleeRef::AntiPattern(async_doctor_core::AntiPatternSite::EphemeralAsyncClient {
+                client_name: client_name.to_string(),
+            }),
             call.range(),
             CallKind::WithEnter,
             false,
@@ -229,9 +229,9 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         self.pending_is_awaited = false;
         self.push_edge(
             caller,
-            CalleeRef::External {
-                qualname: format!("ephemeral-async-client:{client_name}"),
-            },
+            CalleeRef::AntiPattern(async_doctor_core::AntiPatternSite::EphemeralAsyncClient {
+                client_name: client_name.to_string(),
+            }),
             ctor_range,
             CallKind::Call,
             false,

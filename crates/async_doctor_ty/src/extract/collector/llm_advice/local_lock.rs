@@ -183,9 +183,9 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         self.clear_pending_call_args();
         self.push_edge(
             caller,
-            CalleeRef::External {
-                qualname: format!("useless-local-async-lock:{lock_kind}"),
-            },
+            CalleeRef::AntiPattern(async_doctor_core::AntiPatternSite::UselessLocalAsyncLock {
+                lock_kind: lock_kind.to_string(),
+            }),
             item.context_expr.range(),
             CallKind::WithEnter,
             false,

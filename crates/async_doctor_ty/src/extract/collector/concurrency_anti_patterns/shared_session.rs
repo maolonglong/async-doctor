@@ -341,9 +341,9 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         for handle in shared {
             self.push_edge(
                 caller,
-                CalleeRef::External {
-                    qualname: format!("shared-async-session:{handle}"),
-                },
+                CalleeRef::AntiPattern(async_doctor_core::AntiPatternSite::SharedAsyncSession {
+                    handle_name: handle,
+                }),
                 call.range(),
                 CallKind::Call,
                 false,
@@ -398,9 +398,11 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                     self.clear_pending_call_args();
                     self.push_edge(
                         caller,
-                        CalleeRef::External {
-                            qualname: format!("shared-async-session:{handle}"),
-                        },
+                        CalleeRef::AntiPattern(
+                            async_doctor_core::AntiPatternSite::SharedAsyncSession {
+                                handle_name: handle,
+                            },
+                        ),
                         item.context_expr.range(),
                         CallKind::WithEnter,
                         false,

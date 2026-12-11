@@ -50,13 +50,7 @@ fn is_nested_event_loop_qual_ty(qualname: &str) -> bool {
 
 /// True when `qualname` can seed a sink or special finding in `async_doctor_core`.
 pub(super) fn external_is_sink_or_special(qualname: &str) -> bool {
-    if is_nested_event_loop_qual_ty(qualname)
-        || qualname.starts_with("eager-offload-call:")
-        || qualname.starts_with("ephemeral-async-client:")
-        || qualname.starts_with("shared-async-session:")
-        || qualname.starts_with("offload-stateful-session:")
-        || qualname.starts_with("useless-local-async-lock:")
-    {
+    if is_nested_event_loop_qual_ty(qualname) {
         return true;
     }
     static SINKS: OnceLock<BuiltinSinkTable> = OnceLock::new();
@@ -75,21 +69,6 @@ pub(super) fn external_is_sink_or_special(qualname: &str) -> bool {
 fn external_occurrence_key(qualname: &str) -> String {
     if is_nested_event_loop_qual_ty(qualname) {
         return "Enested-event-loop".to_string();
-    }
-    if qualname.starts_with("eager-offload-call:") {
-        return "Eeager-offload-call".to_string();
-    }
-    if qualname.starts_with("ephemeral-async-client:") {
-        return "Eephemeral-async-client".to_string();
-    }
-    if qualname.starts_with("shared-async-session:") {
-        return "Eshared-async-session".to_string();
-    }
-    if qualname.starts_with("offload-stateful-session:") {
-        return "Eoffload-stateful-session".to_string();
-    }
-    if qualname.starts_with("useless-local-async-lock:") {
-        return "Euseless-local-async-lock".to_string();
     }
     static SINKS: OnceLock<BuiltinSinkTable> = OnceLock::new();
     let sinks = SINKS.get_or_init(BuiltinSinkTable::new);
@@ -174,6 +153,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             CalleeRef::Unresolved { reason } => format!("U{reason}"),
             CalleeRef::Offload(k) => format!("O{}", k.as_str()),
             CalleeRef::ParamInvoke { index } => format!("I{index}"),
+            CalleeRef::AntiPattern(site) => format!("E{}", site.rule().as_str()),
         };
         let occ = self.occurrence_counter.entry((caller, key)).or_insert(0);
         let occurrence = *occ;

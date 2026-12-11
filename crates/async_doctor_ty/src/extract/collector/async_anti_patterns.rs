@@ -6,10 +6,7 @@
 
 mod coroutine_proof;
 
-use async_doctor_core::{CallKind, CalleeRef, FunctionId};
-use async_doctor_rules::{
-    RULE_SYNC_FOR_ASYNC_ITERABLE, RULE_SYNC_WITH_ASYNC_CM, RULE_UNAWAITED_COROUTINE,
-};
+use async_doctor_core::{AntiPatternSite, CallKind, CalleeRef, FunctionId};
 use ruff_db::parsed::parsed_module;
 use ruff_python_ast::{self as ast, Expr};
 use ruff_text_size::Ranged;
@@ -228,22 +225,24 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         {
             return false;
         }
-        let rule = if self.expr_is_proven_coroutine(expr) {
-            RULE_UNAWAITED_COROUTINE
+        let site = if self.expr_is_proven_coroutine(expr) {
+            AntiPatternSite::UnawaitedCoroutine
         } else if !is_async {
             match kind {
-                CallKind::WithEnter if self.is_sync_with_async_cm(expr) => RULE_SYNC_WITH_ASYNC_CM,
+                CallKind::WithEnter if self.is_sync_with_async_cm(expr) => {
+                    AntiPatternSite::SyncWithAsyncCm
+                }
                 CallKind::ForIter | CallKind::GeneratorConsume
                     if self.is_sync_for_async_iterable(expr) =>
                 {
-                    RULE_SYNC_FOR_ASYNC_ITERABLE
+                    AntiPatternSite::SyncForAsyncIterable
                 }
                 _ => return false,
             }
         } else {
             return false;
         };
-        self.push_async_protocol_edge(caller, expr, kind, rule);
+        self.push_async_protocol_edge(caller, expr, kind, site);
         true
     }
 
@@ -287,16 +286,14 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         caller: FunctionId,
         expr: &Expr,
         kind: CallKind,
-        rule: &str,
+        site: AntiPatternSite,
     ) {
         let targets = self.async_protocol_target_fids(expr);
         self.clear_pending_call_args();
         self.pending_callables = targets.into_iter().map(Some).collect();
         self.push_edge(
             caller,
-            CalleeRef::External {
-                qualname: rule.to_string(),
-            },
+            CalleeRef::AntiPattern(site),
             expr.range(),
             kind,
             false,
@@ -395,7 +392,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             caller,
             expr_stmt.value.as_ref(),
             CallKind::Call,
-            RULE_UNAWAITED_COROUTINE,
+            AntiPatternSite::UnawaitedCoroutine,
         );
     }
 

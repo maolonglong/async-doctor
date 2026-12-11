@@ -240,9 +240,10 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         self.clear_pending_call_args();
         self.push_edge(
             caller,
-            CalleeRef::External {
-                qualname: format!("eager-offload-call:{}:{inner_line}", kind.as_str()),
-            },
+            CalleeRef::AntiPattern(async_doctor_core::AntiPatternSite::EagerOffloadCall {
+                offload: kind,
+                inner_line,
+            }),
             offload_range,
             CallKind::Call,
             false,

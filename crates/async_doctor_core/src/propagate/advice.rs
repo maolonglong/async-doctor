@@ -18,16 +18,15 @@ use crate::graph::{
 };
 use crate::id::{FindingIdParts, fix_group_id};
 use crate::report::{Advice, AdviceCategory, ChainStep, Entry, Fix};
+use crate::rule::RuleId;
 
 use super::SinkTable;
-use super::anti_pattern_advice::collect_anti_pattern_advice;
+use super::anti_pattern_advice::{AntiPatternAdviceCtx, collect_anti_pattern_advice};
 use super::grade::{
     ClassInitIndex, EmittedSet, EmittedSitesMap, ItemSpanMap, chain_step_for, collect_item_spans,
     resolution_for_edge, shortest_paths_to_async_entries, unique_site_finding_id,
 };
 use super::sync_callers::{SyncCallerIndex, twin_lookup_key, twin_resolves};
-
-pub(super) const RULE_OFFLOAD_HAS_ASYNC_TWIN: &str = "offload-has-async-twin";
 
 /// Collect `offload-has-async-twin` advice items for the graded report.
 pub(super) fn collect_offload_twin_advice(
@@ -151,11 +150,12 @@ pub(super) fn collect_offload_twin_advice(
             chain_qualnames.push(format!("offload:{}", kind.as_str()));
             chain_qualnames.push(primary_twin.to_string());
 
+            let rule = RuleId::OffloadHasAsyncTwin.as_str();
             let chain_refs: Vec<&str> = chain_qualnames.iter().map(String::as_str).collect();
             let sink_key = format!("twin:{primary_twin}");
             let Some(id) = unique_site_finding_id(
                 FindingIdParts {
-                    rule: RULE_OFFLOAD_HAS_ASYNC_TWIN,
+                    rule,
                     entry_qualname: &entry.full_qualname(),
                     sink_qualname: &sink_key,
                     chain_qualnames: &chain_refs,
@@ -175,7 +175,7 @@ pub(super) fn collect_offload_twin_advice(
 
             advice.push(Advice {
                 id,
-                rule: RULE_OFFLOAD_HAS_ASYNC_TWIN.to_string(),
+                rule: rule.to_string(),
                 category: AdviceCategory::Performance,
                 entry: Entry {
                     file: entry.file.clone(),
@@ -188,29 +188,29 @@ pub(super) fn collect_offload_twin_advice(
                     hint: String::new(),
                     // Group by offload site + twin so text can cluster them.
                     fix_group_id: fix_group_id(
-                        RULE_OFFLOAD_HAS_ASYNC_TWIN,
+                        rule,
                         &format!("{}:{}:{primary_twin}", edge.file, edge.line),
                     ),
                 },
                 why: format!("async-doctor why {}:{}", edge.file, edge.line),
-                docs_anchor: format!("#{RULE_OFFLOAD_HAS_ASYNC_TWIN}"),
+                docs_anchor: format!("#{rule}"),
                 docs_url: format!(
-                    "https://github.com/maolonglong/async-doctor/blob/main/docs/rules.md#{RULE_OFFLOAD_HAS_ASYNC_TWIN}"
+                    "https://github.com/maolonglong/async-doctor/blob/main/docs/rules.md#{rule}"
                 ),
             });
         }
     }
 
-    collect_anti_pattern_advice(
+    collect_anti_pattern_advice(&mut AntiPatternAdviceCtx {
         facts,
         reverse,
         include_non_production,
         class_inits,
         item_spans,
-        &mut advice,
-        &mut emitted_sites,
-        &mut emitted,
-    );
+        advice: &mut advice,
+        emitted_sites: &mut emitted_sites,
+        emitted: &mut emitted,
+    });
 
     // Sort by offload site file/line (last chain hop), not fixGroupId hash.
     advice.sort_by(|a, b| {
@@ -352,7 +352,9 @@ fn unconditional_sinks_from_target(
                             // Cannot prove "all sinks have twins".
                             return None;
                         }
-                        CalleeRef::Offload(_) | CalleeRef::ParamInvoke { .. } => {}
+                        CalleeRef::Offload(_)
+                        | CalleeRef::ParamInvoke { .. }
+                        | CalleeRef::AntiPattern(_) => {}
                     }
                 }
             }

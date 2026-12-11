@@ -5,88 +5,48 @@
 //! `swallowed-cancelled-error` was withdrawn in 0.1.6 for high noise on
 //! legitimate `except asyncio.CancelledError` / `BaseException` handlers.
 
-use crate::graph::{CalleeRef, ProjectFacts, is_non_production_entry_path};
+use crate::graph::{AntiPatternSite, CalleeRef, is_non_production_entry_path};
 use crate::id::{FindingIdParts, fix_group_id};
 use crate::report::{Advice, AdviceCategory, Entry, Fix};
+use crate::rule::RuleId;
 
 use super::super::grade::{
-    ClassInitIndex, EmittedSet, EmittedSitesMap, ItemSpanMap, collect_item_spans,
-    shortest_paths_to_async_entries, unique_site_finding_id,
+    collect_item_spans, shortest_paths_to_async_entries, unique_site_finding_id,
 };
-use super::build_advice_chain;
+use super::{AntiPatternAdviceCtx, build_advice_chain};
 
-pub(super) const RULE_OFFLOAD_STATEFUL_SESSION: &str = "offload-stateful-session";
-pub(super) const RULE_USELESS_LOCAL_ASYNC_LOCK: &str = "useless-local-async-lock";
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn collect_llm_advice(
-    facts: &ProjectFacts,
-    reverse: &[Vec<usize>],
-    include_non_production: bool,
-    class_inits: &ClassInitIndex<'_>,
-    item_spans: &mut ItemSpanMap,
-    advice: &mut Vec<Advice>,
-    emitted_sites: &mut EmittedSitesMap,
-    emitted: &mut EmittedSet,
-) {
-    collect_offload_stateful_session_advice(
-        facts,
-        reverse,
-        include_non_production,
-        class_inits,
-        item_spans,
-        advice,
-        emitted_sites,
-        emitted,
-    );
-    collect_useless_local_async_lock_advice(
-        facts,
-        reverse,
-        include_non_production,
-        class_inits,
-        item_spans,
-        advice,
-        emitted_sites,
-        emitted,
-    );
+pub(super) fn collect_llm_advice(ctx: &mut AntiPatternAdviceCtx<'_>) {
+    collect_offload_stateful_session_advice(ctx);
+    collect_useless_local_async_lock_advice(ctx);
 }
 
-#[allow(clippy::too_many_arguments)]
-fn collect_offload_stateful_session_advice(
-    facts: &ProjectFacts,
-    reverse: &[Vec<usize>],
-    include_non_production: bool,
-    class_inits: &ClassInitIndex<'_>,
-    item_spans: &mut ItemSpanMap,
-    advice: &mut Vec<Advice>,
-    emitted_sites: &mut EmittedSitesMap,
-    emitted: &mut EmittedSet,
-) {
+fn collect_offload_stateful_session_advice(ctx: &mut AntiPatternAdviceCtx<'_>) {
+    let facts = ctx.facts;
+    let rule = RuleId::OffloadStatefulSession.as_str();
     for edge in &facts.edges {
-        let CalleeRef::External { qualname } = &edge.callee else {
-            continue;
-        };
-        let Some(rest) = qualname.strip_prefix("offload-stateful-session:") else {
-            continue;
-        };
-        let Some((offload_name, handle_name)) = rest.split_once(':') else {
+        let CalleeRef::AntiPattern(AntiPatternSite::OffloadStatefulSession {
+            offload,
+            handle_name,
+        }) = &edge.callee
+        else {
             continue;
         };
         if facts.function(edge.caller).is_installed_third_party() {
             continue;
         }
-        let paths = shortest_paths_to_async_entries(facts, reverse, edge.caller);
+        let offload_name = offload.as_str();
+        let paths = shortest_paths_to_async_entries(facts, ctx.reverse, edge.caller);
         for path in paths {
             let entry_id = path.entry;
             let entry = facts.function(entry_id);
             if entry.is_sync_route || !entry.is_async || entry.is_third_party {
                 continue;
             }
-            if !include_non_production && is_non_production_entry_path(&entry.file) {
+            if !ctx.include_non_production && is_non_production_entry_path(&entry.file) {
                 continue;
             }
 
-            let sink_key = format!("{RULE_OFFLOAD_STATEFUL_SESSION}:{handle_name}");
+            let sink_key = format!("{rule}:{handle_name}");
             let (chain_steps, chain_qualnames) = build_advice_chain(
                 facts,
                 &path,
@@ -99,7 +59,7 @@ fn collect_offload_stateful_session_advice(
             let chain_refs: Vec<&str> = chain_qualnames.iter().map(String::as_str).collect();
             let Some(id) = unique_site_finding_id(
                 FindingIdParts {
-                    rule: RULE_OFFLOAD_STATEFUL_SESSION,
+                    rule,
                     entry_qualname: &entry.full_qualname(),
                     sink_qualname: &sink_key,
                     chain_qualnames: &chain_refs,
@@ -107,18 +67,18 @@ fn collect_offload_stateful_session_advice(
                 },
                 entry_id,
                 (&edge.file, edge.line),
-                emitted_sites,
-                emitted,
+                ctx.emitted_sites,
+                ctx.emitted,
             ) else {
                 continue;
             };
-            item_spans.insert(
+            ctx.item_spans.insert(
                 id.clone(),
-                collect_item_spans(facts, class_inits, &path, edge),
+                collect_item_spans(facts, ctx.class_inits, &path, edge),
             );
-            advice.push(Advice {
+            ctx.advice.push(Advice {
                 id,
-                rule: RULE_OFFLOAD_STATEFUL_SESSION.to_string(),
+                rule: rule.to_string(),
                 category: AdviceCategory::Correctness,
                 entry: Entry {
                     file: entry.file.clone(),
@@ -129,62 +89,53 @@ fn collect_offload_stateful_session_advice(
                 chain: chain_steps,
                 fix: Fix {
                     hint: String::new(),
-                    fix_group_id: fix_group_id(RULE_OFFLOAD_STATEFUL_SESSION, handle_name),
+                    fix_group_id: fix_group_id(rule, handle_name),
                 },
                 why: format!("async-doctor why {}:{}", edge.file, edge.line),
-                docs_anchor: format!("#{RULE_OFFLOAD_STATEFUL_SESSION}"),
+                docs_anchor: format!("#{rule}"),
                 docs_url: format!(
-                    "https://github.com/maolonglong/async-doctor/blob/main/docs/rules.md#{RULE_OFFLOAD_STATEFUL_SESSION}"
+                    "https://github.com/maolonglong/async-doctor/blob/main/docs/rules.md#{rule}"
                 ),
             });
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn collect_useless_local_async_lock_advice(
-    facts: &ProjectFacts,
-    reverse: &[Vec<usize>],
-    include_non_production: bool,
-    class_inits: &ClassInitIndex<'_>,
-    item_spans: &mut ItemSpanMap,
-    advice: &mut Vec<Advice>,
-    emitted_sites: &mut EmittedSitesMap,
-    emitted: &mut EmittedSet,
-) {
+fn collect_useless_local_async_lock_advice(ctx: &mut AntiPatternAdviceCtx<'_>) {
+    let facts = ctx.facts;
+    let rule = RuleId::UselessLocalAsyncLock.as_str();
     for edge in &facts.edges {
-        let CalleeRef::External { qualname } = &edge.callee else {
-            continue;
-        };
-        let Some(lock_name) = qualname.strip_prefix("useless-local-async-lock:") else {
+        let CalleeRef::AntiPattern(AntiPatternSite::UselessLocalAsyncLock { lock_kind }) =
+            &edge.callee
+        else {
             continue;
         };
         if facts.function(edge.caller).is_installed_third_party() {
             continue;
         }
-        let paths = shortest_paths_to_async_entries(facts, reverse, edge.caller);
+        let paths = shortest_paths_to_async_entries(facts, ctx.reverse, edge.caller);
         for path in paths {
             let entry_id = path.entry;
             let entry = facts.function(entry_id);
             if entry.is_sync_route || !entry.is_async || entry.is_third_party {
                 continue;
             }
-            if !include_non_production && is_non_production_entry_path(&entry.file) {
+            if !ctx.include_non_production && is_non_production_entry_path(&entry.file) {
                 continue;
             }
 
-            let sink_key = format!("{RULE_USELESS_LOCAL_ASYNC_LOCK}:{lock_name}");
+            let sink_key = format!("{rule}:{lock_kind}");
             let (chain_steps, chain_qualnames) = build_advice_chain(
                 facts,
                 &path,
                 edge,
-                format!("unshared `{lock_name}` constructed per call (no cross-call contention)"),
+                format!("unshared `{lock_kind}` constructed per call (no cross-call contention)"),
                 sink_key.clone(),
             );
             let chain_refs: Vec<&str> = chain_qualnames.iter().map(String::as_str).collect();
             let Some(id) = unique_site_finding_id(
                 FindingIdParts {
-                    rule: RULE_USELESS_LOCAL_ASYNC_LOCK,
+                    rule,
                     entry_qualname: &entry.full_qualname(),
                     sink_qualname: &sink_key,
                     chain_qualnames: &chain_refs,
@@ -192,18 +143,18 @@ fn collect_useless_local_async_lock_advice(
                 },
                 entry_id,
                 (&edge.file, edge.line),
-                emitted_sites,
-                emitted,
+                ctx.emitted_sites,
+                ctx.emitted,
             ) else {
                 continue;
             };
-            item_spans.insert(
+            ctx.item_spans.insert(
                 id.clone(),
-                collect_item_spans(facts, class_inits, &path, edge),
+                collect_item_spans(facts, ctx.class_inits, &path, edge),
             );
-            advice.push(Advice {
+            ctx.advice.push(Advice {
                 id,
-                rule: RULE_USELESS_LOCAL_ASYNC_LOCK.to_string(),
+                rule: rule.to_string(),
                 category: AdviceCategory::Correctness,
                 entry: Entry {
                     file: entry.file.clone(),
@@ -214,12 +165,12 @@ fn collect_useless_local_async_lock_advice(
                 chain: chain_steps,
                 fix: Fix {
                     hint: String::new(),
-                    fix_group_id: fix_group_id(RULE_USELESS_LOCAL_ASYNC_LOCK, lock_name),
+                    fix_group_id: fix_group_id(rule, lock_kind),
                 },
                 why: format!("async-doctor why {}:{}", edge.file, edge.line),
-                docs_anchor: format!("#{RULE_USELESS_LOCAL_ASYNC_LOCK}"),
+                docs_anchor: format!("#{rule}"),
                 docs_url: format!(
-                    "https://github.com/maolonglong/async-doctor/blob/main/docs/rules.md#{RULE_USELESS_LOCAL_ASYNC_LOCK}"
+                    "https://github.com/maolonglong/async-doctor/blob/main/docs/rules.md#{rule}"
                 ),
             });
         }
