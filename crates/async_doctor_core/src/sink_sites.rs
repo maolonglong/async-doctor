@@ -218,7 +218,7 @@ fn dominant_choke<'a>(acc: &SiteAcc<'a>) -> Option<(&'a str, u32, &'a str, u32)>
         }
     }
     let (file, line, text, n) = best?;
-    if n * 2 >= acc.finding_count {
+    if n >= 2 && n * 2 >= acc.finding_count {
         Some((file, line, text, n))
     } else {
         None
@@ -256,7 +256,7 @@ pub fn group_choke_point(findings: &[&Finding]) -> Option<(String, u32, String, 
         }
     }
     let (file, line, text, n) = best?;
-    if n * 2 >= total {
+    if n >= 2 && n * 2 >= total {
         Some((file, line, text, n))
     } else {
         None
@@ -351,5 +351,28 @@ mod tests {
         assert_eq!(shared[0].entry_set_id, shared[1].entry_set_id);
         let uniq = sites.iter().find(|s| s.line == 1).unwrap();
         assert!(uniq.shared_entry_site_count <= 1);
+    }
+
+    #[test]
+    fn group_choke_point_requires_at_least_two_shared_findings() {
+        let f1 = finding(
+            "1",
+            "a",
+            &[("api.py", 10, "open_db()"), ("db.py", 7, "exec()")],
+        );
+        let f2 = finding(
+            "2",
+            "a",
+            &[("api.py", 12, "fetch_order()"), ("db.py", 14, "exec()")],
+        );
+        assert_eq!(group_choke_point(&[&f1, &f2]), None);
+
+        let f3 = finding(
+            "3",
+            "b",
+            &[("api.py", 10, "open_db()"), ("db.py", 7, "exec()")],
+        );
+        let choke = group_choke_point(&[&f1, &f3]).expect("shared choke point");
+        assert_eq!(choke, ("api.py".into(), 10, "open_db()".into(), 2));
     }
 }

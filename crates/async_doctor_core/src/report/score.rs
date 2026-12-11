@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::rule::RuleId;
 
-use super::Report;
+use super::{AdviceCategory, Report};
 
 pub(super) fn default_score() -> u32 {
     100
@@ -22,9 +22,12 @@ impl Report {
 
     /// Deterministic 0–100 health score.
     ///
-    /// Invariant: `score == 100` when completely clean, and `score >= 85` ("Great")
+    /// Invariant: `score == 100` when completely clean (or when only
+    /// performance/API-availability advice exists), and `score >= 85` ("Great")
     /// holds iff `exit_code() == EXIT_OK` (zero findings and zero unused
-    /// suppressions). Advice deducts at most 15 points.
+    /// suppressions). Correctness advice deducts at most 15 points; performance
+    /// advice (`offload-has-async-twin`, `ephemeral-async-client`) never
+    /// penalizes the score.
     ///
     /// When findings exist, penalty scales logarithmically with rule-weighted
     /// unique sink sites (`sink_sites`) and with the share of affected async
@@ -33,8 +36,13 @@ impl Report {
     pub fn compute_score(&self) -> u32 {
         let finding_count = self.findings.len() as u32;
         let unused_count = self.unused_suppressions.len() as u32;
-        let advice_count = self.advice.len() as u32;
-        let advice_penalty = ((6.0 * (1.0 + advice_count as f64).ln()).round() as u32).min(15);
+        let correctness_advice_count = self
+            .advice
+            .iter()
+            .filter(|a| a.category == AdviceCategory::Correctness)
+            .count() as u32;
+        let advice_penalty =
+            ((6.0 * (1.0 + correctness_advice_count as f64).ln()).round() as u32).min(15);
 
         if finding_count == 0 && unused_count == 0 {
             return 100u32.saturating_sub(advice_penalty);
@@ -144,9 +152,10 @@ mod tests {
         assert_eq!(clean.score, 100);
         assert_eq!(clean.score_label(), "Great");
 
+        // Performance / API-availability advice alone never deducts from score.
         for i in 0..50 {
             clean.advice.push(Advice {
-                id: format!("a-{i}"),
+                id: format!("p-{i}"),
                 rule: "offload-has-async-twin".into(),
                 category: AdviceCategory::Performance,
                 entry: Entry {
@@ -157,7 +166,7 @@ mod tests {
                 },
                 chain: vec![],
                 fix: Fix {
-                    hint: "use async twin".into(),
+                    hint: String::new(),
                     fix_group_id: "g".into(),
                 },
                 why: String::new(),
@@ -166,9 +175,38 @@ mod tests {
             });
         }
         clean.refresh_score();
+        assert_eq!(
+            clean.score, 100,
+            "performance/availability advice must not penalize score"
+        );
+        assert_eq!(clean.exit_code(), EXIT_OK);
+
+        // Correctness advice deducts up to 15 points while staying in Great (>=85).
+        for i in 0..50 {
+            clean.advice.push(Advice {
+                id: format!("c-{i}"),
+                rule: "dangling-task".into(),
+                category: AdviceCategory::Correctness,
+                entry: Entry {
+                    file: "a.py".into(),
+                    line: i,
+                    name: format!("c_{i}"),
+                    label: EntryLabel::Other,
+                },
+                chain: vec![],
+                fix: Fix {
+                    hint: String::new(),
+                    fix_group_id: "cg".into(),
+                },
+                why: String::new(),
+                docs_anchor: String::new(),
+                docs_url: String::new(),
+            });
+        }
+        clean.refresh_score();
         assert!(
-            (85..=100).contains(&clean.score),
-            "advice-only report must stay in Great band (>=85), got {}",
+            (85..100).contains(&clean.score),
+            "correctness-advice-only report must stay in 85..100 (Great band), got {}",
             clean.score
         );
         assert_eq!(clean.exit_code(), EXIT_OK);

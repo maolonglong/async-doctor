@@ -72,7 +72,9 @@ use serde::{Deserialize, Serialize};
 /// mappings, and async protocol/ephemeral-client/eager-offload rules.
 /// v34: typed serde enums for `CachedEdge` (`CachedCallee`, `CallKind`,
 /// `ConditionTag`, `LiteralArg`, `ParamGuard`, `AntiPatternSite`).
-pub const CACHE_SCHEMA_VERSION: u32 = 34;
+/// v35: `cache_miss_dependent` blocking paths route to candidates; performance
+/// advice no longer deducts from health score; choke points require >=2 hits.
+pub const CACHE_SCHEMA_VERSION: u32 = 35;
 
 /// Tool version embedded in the cache path (from this crate's Cargo.toml).
 pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");

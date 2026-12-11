@@ -439,18 +439,24 @@ async def subscript_cache_hit(k: str) -> int:
         "global_cache_hit",
         "subscript_cache_hit",
     ] {
-        let finding = report
-            .findings
+        let candidate = report
+            .candidates
             .iter()
-            .find(|f| f.entry.name == cache_entry)
-            .unwrap_or_else(|| panic!("missing finding for {cache_entry}: {:?}", report.findings));
+            .find(|c| c.entry.name == cache_entry)
+            .unwrap_or_else(|| {
+                panic!(
+                    "missing cache-miss-dependent candidate for {cache_entry}: {:?}",
+                    report.candidates
+                )
+            });
+        assert_eq!(candidate.reason, "cache-miss-dependent");
         assert!(
-            finding
+            candidate
                 .conditions
                 .iter()
                 .any(|c| c == "cache_miss_dependent"),
             "{cache_entry} must retain cache_miss_dependent: {:?}",
-            finding.conditions
+            candidate.conditions
         );
     }
 }

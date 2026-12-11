@@ -107,22 +107,24 @@ fn cache_miss_dependent_tag() {
         "import time\n\n_cache = None\n\nasync def handler():\n    global _cache\n    if _cache is None:\n        time.sleep(1)\n        _cache = 1\n",
     )]);
     let report = scan_path(&dir).unwrap();
-    assert_eq!(report.findings.len(), 1, "{:?}", report.findings);
+    assert!(report.findings.is_empty(), "{:?}", report.findings);
+    assert_eq!(report.candidates.len(), 1, "{:?}", report.candidates);
+    assert_eq!(report.candidates[0].reason, "cache-miss-dependent");
     assert!(
-        report.findings[0]
+        report.candidates[0]
             .conditions
             .iter()
             .any(|c| c == "cache_miss_dependent"),
         "{:?}",
-        report.findings[0].conditions
+        report.candidates[0].conditions
     );
     assert!(
-        !report.findings[0]
+        !report.candidates[0]
             .conditions
             .iter()
             .any(|c| c == "unconditional" || c == "all-paths"),
         "{:?}",
-        report.findings[0].conditions
+        report.candidates[0].conditions
     );
     let _ = fs::remove_dir_all(dir);
 }
@@ -180,14 +182,16 @@ fn cache_hit_early_return_tags_miss() {
         "import time\n\n_cache = None\n\nasync def handler():\n    global _cache\n    if _cache is not None:\n        return _cache\n    time.sleep(1)\n    _cache = 1\n",
     )]);
     let report = scan_path(&dir).unwrap();
-    assert_eq!(report.findings.len(), 1, "{:?}", report.findings);
+    assert!(report.findings.is_empty(), "{:?}", report.findings);
+    assert_eq!(report.candidates.len(), 1, "{:?}", report.candidates);
+    assert_eq!(report.candidates[0].reason, "cache-miss-dependent");
     assert!(
-        report.findings[0]
+        report.candidates[0]
             .conditions
             .iter()
             .any(|c| c == "cache_miss_dependent"),
         "{:?}",
-        report.findings[0].conditions
+        report.candidates[0].conditions
     );
     let _ = fs::remove_dir_all(dir);
 }
@@ -199,14 +203,16 @@ fn key_in_cache_early_return_tags_miss() {
         "import time\n\n_cache = {}\n\nasync def handler(key):\n    if key in _cache:\n        return _cache[key]\n    time.sleep(1)\n",
     )]);
     let report = scan_path(&dir).unwrap();
-    assert_eq!(report.findings.len(), 1, "{:?}", report.findings);
+    assert!(report.findings.is_empty(), "{:?}", report.findings);
+    assert_eq!(report.candidates.len(), 1, "{:?}", report.candidates);
+    assert_eq!(report.candidates[0].reason, "cache-miss-dependent");
     assert!(
-        report.findings[0]
+        report.candidates[0]
             .conditions
             .iter()
             .any(|c| c == "cache_miss_dependent"),
         "{:?}",
-        report.findings[0].conditions
+        report.candidates[0].conditions
     );
     let _ = fs::remove_dir_all(dir);
 }

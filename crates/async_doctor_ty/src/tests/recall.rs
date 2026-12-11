@@ -222,27 +222,35 @@ fn importlib_resources_traversable_and_functools_cache_helpers() {
         .filter(|f| f.rule == "blocking-file")
         .map(|f| f.entry.name.as_str())
         .collect();
-    for expected in [
-        "load_direct",
-        "load_functional",
-        "load_backport",
-        "load_via_cached",
-    ] {
+    for expected in ["load_direct", "load_functional", "load_backport"] {
         assert!(
             finding_entries.contains(expected),
             "expected blocking-file finding for {expected}; got {finding_entries:?}, findings={:?}",
             report.findings
         );
     }
-    let cached_count = report
-        .findings
-        .iter()
-        .filter(|f| f.entry.name == "load_via_cached" && f.rule == "blocking-file")
-        .count();
-    assert_eq!(
-        cached_count, 3,
-        "all 3 @cache/@lru_cache helpers must be followed: {:?}",
+    assert!(
+        !finding_entries.contains("load_via_cached"),
+        "@cache/@lru_cache helpers must route to cache-miss-dependent candidates, not findings: {:?}",
         report.findings
+    );
+    let cached_candidates: Vec<_> = report
+        .candidates
+        .iter()
+        .filter(|c| c.entry.name == "load_via_cached" && c.reason == "cache-miss-dependent")
+        .collect();
+    assert_eq!(
+        cached_candidates.len(),
+        3,
+        "all 3 @cache/@lru_cache helpers must be followed as cache-miss-dependent candidates: {:?}",
+        report.candidates
+    );
+    assert!(
+        cached_candidates
+            .iter()
+            .all(|c| c.conditions.iter().any(|t| t == "cache_miss_dependent")),
+        "cached candidates must preserve cache_miss_dependent condition tag: {:?}",
+        cached_candidates
     );
     assert!(
         !finding_entries.contains("check_metadata_only"),

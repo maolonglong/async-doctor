@@ -123,8 +123,9 @@ archives (`zipfile` / `tarfile`), and blocking `input()` on the loop.
 - `open(p).read()` in one expression is one finding (the `open(...)` hop),
   like `with open(p) as f: f.read()`.
 - Paths through a `functools.cache` / `functools.lru_cache` decorated helper
-  carry `cache_miss_dependent` (the body runs only on a cache miss); they stay
-  findings.
+  carry `cache_miss_dependent` (the body runs only on a cache miss); blocking
+  paths with `cache_miss_dependent` route to candidates
+  (`reason: "cache-miss-dependent"`) rather than exit-1 findings.
 - Project class instantiation (`Cls(...)`, `@dataclass` `__post_init__`,
   `__new__`, inherited `__init__`, `super().__init__`, and `@classmethod`
   `cls(...)` factories), `@property` / `@functools.cached_property` getters,

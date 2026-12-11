@@ -139,16 +139,29 @@ fn functools_cache_helper_is_cache_miss_dependent() {
         ),
     )]);
     let report = scan_path(&dir).unwrap();
+    assert!(
+        report.findings.is_empty(),
+        "cache_miss_dependent blocking helpers must route to candidates, not findings: {:#?}",
+        report.findings
+    );
     for entry in ["entry_a", "entry_b"] {
-        let f = report
-            .findings
+        let c = report
+            .candidates
             .iter()
-            .find(|f| f.entry.name == entry)
-            .unwrap_or_else(|| panic!("{entry} must still be a finding: {:#?}", report.findings));
+            .find(|c| c.entry.name == entry)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{entry} must be a cache-miss-dependent candidate: {:#?}",
+                    report.candidates
+                )
+            });
+        assert_eq!(c.reason, "cache-miss-dependent");
         assert!(
-            f.conditions.iter().any(|c| c == "cache_miss_dependent"),
+            c.conditions
+                .iter()
+                .any(|cond| cond == "cache_miss_dependent"),
             "{entry} must be tagged cache_miss_dependent: {:?}",
-            f.conditions
+            c.conditions
         );
     }
 }

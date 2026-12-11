@@ -336,8 +336,25 @@ pub(super) fn collect_seed_diagnostics(
                         id.clone(),
                         collect_item_spans(facts, class_inits, path, seed_edge),
                     );
-                    if hit.candidate_only || force_conditional {
-                        let reason = if force_conditional {
+                    let is_protocol_rule = crate::rule::RuleId::parse(hit.rule).is_some_and(|r| {
+                        matches!(
+                            r,
+                            crate::rule::RuleId::NestedEventLoop
+                                | crate::rule::RuleId::OffloadCoroutine
+                                | crate::rule::RuleId::SyncWithAsyncCm
+                                | crate::rule::RuleId::SyncForAsyncIterable
+                                | crate::rule::RuleId::EagerOffloadCall
+                                | crate::rule::RuleId::UnawaitedCoroutine
+                        )
+                    });
+                    let is_cache_miss_blocking = !is_protocol_rule
+                        && condition_tags
+                            .iter()
+                            .any(|c| matches!(c, ConditionTag::CacheMissDependent));
+                    if hit.candidate_only || force_conditional || is_cache_miss_blocking {
+                        let reason = if is_cache_miss_blocking {
+                            "cache-miss-dependent"
+                        } else if force_conditional {
                             "conditional"
                         } else {
                             hit.candidate_reason.unwrap_or("uncertain")
