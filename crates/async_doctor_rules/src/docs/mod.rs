@@ -293,7 +293,7 @@ pub static CANDIDATE_REASON_DOCS: &[CandidateReasonDoc] = &[
         title: "CPU-bound password KDF (`pbkdf2_hmac` / `scrypt` / `bcrypt` / `argon2`)",
         rules: &["blocking-cpu"],
         summary: "Blocking duration depends on runtime cost parameters (iterations, memory, rounds).",
-        body: "Reported as a candidate (omitted from exit status) because static analysis does not prove the configured cost factor. Offload production password hashing to a worker thread or process pool.",
+        body: "Reported as a candidate (omitted from exit status) because static analysis does not prove the configured cost factor. For GIL-releasing C/OpenSSL KDFs (`hashlib.pbkdf2_hmac`, `hashlib.scrypt`, `bcrypt`, `argon2`), `await asyncio.to_thread(...)` unblocks the event loop for typical auth traffic; move to a `ProcessPoolExecutor` or worker queue when CPU contention saturates threads or when pure-Python hashing holds the GIL.",
     },
     CandidateReasonDoc {
         reason: "unresolved",
@@ -304,10 +304,11 @@ pub static CANDIDATE_REASON_DOCS: &[CandidateReasonDoc] = &[
     },
 ];
 
-/// Look up a candidate reason by name (`import-cold-load`, `short-lock`, etc.)
-/// or docs anchor (`#short-lock`).
+/// Look up a candidate reason by name (`import-cold-load`, `short-lock`, etc.),
+/// docs anchor (`#short-lock`), or display prefix (`candidate:metadata`).
 pub fn candidate_reason_doc(reason: &str) -> Option<&'static CandidateReasonDoc> {
-    let key = reason.strip_prefix('#').unwrap_or(reason);
+    let trimmed = reason.strip_prefix('#').unwrap_or(reason);
+    let key = trimmed.strip_prefix("candidate:").unwrap_or(trimmed);
     CANDIDATE_REASON_DOCS.iter().find(|r| r.reason == key)
 }
 

@@ -273,6 +273,12 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             self.analyze_lambda_body(lambda);
         }
 
+        // Direct invocation of a `functools.partial` local alias or inline partial:
+        // `fn = functools.partial(blocking_fn, ...); fn()` or `partial(blocking_fn, ...)()`.
+        if let Some(hint) = self.maybe_handle_direct_partial_call(caller, call, is_awaited) {
+            return hint;
+        }
+
         // Completed Futures and nonpositive-timeout polls do not wait.
         // walk_call_children still evaluates their receiver and arguments.
         if self.call_is_nonblocking_future_wait(call) {
@@ -338,6 +344,16 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         self.note_socket_mode_call(call, func_ext_qual.as_deref());
         self.note_fd_mode_call(call, func_ext_qual.as_deref());
         self.maybe_record_gather_shared_session(caller, call, func_ext_qual.as_deref());
+
+        // Builtin 2-arg `iter(callable, sentinel)` invokes `callable()` repeatedly
+        // whenever consumed (e.g. `for item in iter(send_queue.get, None):`).
+        if func_ext_qual.as_deref() == Some("builtins.iter")
+            && self.consuming_generator
+            && call.arguments.args.len() == 2
+            && call.arguments.keywords.is_empty()
+        {
+            self.record_iter_sentinel_callable(caller, &call.arguments.args[0], call.range());
+        }
 
         // In-memory buffer args to open/Image.open: not blocking file IO — skip
         // the edge (and therefore follow into PIL internals that would open paths).
@@ -546,9 +562,131 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 self.memo.last_non_coro_call_ptr = Some(call_ptr);
             }
             draft.callee_is_coroutine = is_coro;
+            let wait_qual = match &callee {
+                CalleeRef::External { qualname } => Some(qualname.clone()),
+                _ => None,
+            };
             self.push_edge(caller, callee, call.range(), kind, draft);
+            if let Some(q) = wait_qual {
+                self.note_wait_completed_futures(call, Some(q.as_str()));
+            }
         }
         CallWalkHint::NotOffload
+    }
+
+    fn maybe_handle_direct_partial_call(
+        &mut self,
+        caller: async_doctor_core::FunctionId,
+        call: &'a ast::ExprCall,
+        is_awaited: bool,
+    ) -> Option<CallWalkHint> {
+        let is_partial_callee = match call.func.as_ref() {
+            Expr::Name(n) => self.locals.partials.contains_key(n.id.as_str()),
+            Expr::Call(inner) => self.is_partial_call_ctx(inner),
+            _ => false,
+        };
+        if !is_partial_callee {
+            return None;
+        }
+        let target = self.unwrap_callable_expr(&call.func)?;
+        if std::ptr::eq(target, call.func.as_ref()) {
+            return None;
+        }
+        if let Some(lam) = self.resolve_lambda_expr(target) {
+            self.analyze_lambda_body(lam);
+            return Some(CallWalkHint::NotOffload);
+        }
+        if let Some(fid) = self.resolve_project_function(target) {
+            let f = self.function(fid);
+            let is_async = f.is_async;
+            let is_generator = f.is_generator;
+            let kind = if self.pending_with_enter {
+                CallKind::WithEnter
+            } else if self.consuming_generator && is_generator {
+                CallKind::GeneratorConsume
+            } else {
+                CallKind::Call
+            };
+            let draft = CallEdgeDraft {
+                is_awaited,
+                is_bound_call: self.expr_is_bound_method_call(target, fid),
+                callee_is_coroutine: Some(is_async),
+                ..CallEdgeDraft::default()
+            };
+            self.push_edge(caller, CalleeRef::Project(fid), call.range(), kind, draft);
+            return Some(CallWalkHint::ProjectCall);
+        }
+        let ctor_fids = self.resolve_project_constructors(target);
+        if !ctor_fids.is_empty() {
+            let kind = if self.pending_with_enter {
+                CallKind::WithEnter
+            } else {
+                CallKind::Call
+            };
+            for (idx, fid) in ctor_fids.into_iter().enumerate() {
+                let draft = CallEdgeDraft {
+                    is_awaited: is_awaited && idx == 0,
+                    is_bound_call: true,
+                    callee_is_coroutine: Some(self.function(fid).is_async),
+                    ..CallEdgeDraft::default()
+                };
+                self.push_edge(caller, CalleeRef::Project(fid), call.range(), kind, draft);
+            }
+            return Some(CallWalkHint::ProjectCall);
+        }
+        if let Some(q) = self.external_qualname(target) {
+            let draft = CallEdgeDraft {
+                is_awaited,
+                is_bound_call: self.expr_is_external_bound_call(target),
+                callee_is_coroutine: self.resolve_external_callee_is_coroutine(target),
+                ..CallEdgeDraft::default()
+            };
+            self.push_edge(
+                caller,
+                CalleeRef::External { qualname: q },
+                call.range(),
+                CallKind::Call,
+                draft,
+            );
+            return Some(CallWalkHint::NotOffload);
+        }
+        None
+    }
+
+    fn record_iter_sentinel_callable(
+        &mut self,
+        caller: async_doctor_core::FunctionId,
+        callable: &'a Expr,
+        site: ruff_text_size::TextRange,
+    ) {
+        let target = self.unwrap_callable_expr(callable).unwrap_or(callable);
+        if let Some(lam) = self.resolve_lambda_expr(target) {
+            self.analyze_lambda_body(lam);
+            return;
+        }
+        if let Some(fid) = self.resolve_project_function(target) {
+            let draft = CallEdgeDraft {
+                is_bound_call: self.expr_is_bound_method_call(target, fid),
+                callee_is_coroutine: Some(self.function(fid).is_async),
+                ..CallEdgeDraft::default()
+            };
+            self.push_edge(caller, CalleeRef::Project(fid), site, CallKind::Call, draft);
+            return;
+        }
+        if let Some(q) = self.external_qualname(target) {
+            let draft = CallEdgeDraft {
+                is_bound_call: self.expr_is_external_bound_call(target),
+                callee_is_coroutine: self.resolve_external_callee_is_coroutine(target),
+                ..CallEdgeDraft::default()
+            };
+            self.push_edge(
+                caller,
+                CalleeRef::External { qualname: q },
+                site,
+                CallKind::Call,
+                draft,
+            );
+        }
     }
 
     fn build_call_draft(&mut self, call: &'a ast::ExprCall, is_awaited: bool) -> CallEdgeDraft {

@@ -275,17 +275,22 @@ fn write_header(
     let dim = pal.dim;
     let brand = pal.brand;
 
+    let is_skipped = report.scope.status == async_doctor_core::ScopeStatus::Skipped;
     if pal.rich {
-        writeln!(
-            out,
-            "{brand}async-doctor{brand:#} {dim}v{ver} · {compact_env}{dim:#}"
-        )?;
-        if opts.verbose {
+        if is_skipped {
+            writeln!(out, "{brand}async-doctor{brand:#} {dim}v{ver}{dim:#}")?;
+        } else {
             writeln!(
                 out,
-                "{dim}Environment: {}{dim:#}",
-                format_verbose_env(&report.environment)
+                "{brand}async-doctor{brand:#} {dim}v{ver} · {compact_env}{dim:#}"
             )?;
+            if opts.verbose {
+                writeln!(
+                    out,
+                    "{dim}Environment: {}{dim:#}",
+                    format_verbose_env(&report.environment)
+                )?;
+            }
         }
         if report.message.is_none() {
             let score = report.score;
@@ -320,12 +325,14 @@ fn write_header(
         } else {
             writeln!(out, "async-doctor v{ver}")?;
         }
-        let env_str = if opts.verbose {
-            format_verbose_env(&report.environment)
-        } else {
-            compact_env
-        };
-        writeln!(out, "Environment: {env_str}")?;
+        if !is_skipped {
+            let env_str = if opts.verbose {
+                format_verbose_env(&report.environment)
+            } else {
+                compact_env
+            };
+            writeln!(out, "Environment: {env_str}")?;
+        }
     }
     Ok(())
 }

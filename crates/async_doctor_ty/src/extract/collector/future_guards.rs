@@ -2,8 +2,10 @@
 
 use std::collections::HashSet;
 
+use ruff_db::parsed::parsed_module;
 use ruff_python_ast::visitor::{Visitor, walk_expr, walk_pattern, walk_stmt};
 use ruff_python_ast::{self as ast, Expr, Pattern, Stmt};
+use ty_python_core::definition::DefinitionKind;
 use ty_python_semantic::definitions_for_attribute;
 
 use super::CallCollector;
@@ -170,6 +172,163 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 self.drop_local_guard(&name);
             }
         }
+    }
+
+    /// After `concurrent.futures.wait(fs)` returns with default `ALL_COMPLETED`
+    /// and no timeout, every future guaranteed to be in `fs` is complete, so
+    /// subsequent `.result()` / `.exception()` calls on those receivers do not wait.
+    pub(super) fn note_wait_completed_futures(
+        &mut self,
+        call: &ast::ExprCall,
+        func_ext_qual: Option<&str>,
+    ) {
+        if !matches!(
+            func_ext_qual,
+            Some("concurrent.futures.wait" | "concurrent.futures._base.wait")
+        ) {
+            return;
+        }
+        if call.arguments.keywords.iter().any(|kw| kw.arg.is_none()) {
+            return;
+        }
+        let timeout = call.arguments.args.get(1).or_else(|| {
+            call.arguments
+                .keywords
+                .iter()
+                .find(|kw| kw.arg.as_ref().is_some_and(|a| a.as_str() == "timeout"))
+                .map(|kw| &kw.value)
+        });
+        if timeout.is_some_and(|t| !matches!(t, Expr::NoneLiteral(_))) {
+            return;
+        }
+        let return_when = call.arguments.args.get(2).or_else(|| {
+            call.arguments
+                .keywords
+                .iter()
+                .find(|kw| kw.arg.as_ref().is_some_and(|a| a.as_str() == "return_when"))
+                .map(|kw| &kw.value)
+        });
+        if let Some(rw) = return_when {
+            let is_all_completed = match rw {
+                Expr::Name(n) => n.id.as_str() == "ALL_COMPLETED",
+                Expr::Attribute(a) => a.attr.as_str() == "ALL_COMPLETED",
+                Expr::StringLiteral(s) => s.value.to_str() == "ALL_COMPLETED",
+                _ => false,
+            };
+            if !is_all_completed {
+                return;
+            }
+        }
+        let Some(fs_arg) = call.arguments.args.first().or_else(|| {
+            call.arguments
+                .keywords
+                .iter()
+                .find(|kw| kw.arg.as_ref().is_some_and(|a| a.as_str() == "fs"))
+                .map(|kw| &kw.value)
+        }) else {
+            return;
+        };
+        let done_paths = self.collect_waited_future_paths(fs_arg, 4);
+        self.locals.future_done_receivers.extend(done_paths);
+    }
+
+    fn collect_waited_future_paths(&self, expr: &Expr, depth: u8) -> HashSet<String> {
+        if depth == 0 {
+            return HashSet::new();
+        }
+        match expr {
+            Expr::List(l) => l.elts.iter().filter_map(expr_attr_path).collect(),
+            Expr::Tuple(t) => t.elts.iter().filter_map(expr_attr_path).collect(),
+            Expr::Set(s) => s.elts.iter().filter_map(expr_attr_path).collect(),
+            Expr::If(ifexp) => {
+                let body_set = self.collect_waited_future_paths(&ifexp.body, depth - 1);
+                let else_set = self.collect_waited_future_paths(&ifexp.orelse, depth - 1);
+                let mut out: HashSet<String> = body_set.intersection(&else_set).cloned().collect();
+                // `[fut_a, fut_b] if fut_b is not None else [fut_a]`: when `fut_b`
+                // is non-None it was waited; when None it cannot be awaited/resulted.
+                if let Some((guarded, polarity)) = non_none_guard_path(&ifexp.test) {
+                    let chosen = if polarity { &body_set } else { &else_set };
+                    if chosen.contains(&guarded) {
+                        out.insert(guarded);
+                    }
+                }
+                out
+            }
+            Expr::Name(name) => {
+                let Some(def) = self.local_definition_at_use(name) else {
+                    return HashSet::new();
+                };
+                let db = self.model.db();
+                let parsed = parsed_module(db, def.python_file(db)).load(db);
+                let value = match def.kind(db) {
+                    DefinitionKind::Assignment(a) if a.unpack().is_none() => a.value(&parsed),
+                    DefinitionKind::AnnotatedAssignment(a) => match a.value(&parsed) {
+                        Some(v) => v,
+                        None => return HashSet::new(),
+                    },
+                    _ => return HashSet::new(),
+                };
+                self.collect_waited_future_paths(value, depth - 1)
+            }
+            _ => HashSet::new(),
+        }
+    }
+
+    /// For `for fut in concurrent.futures.as_completed(futs):`, each yielded
+    /// `fut` is already complete unless reassigned in the loop body.
+    pub(super) fn as_completed_target_name(&mut self, for_stmt: &ast::StmtFor) -> Option<String> {
+        if for_stmt.is_async {
+            return None;
+        }
+        let Expr::Name(target) = for_stmt.target.as_ref() else {
+            return None;
+        };
+        let Expr::Call(iter_call) = for_stmt.iter.as_ref() else {
+            return None;
+        };
+        let q = self.external_qualname(&iter_call.func)?;
+        if !matches!(
+            q.as_str(),
+            "concurrent.futures.as_completed" | "concurrent.futures._base.as_completed"
+        ) {
+            return None;
+        }
+        let mut writes = ReceiverWrites::default();
+        writes.visit_body(&for_stmt.body);
+        if writes
+            .paths
+            .iter()
+            .any(|w| receiver_is_within(target.id.as_str(), w))
+        {
+            return None;
+        }
+        Some(target.id.as_str().to_string())
+    }
+}
+
+/// Match `x`, `x is not None` (`polarity = true`), or `not x`, `x is None`
+/// (`polarity = false`) to recognize optional-future ternary lists in `wait(...)`.
+fn non_none_guard_path(test: &Expr) -> Option<(String, bool)> {
+    match test {
+        Expr::Name(_) | Expr::Attribute(_) => expr_attr_path(test).map(|p| (p, true)),
+        Expr::UnaryOp(u) if matches!(u.op, ast::UnaryOp::Not) => {
+            expr_attr_path(&u.operand).map(|p| (p, false))
+        }
+        Expr::Compare(c) if c.ops.len() == 1 && c.operands.len() == 2 => {
+            let polarity = match c.ops[0] {
+                ast::CmpOp::IsNot => true,
+                ast::CmpOp::Is => false,
+                _ => return None,
+            };
+            if matches!(c.operands[1], Expr::NoneLiteral(_)) {
+                expr_attr_path(&c.operands[0]).map(|p| (p, polarity))
+            } else if matches!(c.operands[0], Expr::NoneLiteral(_)) {
+                expr_attr_path(&c.operands[1]).map(|p| (p, polarity))
+            } else {
+                None
+            }
+        }
+        _ => None,
     }
 }
 

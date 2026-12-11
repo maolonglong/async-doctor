@@ -131,12 +131,14 @@ pub struct Cli {
     #[arg(long)]
     pub score: bool,
 
-    /// Report only findings whose chain touches files changed vs GIT_REF.
+    /// Report only findings whose call chain touches lines changed vs GIT_REF (or whole untracked/new files).
     ///
     /// Use `--changed` for the merge-base with the default branch plus
     /// uncommitted changes, or `--changed=GIT_REF` for an explicit ref.
     /// (`=` is required so the project path is not swallowed.) Analysis still
-    /// covers the whole project; only reporting is filtered.
+    /// covers the whole project; only reporting is filtered to entries/hops
+    /// overlapping changed hunks (untouched functions in a modified file are
+    /// omitted; run without `--changed` for a full-file check).
     ///
     /// Base detection order: `GITHUB_BASE_REF`, branch upstream, `origin/HEAD`,
     /// `origin/main|master`, local `main|master`. When HEAD is on/at that base,
@@ -154,10 +156,10 @@ pub struct Cli {
     )]
     pub changed: Option<String>,
 
-    /// Report only findings whose chain touches git staged (`--cached`) changes.
+    /// Report only findings whose call chain touches git staged (`--cached`) lines (or whole newly staged files).
     ///
-    /// Analysis still covers the whole project; only reporting is filtered.
-    /// Useful in pre-commit hooks.
+    /// Analysis still covers the whole project; only reporting is filtered to
+    /// entries/hops overlapping staged hunks. Useful in pre-commit hooks.
     #[arg(long, conflicts_with = "changed")]
     pub staged: bool,
 

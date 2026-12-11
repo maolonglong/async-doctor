@@ -49,13 +49,14 @@ where it creates a callable or deferred object.
 
 ## blocking-socket
 
-Sync socket IO (`recv*`, `send*`, `sendfile`), blocking DNS (`getaddrinfo`,
-`gethostbyname*`, `gethostbyaddr`, `getnameinfo`, `getfqdn`),
-`SSLContext.wrap_socket` / `SSLSocket` handshakes and reads/writes, or sync
-`smtplib` / `ftplib` clients on the loop thread. Passing a literal non-IP
-hostname tuple (e.g. `("localhost", port)`) to non-blocking `sock.sendto` /
-`connect` or `loop.sock_sendto` also reports because CPython resolves it
-synchronously on the event loop.
+Sync socket IO (`recv*`, `send*`, `sendfile`), `select.select` on sockets or
+pipe fds, blocking DNS (`getaddrinfo`, `gethostbyname*`, `gethostbyaddr`,
+`getnameinfo`, `getfqdn`), `SSLContext.wrap_socket` / `SSLSocket` handshakes
+and reads/writes, or sync `smtplib` / `imaplib` / `poplib` / `ftplib` clients
+on the loop thread (0-arg `ftplib.FTP()` without a host stays clean). Passing a
+literal non-IP hostname tuple (e.g. `("localhost", port)`) to non-blocking
+`sock.sendto` / `connect` or `loop.sock_sendto` also reports because CPython
+resolves it synchronously on the event loop.
 
 ## blocking-http
 
@@ -177,8 +178,12 @@ blocking `input()` on the loop.
 ## blocking-lock
 
 Threading locks, `queue.Queue`, `threading.Thread.join` (and `Thread.start` as a
-`thread-start-wait` candidate), blocking `concurrent.futures.Future.result` /
-`exception`, `Executor.map` consumption, and `concurrent.futures.wait` on the loop.
+`thread-start-wait` candidate), `multiprocessing` (`Process.join`, `Pipe`
+`Connection.{send*,recv*,poll(timeout>0)}`, `Queue`/`SimpleQueue`/`JoinableQueue`,
+`Pool.{apply,map,starmap,join,__exit__}`), blocking `concurrent.futures.Future.result` /
+`exception`, `Executor.{map,shutdown(wait=True),__exit__}`, `as_completed`, and
+`concurrent.futures.wait` on the loop (post-`wait`/`as_completed` `.result()`
+calls are recognized as already completed).
 
 **Notes:**
 
@@ -421,8 +426,8 @@ reported.
 
 A bound method of a stateful synchronous database handle
 (`sqlalchemy.orm.Session`, `sqlmodel.Session`, `sqlite3.Connection`, or
-`sqlite3.Cursor`) is passed directly to an offload boundary such as
-`asyncio.to_thread(session.execute, ...)` or `loop.run_in_executor(None, conn.execute, ...)`.
+`sqlite3.Cursor`) is passed to an offload boundary—directly (`asyncio.to_thread(session.execute, ...)`)
+or inside a capturing `lambda` (`asyncio.to_thread(lambda: session.execute(...).scalar_one())`).
 Sync `Session` objects hold non-thread-safe identity-map and transaction state,
 and `sqlite3` handles enforce `check_same_thread=True` by default
 (`ProgrammingError` across pool threads). Offloading a self-contained sync

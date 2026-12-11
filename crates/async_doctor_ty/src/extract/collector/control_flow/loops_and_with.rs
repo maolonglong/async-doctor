@@ -179,6 +179,9 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         self.invalidate_local_guard_writes_in_expr(&for_stmt.target);
         self.invalidate_future_writes_in_body(&for_stmt.body);
         self.invalidate_local_guard_writes_in_body(&for_stmt.body);
+        if let Some(done_fut) = self.as_completed_target_name(for_stmt) {
+            self.locals.future_done_receivers.insert(done_fut);
+        }
         self.depths.loop_ += 1;
         self.visit_body_seq(&for_stmt.body);
         self.depths.loop_ -= 1;
@@ -353,12 +356,26 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         }
         for comp in generators {
             if let Some(caller) = self.locals.current_fn {
-                self.maybe_record_protocol_misuse(
+                let invalid = self.maybe_record_protocol_misuse(
                     caller,
                     &comp.iter,
                     CallKind::GeneratorConsume,
                     comp.is_async,
                 );
+                if !invalid
+                    && !comp.is_async
+                    && self.depths.dead == 0
+                    && !self.expr_produces_in_memory_sqlite(&comp.iter)
+                    && let Some(callee) = self.resolve_dunder(&comp.iter, "__iter__")
+                {
+                    self.push_edge(
+                        caller,
+                        callee,
+                        comp.iter.range(),
+                        CallKind::ForIter,
+                        super::super::CallEdgeDraft::default(),
+                    );
+                }
             }
             if !comp.is_async {
                 self.consume_named_generator(&comp.iter, false);

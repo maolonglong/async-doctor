@@ -73,6 +73,23 @@ fn httpx_module_verbs_and_stream_match_sinks_and_twins() {
             .unwrap_or_else(|| panic!("expected async twin for {q} -> {}", hit.sink_qualname));
         assert_eq!(twin.symbol, "httpx.AsyncClient");
     }
+    assert_eq!(
+        t.lookup("httpx.Client.stream").unwrap().sink_qualname,
+        "httpx.Client.stream"
+    );
+    for stream_q in [
+        "httpx.Response.iter_bytes",
+        "httpx._models.Response.iter_lines",
+        "httpx2._models.Response.iter_text",
+        "requests.Response.iter_content",
+        "requests.models.Response.iter_lines",
+    ] {
+        let hit = t
+            .lookup(stream_q)
+            .unwrap_or_else(|| panic!("expected sink for {stream_q}"));
+        assert_eq!(hit.rule, RULE_BLOCKING_HTTP);
+        assert!(hit.consume_only, "{stream_q} must be consume_only");
+    }
     for async_q in [
         "httpx.AsyncClient.put",
         "httpx.AsyncClient.patch",

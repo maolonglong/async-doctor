@@ -234,15 +234,21 @@ fn normalize_third_party(qualname: &str) -> Cow<'_, str> {
         "requests" => &[
             ("requests.sessions.Session.", "requests.Session."),
             ("requests.api.", "requests."),
+            ("requests.models.", "requests."),
         ],
         "urllib3" => &[
             ("urllib3._request_methods.", "urllib3."),
             ("urllib3.connectionpool.", "urllib3."),
         ],
-        "httpx" => &[("httpx._client.", "httpx."), ("httpx._api.", "httpx.")],
+        "httpx" => &[
+            ("httpx._client.", "httpx."),
+            ("httpx._api.", "httpx."),
+            ("httpx._models.", "httpx."),
+        ],
         "httpx2" => &[
             ("httpx2._client.", "httpx2."),
             ("httpx2._api.", "httpx2."),
+            ("httpx2._models.", "httpx2."),
             ("httpx2.websockets._api.", "httpx2.websockets."),
         ],
         "redis" => &[("redis.client.", "redis.")],

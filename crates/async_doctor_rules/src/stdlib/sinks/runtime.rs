@@ -48,7 +48,80 @@ pub(super) const RUNTIME_SINKS: &[BuiltinSink] = &[
         "concurrent.futures.ProcessPoolExecutor.map",
         RULE_BLOCKING_LOCK,
     ),
+    BuiltinSink::finding_consume_only("concurrent.futures.as_completed", RULE_BLOCKING_LOCK),
     BuiltinSink::finding("concurrent.futures.wait", RULE_BLOCKING_LOCK),
+    BuiltinSink::finding("concurrent.futures.Executor.shutdown", RULE_BLOCKING_LOCK),
+    BuiltinSink::finding(
+        "concurrent.futures.ThreadPoolExecutor.shutdown",
+        RULE_BLOCKING_LOCK,
+    ),
+    BuiltinSink::finding(
+        "concurrent.futures.ProcessPoolExecutor.shutdown",
+        RULE_BLOCKING_LOCK,
+    ),
+    BuiltinSink::finding("concurrent.futures.Executor.__exit__", RULE_BLOCKING_LOCK),
+    BuiltinSink::finding(
+        "concurrent.futures.ThreadPoolExecutor.__exit__",
+        RULE_BLOCKING_LOCK,
+    ),
+    BuiltinSink::finding(
+        "concurrent.futures.ProcessPoolExecutor.__exit__",
+        RULE_BLOCKING_LOCK,
+    ),
+    // --- multiprocessing ---
+    BuiltinSink::finding(
+        "multiprocessing.process.BaseProcess.join",
+        RULE_BLOCKING_LOCK,
+    ),
+    BuiltinSink::finding(
+        "multiprocessing.connection.Connection.send",
+        RULE_BLOCKING_LOCK,
+    ),
+    BuiltinSink::finding(
+        "multiprocessing.connection.Connection.send_bytes",
+        RULE_BLOCKING_LOCK,
+    ),
+    BuiltinSink::finding(
+        "multiprocessing.connection.Connection.recv",
+        RULE_BLOCKING_LOCK,
+    ),
+    BuiltinSink::finding(
+        "multiprocessing.connection.Connection.recv_bytes",
+        RULE_BLOCKING_LOCK,
+    ),
+    BuiltinSink::finding(
+        "multiprocessing.connection.Connection.recv_bytes_into",
+        RULE_BLOCKING_LOCK,
+    ),
+    BuiltinSink::finding(
+        "multiprocessing.connection.Connection.poll",
+        RULE_BLOCKING_LOCK,
+    ),
+    BuiltinSink::finding("multiprocessing.queues.Queue.get", RULE_BLOCKING_LOCK),
+    BuiltinSink::finding("multiprocessing.queues.Queue.put", RULE_BLOCKING_LOCK),
+    BuiltinSink::finding(
+        "multiprocessing.queues.Queue.join_thread",
+        RULE_BLOCKING_LOCK,
+    ),
+    BuiltinSink::finding("multiprocessing.queues.SimpleQueue.get", RULE_BLOCKING_LOCK),
+    BuiltinSink::finding("multiprocessing.queues.SimpleQueue.put", RULE_BLOCKING_LOCK),
+    BuiltinSink::finding(
+        "multiprocessing.queues.JoinableQueue.get",
+        RULE_BLOCKING_LOCK,
+    ),
+    BuiltinSink::finding(
+        "multiprocessing.queues.JoinableQueue.put",
+        RULE_BLOCKING_LOCK,
+    ),
+    BuiltinSink::finding(
+        "multiprocessing.queues.JoinableQueue.join",
+        RULE_BLOCKING_LOCK,
+    ),
+    BuiltinSink::finding("multiprocessing.pool.Pool.apply", RULE_BLOCKING_LOCK),
+    BuiltinSink::finding("multiprocessing.pool.Pool.map", RULE_BLOCKING_LOCK),
+    BuiltinSink::finding("multiprocessing.pool.Pool.starmap", RULE_BLOCKING_LOCK),
+    BuiltinSink::finding("multiprocessing.pool.Pool.join", RULE_BLOCKING_LOCK),
+    BuiltinSink::finding("multiprocessing.pool.Pool.__exit__", RULE_BLOCKING_LOCK),
     // --- sqlite3 ---
     BuiltinSink::finding("sqlite3.connect", RULE_BLOCKING_DB),
     BuiltinSink::finding("sqlite3.Connection.execute", RULE_BLOCKING_DB),

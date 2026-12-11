@@ -99,6 +99,47 @@ impl StdlibSinkTable {
                 "concurrent.futures.process.ProcessPoolExecutor.",
                 "concurrent.futures.ProcessPoolExecutor.",
             ),
+            (
+                "multiprocessing.context.SpawnProcess.",
+                "multiprocessing.process.BaseProcess.",
+            ),
+            (
+                "multiprocessing.context.ForkProcess.",
+                "multiprocessing.process.BaseProcess.",
+            ),
+            (
+                "multiprocessing.context.ForkServerProcess.",
+                "multiprocessing.process.BaseProcess.",
+            ),
+            (
+                "multiprocessing.context.Process.",
+                "multiprocessing.process.BaseProcess.",
+            ),
+            (
+                "multiprocessing.Process.",
+                "multiprocessing.process.BaseProcess.",
+            ),
+            (
+                "multiprocessing.connection._ConnectionBase.",
+                "multiprocessing.connection.Connection.",
+            ),
+            (
+                "multiprocessing.connection.PipeConnection.",
+                "multiprocessing.connection.Connection.",
+            ),
+            ("multiprocessing.Queue.", "multiprocessing.queues.Queue."),
+            (
+                "multiprocessing.SimpleQueue.",
+                "multiprocessing.queues.SimpleQueue.",
+            ),
+            (
+                "multiprocessing.JoinableQueue.",
+                "multiprocessing.queues.JoinableQueue.",
+            ),
+            ("multiprocessing.Pool.", "multiprocessing.pool.Pool."),
+            ("smtplib.SMTP_SSL.", "smtplib.SMTP."),
+            ("imaplib.IMAP4_SSL.", "imaplib.IMAP4."),
+            ("ftplib.FTP_TLS.", "ftplib.FTP."),
         ];
         for (from, to) in replacements {
             if let Some(rest) = q.strip_prefix(from) {
@@ -158,6 +199,10 @@ impl SinkTable for StdlibSinkTable {
                 | "importlib"
                 | "sqlite3"
                 | "concurrent"
+                | "multiprocessing"
+                | "smtplib"
+                | "imaplib"
+                | "ftplib"
                 | "threading"
                 | "open"
         ) || qualname.contains("_thread.lock.");
@@ -308,9 +353,42 @@ fn stdlib_sink_map() -> &'static FxHashMap<&'static str, SinkHit> {
             ("ZipFile.extract", "zipfile.ZipFile.extract"),
             ("TarFile.extractall", "tarfile.TarFile.extractall"),
             ("SMTP.sendmail", "smtplib.SMTP.sendmail"),
+            ("SMTP.noop", "smtplib.SMTP.noop"),
+            ("SMTP.quit", "smtplib.SMTP.quit"),
+            ("IMAP4.noop", "imaplib.IMAP4.noop"),
+            ("IMAP4.login", "imaplib.IMAP4.login"),
+            ("IMAP4.select", "imaplib.IMAP4.select"),
+            ("IMAP4.fetch", "imaplib.IMAP4.fetch"),
+            ("IMAP4.search", "imaplib.IMAP4.search"),
+            ("IMAP4.logout", "imaplib.IMAP4.logout"),
             ("FTP.login", "ftplib.FTP.login"),
+            ("HTTPResponse.read", "http.client.HTTPResponse.read"),
+            (
+                "BaseProcess.join",
+                "multiprocessing.process.BaseProcess.join",
+            ),
+            ("Process.join", "multiprocessing.process.BaseProcess.join"),
+            (
+                "ThreadPoolExecutor.shutdown",
+                "concurrent.futures.ThreadPoolExecutor.shutdown",
+            ),
+            (
+                "ProcessPoolExecutor.shutdown",
+                "concurrent.futures.ProcessPoolExecutor.shutdown",
+            ),
+            (
+                "ThreadPoolExecutor.__exit__",
+                "concurrent.futures.ThreadPoolExecutor.__exit__",
+            ),
+            (
+                "ProcessPoolExecutor.__exit__",
+                "concurrent.futures.ProcessPoolExecutor.__exit__",
+            ),
             ("TextIOWrapper.read", "io.TextIOWrapper.read"),
             ("TextIOWrapper.write", "io.TextIOWrapper.write"),
+            ("TextIOWrapper.__iter__", "io.TextIOWrapper.__iter__"),
+            ("BufferedReader.__iter__", "io.BufferedReader.__iter__"),
+            ("FileIO.__iter__", "io.FileIO.__iter__"),
         ];
         for &(alias, canonical) in aliases {
             if let Some(&hit) = map.get(canonical) {

@@ -215,11 +215,19 @@ impl<'a, 'db> Visitor<'a> for CallCollector<'a, 'db> {
             }
             // Continue `and` on true and `or` on false; every short-circuit
             // exit participates in the join so receiver writes cannot disappear.
+            // Operands after index 0 only run when earlier operands do not
+            // short-circuit, so mark them as conditional (`async-branch`).
             Expr::BoolOp(b) => {
                 let truth = matches!(b.op, ast::BoolOp::And);
                 let mut exits = Vec::new();
-                for v in &b.values {
+                for (idx, v) in b.values.iter().enumerate() {
+                    if idx > 0 {
+                        self.depths.branch += 1;
+                    }
                     self.visit_expr(v);
+                    if idx > 0 {
+                        self.depths.branch -= 1;
+                    }
                     let mut exit = self.locals.future_done_receivers.clone();
                     exit.extend(self.futures_proven_done_in_test(v, !truth));
                     exits.push(exit);

@@ -332,3 +332,55 @@ async def still_useless_local_lock():
         "sibling LLM advice must still fire: {pairs:?}"
     );
 }
+
+#[test]
+fn offload_stateful_session_catches_chained_lambda_and_skips_worker_created_conn() {
+    let dir = temp_project(&[
+        (
+            ".venv/pyvenv.cfg",
+            "home = /usr/bin\nversion = 3.12.0\ninclude-system-site-packages = false\n",
+        ),
+        (
+            ".venv/lib/python3.12/site-packages/sqlalchemy/__init__.py",
+            "",
+        ),
+        (
+            ".venv/lib/python3.12/site-packages/sqlalchemy/orm/__init__.py",
+            "from .session import Session as Session\n",
+        ),
+        (
+            ".venv/lib/python3.12/site-packages/sqlalchemy/orm/session.py",
+            "class Session:\n    def execute(self, stmt):\n        return self\n    def scalar_one(self):\n        return 1\n",
+        ),
+        (
+            "app.py",
+            r#"
+import asyncio
+import sqlite3
+from sqlalchemy.orm import Session
+
+
+async def bad_chained_lambda_session(session: Session) -> int:
+    return await asyncio.to_thread(lambda: session.execute("SELECT 1").scalar_one())
+
+
+async def good_worker_created_conn() -> tuple[int]:
+    return await asyncio.to_thread(
+        lambda: sqlite3.connect(":memory:").execute("SELECT 1").fetchone()
+    )
+"#,
+        ),
+    ]);
+    let report = scan_path(&dir).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let pairs = advice_pairs(&report);
+    assert!(
+        pairs.contains(&("offload-stateful-session", "bad_chained_lambda_session")),
+        "chained lambda capturing Session must emit offload-stateful-session: {pairs:?}"
+    );
+    assert!(
+        !pairs.contains(&("offload-stateful-session", "good_worker_created_conn")),
+        "worker-created sqlite3 connection inside lambda must stay clean: {pairs:?}"
+    );
+}

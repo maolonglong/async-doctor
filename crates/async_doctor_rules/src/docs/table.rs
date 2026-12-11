@@ -28,9 +28,10 @@ This can increase latency and cause timeouts in otherwise unrelated work.",
         kind: RuleKind::Blocking,
         actionability: Actionability::GuidedTradeoff,
         title: "Blocking socket / DNS / SSL",
-        summary: "Sync socket, DNS, `SSLContext.wrap_socket` / `SSLSocket`, or `smtplib` / `ftplib` stalls the loop.",
+        summary: "Sync socket, `select.select`, DNS, `SSLContext.wrap_socket` / `SSLSocket`, or `smtplib` / `imaplib` / `ftplib` stalls the loop.",
         body: "\
-BSD sockets, blocking DNS, TLS handshakes/reads/writes, and sync `smtplib` /\n\
+BSD sockets, `select.select` on sockets or pipe file descriptors, blocking DNS,\n\
+TLS handshakes/reads/writes, and sync `smtplib` / `imaplib` / `poplib` /\n\
 `ftplib` clients perform their waits on the calling thread. When reached on the\n\
 event-loop thread, those waits prevent it from scheduling other tasks until\n\
 the synchronous call returns. Note that `sock.setblocking(False)` and\n\
@@ -38,8 +39,9 @@ the synchronous call returns. Note that `sock.setblocking(False)` and\n\
 thread when given a hostname instead of a numeric IP.",
         fix: "",
         check: "\
-- Who creates and owns the socket / SSL object, and its timeout settings.\n\
+- Who creates and owns the socket / fd / SSL / mail client object, and its timeout settings.\n\
 - Whether sync code or other threads share that object.\n\
+- For pipe or socket readiness waits (`select.select`), whether `loop.add_reader` / `loop.add_writer` or `asyncio.to_thread` fits the lifetime.\n\
 - For UDP `sendto` / `loop.sock_sendto`, whether hostnames are resolved asynchronously (`loop.getaddrinfo`) before sending.",
         guardrails: "\
 - Keep a stateful socket or TLS connection confined to one owning task or thread; do not dispatch concurrent reads/writes on the same handle across worker threads.\n\

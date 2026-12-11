@@ -387,6 +387,10 @@ fn changed_short_circuits_before_scan_when_zero_python_or_config_files_touched()
     let text = String::from_utf8_lossy(&text_out.stdout);
     assert!(text.contains("Skipped:"), "{text}");
     assert!(!text.contains("No findings"), "{text}");
+    assert!(
+        !text.contains("Environment: none"),
+        "skipped --changed must not print misleading Environment: none:\n{text}"
+    );
 
     // Touch Python config file (`pyproject.toml`) -> must NOT short-circuit (`broken.py` is scanned -> `complete=false`).
     fs::write(

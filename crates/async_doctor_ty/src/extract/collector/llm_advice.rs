@@ -11,6 +11,7 @@ use std::collections::HashSet;
 
 use async_doctor_core::{CallKind, CalleeRef, FunctionId, OffloadKind};
 use ruff_python_ast::Expr;
+use ruff_python_ast::visitor::{Visitor, walk_expr};
 use ruff_text_size::TextRange;
 use ty_python_semantic::HasType;
 use ty_python_semantic::types::{Type, TypeDefinition};
@@ -51,10 +52,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         let Some(target) = effective_target else {
             return;
         };
-        let (callable_expr, lambda_params) = if let Some(lam) = self.resolve_lambda_expr(target) {
-            let Expr::Call(inner_call) = lam.body.as_ref() else {
-                return;
-            };
+        let handle_name = if let Some(lam) = self.resolve_lambda_expr(target) {
             let params: HashSet<&str> = lam
                 .parameters
                 .as_ref()
@@ -64,33 +62,25 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                         .collect()
                 })
                 .unwrap_or_default();
-            (inner_call.func.as_ref(), Some(params))
+            // Collect all `recv.method(...)` calls inside the lambda body (including
+            // chained calls like `lambda: session.execute(...).scalar_one()`) whose
+            // receiver is rooted at a captured variable rather than constructed inside
+            // the worker lambda (`lambda: sqlite3.connect(...).execute(...)`).
+            let mut finder = CapturedAttrCallFinder {
+                params: &params,
+                calls: Vec::new(),
+            };
+            finder.visit_expr(&lam.body);
+            finder.calls.into_iter().find_map(|(recv, callable_expr)| {
+                self.captured_stateful_handle(recv, callable_expr)
+            })
         } else {
-            (target, None)
+            let Expr::Attribute(attr) = target else {
+                return;
+            };
+            self.captured_stateful_handle(&attr.value, target)
         };
-
-        let Expr::Attribute(attr) = callable_expr else {
-            return;
-        };
-        if let Some(params) = &lambda_params {
-            // Connection/Session constructed inside the worker lambda (`lambda: sqlite3.connect(...).execute(...)`)
-            // runs wholly on the worker thread and does not cross threads.
-            match attr.value.as_ref() {
-                Expr::Name(n) if !params.contains(n.id.as_str()) => {}
-                Expr::Attribute(_) => {}
-                _ => return,
-            }
-        }
-        if matches!(
-            attr.value.inferred_type(self.model),
-            Some(Type::ClassLiteral(_) | Type::SubclassOf(_))
-        ) {
-            return;
-        }
-        if !self.expr_is_external_bound_call(callable_expr) {
-            return;
-        }
-        let Some(handle_name) = self.stateful_sync_db_handle_of(&attr.value, callable_expr) else {
+        let Some(handle_name) = handle_name else {
             return;
         };
         self.push_edge(
@@ -103,6 +93,23 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             CallKind::Call,
             super::CallEdgeDraft::non_coro(),
         );
+    }
+
+    fn captured_stateful_handle(
+        &mut self,
+        recv: &Expr,
+        callable_expr: &Expr,
+    ) -> Option<&'static str> {
+        if matches!(
+            recv.inferred_type(self.model),
+            Some(Type::ClassLiteral(_) | Type::SubclassOf(_))
+        ) {
+            return None;
+        }
+        if !self.expr_is_external_bound_call(callable_expr) {
+            return None;
+        }
+        self.stateful_sync_db_handle_of(recv, callable_expr)
     }
 
     fn stateful_sync_db_handle_of(
@@ -151,5 +158,35 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         let module = module_of_definition(self.model, def)?;
         let qual = format!("{module}.{name}");
         canonical_sync_db_handle(&qual)
+    }
+}
+
+struct CapturedAttrCallFinder<'a, 'p> {
+    params: &'p HashSet<&'p str>,
+    calls: Vec<(&'a Expr, &'a Expr)>,
+}
+
+impl<'a> Visitor<'a> for CapturedAttrCallFinder<'a, '_> {
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        if matches!(expr, Expr::Lambda(_)) {
+            return;
+        }
+        if let Expr::Call(call) = expr
+            && let Expr::Attribute(attr) = call.func.as_ref()
+            && expr_rooted_at_captured_name(&attr.value, self.params)
+        {
+            self.calls.push((&attr.value, call.func.as_ref()));
+        }
+        walk_expr(self, expr);
+    }
+}
+
+fn expr_rooted_at_captured_name(mut expr: &Expr, params: &HashSet<&str>) -> bool {
+    loop {
+        match expr {
+            Expr::Name(n) => return !params.contains(n.id.as_str()),
+            Expr::Attribute(a) => expr = &a.value,
+            _ => return false,
+        }
     }
 }

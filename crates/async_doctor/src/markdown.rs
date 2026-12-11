@@ -172,6 +172,9 @@ fn write_markdown_to(
 }
 
 fn write_env_line(out: &mut impl Write, report: &Report) -> anyhow::Result<()> {
+    if report.scope.status == async_doctor_core::ScopeStatus::Skipped {
+        return Ok(());
+    }
     let env = &report.environment;
     match env.kind {
         EnvironmentKind::None => {

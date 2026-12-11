@@ -35,6 +35,12 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         if self.call_is_in_memory_copyfileobj(qualname, call) {
             return true;
         }
+        if self.call_is_non_disk_stream_reader(qualname, call) {
+            return true;
+        }
+        if call_is_unconnected_ftp_ctor(qualname, call) {
+            return true;
+        }
         let method = qualname
             .rsplit_once('.')
             .map(|(_, m)| m)
@@ -42,6 +48,8 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         match method {
             "acquire" if is_lock_or_semaphore_acquire(qualname) => acquire_is_nonblocking(call),
             "join" if is_thread_join(qualname) => join_timeout_is_zero(call),
+            "shutdown" if is_executor_shutdown(qualname) => executor_shutdown_is_nonblocking(call),
+            "poll" if is_mp_connection_poll(qualname) => mp_connection_poll_is_nonblocking(call),
             "get" | "put" if is_queue_get_or_put(qualname) => {
                 queue_call_is_nonblocking(call)
                     || (method == "put" && self.receiver_is_unbounded_queue(call))
@@ -188,6 +196,61 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             return false;
         };
         self.expr_is_in_memory_buffer(src) && self.expr_is_in_memory_buffer(dst)
+    }
+
+    /// `json.load`, `tomllib.load`, and `csv.reader` take arbitrary file-like
+    /// objects or iterables (`StringIO`, `BytesIO`, `list[str]`, `typing.IO`).
+    /// Prove-only: suppress unless the stream argument is a concrete disk file
+    /// stream (`io.TextIOWrapper`, `BufferedReader`, `BufferedRandom`, `FileIO`,
+    /// `tempfile._TemporaryFileWrapper`) or a direct `open(...)` call.
+    fn call_is_non_disk_stream_reader(&mut self, qualname: &str, call: &ast::ExprCall) -> bool {
+        let is_reader = matches!(qualname, "json.load" | "tomllib.load" | "csv.reader");
+        if !is_reader {
+            return false;
+        }
+        let stream_arg = call.arguments.args.first().or_else(|| {
+            if qualname == "csv.reader" {
+                return None;
+            }
+            call.arguments
+                .keywords
+                .iter()
+                .find(|kw| kw.arg.as_ref().is_some_and(|a| a.as_str() == "fp"))
+                .map(|kw| &kw.value)
+        });
+        let Some(stream) = stream_arg else {
+            return true;
+        };
+        !self.expr_is_concrete_disk_stream(stream)
+    }
+
+    fn expr_is_concrete_disk_stream(&mut self, expr: &Expr) -> bool {
+        if self.expr_is_in_memory_buffer(expr) {
+            return false;
+        }
+        if let Expr::Call(c) = expr
+            && let Some(q) = self.external_qualname(&c.func)
+            && matches!(
+                q.as_str(),
+                "builtins.open" | "io.open" | "pathlib.Path.open" | "pathlib._local.Path.open"
+            )
+        {
+            return true;
+        }
+        self.type_instance_qualname(expr).is_some_and(|ty| {
+            matches!(
+                ty.as_str(),
+                "io.TextIOWrapper"
+                    | "_io.TextIOWrapper"
+                    | "io.BufferedReader"
+                    | "_io.BufferedReader"
+                    | "io.BufferedRandom"
+                    | "_io.BufferedRandom"
+                    | "io.FileIO"
+                    | "_io.FileIO"
+                    | "tempfile._TemporaryFileWrapper"
+            )
+        })
     }
 
     /// Update `nonblocking_fd_vars` for `os.set_blocking(fd, flag)`: only fds
@@ -486,7 +549,73 @@ fn is_lock_or_semaphore_acquire(q: &str) -> bool {
 }
 
 fn is_thread_join(q: &str) -> bool {
-    q.ends_with("Thread.join") || (q.ends_with(".join") && q.contains("Thread"))
+    q.ends_with("Thread.join")
+        || (q.ends_with(".join") && q.contains("Thread"))
+        || q.ends_with("Process.join")
+        || q.ends_with("BaseProcess.join")
+}
+
+fn is_executor_shutdown(q: &str) -> bool {
+    q.starts_with("concurrent.futures.") && q.ends_with(".shutdown")
+}
+
+fn executor_shutdown_is_nonblocking(call: &ast::ExprCall) -> bool {
+    if let Some(arg) = call.arguments.args.first()
+        && expr_is_falsey_blocking_flag(arg)
+    {
+        return true;
+    }
+    call.arguments.keywords.iter().any(|kw| {
+        kw.arg.as_ref().is_some_and(|a| a.as_str() == "wait")
+            && expr_is_falsey_blocking_flag(&kw.value)
+    })
+}
+
+fn is_mp_connection_poll(q: &str) -> bool {
+    q.starts_with("multiprocessing.connection.") && q.ends_with(".poll")
+}
+
+/// `multiprocessing.connection.Connection.poll(timeout=0.0)` defaults to `0.0`
+/// (immediate non-blocking poll); only positive or `None` timeouts block.
+fn mp_connection_poll_is_nonblocking(call: &ast::ExprCall) -> bool {
+    if call.arguments.keywords.iter().any(|kw| kw.arg.is_none()) {
+        return false;
+    }
+    let timeout = call.arguments.args.first().or_else(|| {
+        call.arguments
+            .keywords
+            .iter()
+            .find(|kw| kw.arg.as_ref().is_some_and(|a| a.as_str() == "timeout"))
+            .map(|kw| &kw.value)
+    });
+    match timeout {
+        None => true,
+        Some(expr) => expr_is_zero(expr),
+    }
+}
+
+/// `ftplib.FTP()` / `ftplib.FTP_TLS()` only open a socket when a non-empty
+/// `host` argument is supplied; 0-arg construction performs no network I/O.
+fn call_is_unconnected_ftp_ctor(qualname: &str, call: &ast::ExprCall) -> bool {
+    if !matches!(qualname, "ftplib.FTP" | "ftplib.FTP_TLS") {
+        return false;
+    }
+    if call.arguments.keywords.iter().any(|kw| kw.arg.is_none()) {
+        return false;
+    }
+    let host = call.arguments.args.first().or_else(|| {
+        call.arguments
+            .keywords
+            .iter()
+            .find(|kw| kw.arg.as_ref().is_some_and(|a| a.as_str() == "host"))
+            .map(|kw| &kw.value)
+    });
+    match host {
+        None => true,
+        Some(Expr::StringLiteral(s)) => s.value.to_str().is_empty(),
+        Some(Expr::NoneLiteral(_)) => true,
+        _ => false,
+    }
 }
 
 fn is_queue_get_or_put(q: &str) -> bool {

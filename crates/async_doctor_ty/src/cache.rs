@@ -92,7 +92,14 @@ use serde::{Deserialize, Serialize};
 /// `hashlib.file_digest` (with `BytesIO` suppression), `logging.*FileHandler`
 /// (with `delay=True` suppression), `shutil.which` (`metadata`), disk-backed
 /// `tarfile.TarFile.getmembers`, and updated `dangling-task` resolution text.
-pub const CACHE_SCHEMA_VERSION: u32 = 39;
+/// v40: Round-5 precision & coverage (`concurrent.futures` `as_completed`/
+/// `shutdown`/`__exit__` + post-`wait`/`as_completed` done proofs, `imaplib`/
+/// `poplib`/`HTTPResponse.read` + 0-arg `ftplib.FTP()` skip, `BoolOp` RHS
+/// conditional tagging, `multiprocessing` sync primitives + 2-arg `iter(fn, sentinel)`,
+/// direct `functools.partial` calls, chained lambda `offload-stateful-session`,
+/// `self.<attr>` sync generators, concrete file `__iter__`/`json.load`/`tomllib.load`/
+/// `csv.reader`, `httpx.Client.stream` + sync response `iter_*`).
+pub const CACHE_SCHEMA_VERSION: u32 = 40;
 
 /// Tool version embedded in the cache path (from this crate's Cargo.toml).
 pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");

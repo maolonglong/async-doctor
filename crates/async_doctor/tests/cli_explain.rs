@@ -700,4 +700,41 @@ fn round3_cli_explain_reasons_why_fixes_and_grouped_text_clarity() {
         "test entry why command must carry --include-non-production: {}",
         test_finding["why"]
     );
+
+    // Round-5 CLI ergonomics: `explain candidate:<reason>` works alongside `#<reason>` and `advice:<rule>`.
+    let exp_combo = bin()
+        .args([
+            "explain",
+            "#short-lock",
+            "candidate:metadata",
+            "advice:dangling-task",
+            "--format",
+            "json",
+        ])
+        .output()
+        .expect("explain combo");
+    assert_eq!(
+        exp_combo.status.code(),
+        Some(0),
+        "explain candidate:metadata must succeed: {}",
+        String::from_utf8_lossy(&exp_combo.stderr)
+    );
+    let combo_json: serde_json::Value = serde_json::from_slice(&exp_combo.stdout).unwrap();
+    let reason_ids: Vec<&str> = combo_json["candidateReasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["reason"].as_str())
+        .collect();
+    assert!(reason_ids.contains(&"short-lock") && reason_ids.contains(&"metadata"));
+
+    // Updated docs mention select.select / imaplib (blocking-socket) and to_thread vs ProcessPoolExecutor (slow-kdf).
+    let exp_docs = bin()
+        .args(["explain", "blocking-socket", "slow-kdf"])
+        .output()
+        .expect("explain docs");
+    assert_eq!(exp_docs.status.code(), Some(0));
+    let docs_txt = String::from_utf8_lossy(&exp_docs.stdout);
+    assert!(docs_txt.contains("select.select") && docs_txt.contains("imaplib"));
+    assert!(docs_txt.contains("asyncio.to_thread") && docs_txt.contains("ProcessPoolExecutor"));
 }

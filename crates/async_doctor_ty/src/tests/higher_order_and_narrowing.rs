@@ -111,3 +111,292 @@ fn m3a_inmemory_buffer_not_file_io() {
     let _ = fs::remove_dir_all(&dir);
     let _ = fs::remove_dir_all(&cache);
 }
+
+#[test]
+fn round5_eval_futures_imap_mp_partial_self_gen_and_disk_readers() {
+    let dir = temp_project(&[(
+        "app.py",
+        r#"
+import asyncio
+import concurrent.futures
+import csv
+import ftplib
+import functools
+import http.client
+import imaplib
+import io
+import json
+import multiprocessing as mp
+import queue
+import smtplib
+import time
+import tomllib
+
+
+def _work(x: int) -> int:
+    time.sleep(0.01)
+    return x
+
+
+def _sync_gen():
+    time.sleep(0.01)
+    yield 1
+
+
+async def futures_lifecycle_and_done_proofs() -> list[int]:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
+        f1 = ex.submit(_work, 1)
+        f2 = ex.submit(_work, 2)
+        futs = [f1, f2] if f2 is not None else [f1]
+        concurrent.futures.wait(futs)
+        a = f1.result()
+        b = f2.result()
+    out = [a, b]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex2:
+        fs = [ex2.submit(_work, i) for i in (3, 4)]
+        for fut in concurrent.futures.as_completed(fs):
+            out.append(fut.result())
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    pool.shutdown(wait=True)
+    return out
+
+
+async def futures_nonblocking_shutdown_clean() -> None:
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    pool.shutdown(wait=False)
+
+
+async def imap_smtp_and_short_circuit_branch(flag: bool) -> bool:
+    def _imap() -> bool:
+        with imaplib.IMAP4("127.0.0.1", 143) as c:
+            c.noop()
+            return True
+
+    def _smtp() -> bool:
+        with smtplib.SMTP("127.0.0.1", 25) as c:
+            c.noop()
+            return True
+
+    return (not _imap()) or (not _smtp())
+
+
+async def ftp_zero_arg_clean() -> ftplib.FTP:
+    return ftplib.FTP()
+
+
+async def http_response_read_blocks(resp: http.client.HTTPResponse) -> bytes:
+    return resp.read()
+
+
+async def mp_and_iter_sentinel_block(q: queue.Queue[int | None]) -> list[int]:
+    p1, p2 = mp.Pipe()
+    mq: mp.Queue[int] = mp.Queue()
+    proc = mp.Process(target=_work, args=(1,))
+    p1.send(1)
+    _ = p1.poll(0.05)
+    _ = mq.get(timeout=1.0)
+    proc.join(timeout=1.0)
+    p1.close()
+    p2.close()
+    return [x for x in iter(q.get, None)]
+
+
+async def mp_nonblocking_controls_clean(q: queue.Queue[int]) -> None:
+    p1, p2 = mp.Pipe()
+    proc = mp.Process(target=_work, args=(1,))
+    _ = p1.poll()
+    _ = p1.poll(0)
+    proc.join(0)
+    try:
+        q.get_nowait()
+    except queue.Empty:
+        pass
+    p1.close()
+    p2.close()
+
+
+async def partial_direct_call_blocks() -> int:
+    fn = functools.partial(_work, 1)
+    return fn()
+
+
+async def partial_to_thread_clean() -> int:
+    fn = functools.partial(_work, 1)
+    return await asyncio.to_thread(fn)
+
+
+class StreamBridge:
+    def __init__(self) -> None:
+        self._gen = _sync_gen()
+
+    async def __anext__(self) -> int:
+        return next(self._gen)
+
+
+async def disk_stream_readers_block(
+    tf: io.TextIOWrapper, bf: io.BufferedReader
+) -> tuple[object, object, list[list[str]], list[str]]:
+    a = json.load(tf)
+    b = tomllib.load(bf)
+    c = list(csv.reader(tf))
+    d = [line.strip() for line in tf]
+    return a, b, c, d
+
+
+async def in_memory_readers_clean() -> tuple[object, object, list[list[str]], list[list[str]]]:
+    a = json.load(io.StringIO("{}"))
+    b = tomllib.load(io.BytesIO(b"x = 1\n"))
+    c = list(csv.reader(io.StringIO("a,b\n1,2\n")))
+    d = list(csv.reader(["a,b", "1,2"]))
+    return a, b, c, d
+"#,
+    )]);
+    let report = scan_path(&dir).unwrap();
+    let _ = fs::remove_dir_all(&dir);
+
+    let sinks_for = |entry: &str| -> Vec<&str> {
+        report
+            .findings
+            .iter()
+            .filter(|f| f.entry.name == entry)
+            .filter_map(|f| f.chain.last().map(|s| s.resolution.as_str()))
+            .collect()
+    };
+
+    // 1. concurrent.futures: __exit__, as_completed, wait, shutdown(wait=True) fire;
+    // post-wait / post-as_completed .result() and shutdown(wait=False) stay clean.
+    let fut_sinks = sinks_for("futures_lifecycle_and_done_proofs");
+    for expected in [
+        "concurrent.futures.ThreadPoolExecutor.__exit__",
+        "concurrent.futures.as_completed",
+        "concurrent.futures.wait",
+        "concurrent.futures.ThreadPoolExecutor.shutdown",
+    ] {
+        assert!(
+            fut_sinks.iter().any(|s| s.contains(expected)),
+            "expected {expected} in {fut_sinks:?}"
+        );
+    }
+    assert!(
+        !fut_sinks
+            .iter()
+            .any(|s| s.contains("concurrent.futures.Future.result")),
+        "post-wait / post-as_completed Future.result must not fire: {fut_sinks:?}"
+    );
+    assert!(
+        sinks_for("futures_nonblocking_shutdown_clean").is_empty(),
+        "shutdown(wait=False) must stay clean: {:?}",
+        sinks_for("futures_nonblocking_shutdown_clean")
+    );
+
+    // 2. imaplib + smtplib + short-circuit RHS conditional + 0-arg ftplib.FTP() clean + HTTPResponse.read.
+    let mail_findings: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.entry.name == "imap_smtp_and_short_circuit_branch")
+        .collect();
+    assert!(
+        mail_findings.iter().any(|f| {
+            f.chain
+                .last()
+                .is_some_and(|s| s.resolution.contains("imaplib.IMAP4`"))
+        }),
+        "expected imaplib.IMAP4: {mail_findings:?}"
+    );
+    assert!(
+        mail_findings.iter().any(|f| {
+            f.chain
+                .last()
+                .is_some_and(|s| s.resolution.contains("imaplib.IMAP4.noop"))
+        }),
+        "expected imaplib.IMAP4.noop: {mail_findings:?}"
+    );
+    let smtp_finding = mail_findings
+        .iter()
+        .find(|f| {
+            f.chain
+                .last()
+                .is_some_and(|s| s.resolution.contains("smtplib.SMTP`"))
+        })
+        .expect("smtplib.SMTP finding");
+    assert!(
+        smtp_finding.conditions.iter().any(|c| c == "async-branch")
+            && !smtp_finding.conditions.iter().any(|c| c == "all-paths"),
+        "short-circuit RHS must be async-branch, not all-paths: {:?}",
+        smtp_finding.conditions
+    );
+    assert!(
+        sinks_for("ftp_zero_arg_clean").is_empty(),
+        "0-arg ftplib.FTP() must stay clean: {:?}",
+        sinks_for("ftp_zero_arg_clean")
+    );
+    assert!(
+        sinks_for("http_response_read_blocks")
+            .iter()
+            .any(|s| s.contains("http.client.HTTPResponse.read")),
+        "HTTPResponse.read must fire: {:?}",
+        sinks_for("http_response_read_blocks")
+    );
+
+    // 3. multiprocessing + 2-arg iter(q.get, None), with non-blocking controls clean.
+    let mp_sinks = sinks_for("mp_and_iter_sentinel_block");
+    for expected in [
+        "multiprocessing.process.BaseProcess.join",
+        "multiprocessing.connection.Connection.send",
+        "multiprocessing.connection.Connection.poll",
+        "multiprocessing.queues.Queue.get",
+        "queue.Queue.get",
+    ] {
+        assert!(
+            mp_sinks.iter().any(|s| s.contains(expected)),
+            "expected {expected} in {mp_sinks:?}"
+        );
+    }
+    assert!(
+        sinks_for("mp_nonblocking_controls_clean").is_empty(),
+        "nonblocking mp/queue controls must stay clean: {:?}",
+        sinks_for("mp_nonblocking_controls_clean")
+    );
+
+    // 4. functools.partial direct call fires while to_thread(partial) stays clean.
+    assert!(
+        sinks_for("partial_direct_call_blocks")
+            .iter()
+            .any(|s| s.contains("time.sleep")),
+        "direct partial call must trace to time.sleep: {:?}",
+        sinks_for("partial_direct_call_blocks")
+    );
+    assert!(
+        sinks_for("partial_to_thread_clean").is_empty(),
+        "to_thread(partial) must stay clean: {:?}",
+        sinks_for("partial_to_thread_clean")
+    );
+
+    // 5. self._gen sync generator consumed in async __anext__.
+    assert!(
+        sinks_for("StreamBridge.__anext__")
+            .iter()
+            .any(|s| s.contains("time.sleep")),
+        "next(self._gen) must trace into _sync_gen: {:?}",
+        sinks_for("StreamBridge.__anext__")
+    );
+
+    // 6. Disk stream readers fire while in-memory readers stay clean.
+    let reader_sinks = sinks_for("disk_stream_readers_block");
+    for expected in [
+        "json.load",
+        "tomllib.load",
+        "csv.reader",
+        "io.TextIOWrapper.__iter__",
+    ] {
+        assert!(
+            reader_sinks.iter().any(|s| s.contains(expected)),
+            "expected {expected} in {reader_sinks:?}"
+        );
+    }
+    assert!(
+        sinks_for("in_memory_readers_clean").is_empty(),
+        "in-memory StringIO/BytesIO/list readers must stay clean: {:?}",
+        sinks_for("in_memory_readers_clean")
+    );
+}

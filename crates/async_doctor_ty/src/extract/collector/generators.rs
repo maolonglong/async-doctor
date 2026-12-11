@@ -54,12 +54,16 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     /// inline `await to_thread(sync_gen, ...)` is also followed because the
     /// offload only constructed the generator object, not its iteration steps.
     pub(super) fn consume_named_generator(&mut self, expr: &Expr, exhausts: bool) {
-        if !matches!(expr, Expr::Name(_) | Expr::Await(_))
+        if !matches!(expr, Expr::Name(_) | Expr::Await(_) | Expr::Attribute(_))
             || self.locals.current_fn.is_none()
             || self.depths.dead > 0
             || self.in_lambda
             || self.depths.off_loop_thread > 0
         {
+            return;
+        }
+        if let Expr::Attribute(attr) = expr {
+            self.consume_self_attr_generator(attr);
             return;
         }
         if let Some(source) = self.follow_generator_source(expr, expr.range(), 8, true)
@@ -68,6 +72,50 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             && self.depths.loop_ == 0
         {
             self.locals.exhausted_generators.insert(source);
+        }
+    }
+
+    /// Resolve `self.<attr>` (e.g. `self._gen = sync_gen(...)` in `__init__`,
+    /// consumed by `next(self._gen)` inside `async def __anext__`). Prove-only:
+    /// every non-`None` assignment to `self.<attr>` in the enclosing class must
+    /// produce a sync project generator.
+    fn consume_self_attr_generator(&mut self, attr: &ast::ExprAttribute) {
+        let Expr::Name(recv) = attr.value.as_ref() else {
+            return;
+        };
+        let Some(first_param) = self.locals.param_names.first().map(String::as_str) else {
+            return;
+        };
+        if recv.id.as_str() != first_param || !matches!(first_param, "self" | "cls") {
+            return;
+        }
+        let Some(&class_def) = self.class_def_stack.last() else {
+            return;
+        };
+        let attr_name = attr.attr.as_str();
+        let mut rhs_exprs: Vec<&'a Expr> = Vec::new();
+        for stmt in &class_def.body {
+            if let ast::Stmt::FunctionDef(method) = stmt {
+                collect_self_attr_assigns(&method.body, first_param, attr_name, &mut rhs_exprs);
+            }
+        }
+        let non_none: Vec<&'a Expr> = rhs_exprs
+            .into_iter()
+            .filter(|e| !matches!(e, Expr::NoneLiteral(_)))
+            .collect();
+        if non_none.is_empty() {
+            return;
+        }
+        // Prove-only: every non-None assignment to `self.<attr>` in this class
+        // must resolve to a sync project generator before recording any edge.
+        if !non_none.iter().all(|rhs| {
+            self.follow_generator_source(rhs, attr.range(), 8, false)
+                .is_some()
+        }) {
+            return;
+        }
+        for rhs in non_none {
+            let _ = self.follow_generator_source(rhs, attr.range(), 8, true);
         }
     }
 
@@ -209,5 +257,58 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             );
         }
         Some(expr.range())
+    }
+}
+
+fn collect_self_attr_assigns<'a>(
+    stmts: &'a [ast::Stmt],
+    recv_name: &str,
+    attr_name: &str,
+    out: &mut Vec<&'a Expr>,
+) {
+    for stmt in stmts {
+        match stmt {
+            ast::Stmt::Assign(a) => {
+                for t in &a.targets {
+                    if matches!(
+                        t,
+                        Expr::Attribute(at)
+                            if at.attr.as_str() == attr_name
+                                && matches!(at.value.as_ref(), Expr::Name(n) if n.id.as_str() == recv_name)
+                    ) {
+                        out.push(a.value.as_ref());
+                    }
+                }
+            }
+            ast::Stmt::AnnAssign(a) => {
+                if let Some(val) = a.value.as_deref()
+                    && matches!(
+                        a.target.as_ref(),
+                        Expr::Attribute(at)
+                            if at.attr.as_str() == attr_name
+                                && matches!(at.value.as_ref(), Expr::Name(n) if n.id.as_str() == recv_name)
+                    )
+                {
+                    out.push(val);
+                }
+            }
+            ast::Stmt::If(s) => {
+                collect_self_attr_assigns(&s.body, recv_name, attr_name, out);
+                for c in &s.elif_else_clauses {
+                    collect_self_attr_assigns(&c.body, recv_name, attr_name, out);
+                }
+            }
+            ast::Stmt::With(s) => collect_self_attr_assigns(&s.body, recv_name, attr_name, out),
+            ast::Stmt::Try(s) => {
+                collect_self_attr_assigns(&s.body, recv_name, attr_name, out);
+                for h in &s.handlers {
+                    let ast::ExceptHandler::ExceptHandler(h) = h;
+                    collect_self_attr_assigns(&h.body, recv_name, attr_name, out);
+                }
+                collect_self_attr_assigns(&s.orelse, recv_name, attr_name, out);
+                collect_self_attr_assigns(&s.finalbody, recv_name, attr_name, out);
+            }
+            _ => {}
+        }
     }
 }
