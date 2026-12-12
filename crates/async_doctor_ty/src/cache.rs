@@ -118,7 +118,8 @@ use serde::{Deserialize, Serialize};
 /// short-circuit evaluation, deferred I/O, post-wait completion proofs, and
 /// literal defaults for guard-aware call path selection.
 /// v47: key external super calls by the defining method rather than the proxy.
-pub const CACHE_SCHEMA_VERSION: u32 = 47;
+/// v48: recognize platform subprocess probes and skip disabled executable checks.
+pub const CACHE_SCHEMA_VERSION: u32 = 48;
 
 /// Tool version embedded in the cache path (from this crate's Cargo.toml).
 pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");

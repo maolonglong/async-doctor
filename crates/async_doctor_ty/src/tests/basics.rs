@@ -214,6 +214,62 @@ fn subprocess_run_sink() {
 }
 
 #[test]
+fn platform_subprocesses_depend_on_runtime_and_cache() {
+    let dir = temp_project(&[(
+        "headers.py",
+        r#"import asyncio
+import platform
+from functools import lru_cache
+from platform import architecture as arch
+
+def bitness():
+    return arch()[0]
+
+@lru_cache(maxsize=None)
+def headers(version):
+    return version, bitness()
+
+class Client:
+    @property
+    def default_headers(self):
+        return headers('v1')
+
+    async def request(self):
+        return self.default_headers
+
+async def inspect_runtime(path):
+    return arch(executable=path), platform.processor(), platform.platform()
+
+async def no_probe():
+    arch('')
+    arch(executable='')
+    arch(bits='64bit', executable=None)
+    platform.system()
+    platform.machine()
+    platform.uname()
+    await asyncio.to_thread(arch)
+"#,
+    )]);
+    let report = scan_path(&dir).unwrap();
+    assert!(report.findings.is_empty(), "{:?}", report.findings);
+    assert_eq!(report.exit_code(), 0);
+    assert_eq!(report.candidates.len(), 4, "{:?}", report.candidates);
+    for c in &report.candidates {
+        assert_eq!(c.rule, "blocking-subprocess");
+        assert!(c.fix.hint.is_empty());
+        match c.entry.name.as_str() {
+            "Client.request" => {
+                assert_eq!(c.reason, "cache-miss-dependent");
+                assert_eq!(c.chain.last().unwrap().text, "arch()");
+            }
+            "inspect_runtime" => assert_eq!(c.reason, "platform-probe"),
+            _ => panic!("unexpected platform probe: {c:?}"),
+        }
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn pathlib_read_text_sink() {
     let dir = temp_project(&[(
         "pathio.py",

@@ -78,7 +78,9 @@ cannot make progress on that loop during the wait.",
         body: "\
 Waiting on a child process from the event-loop thread prevents other tasks from\n\
 running for the duration of that blocking wait. The delay depends on the child's\n\
-state and the operation being performed.",
+state and the operation being performed. `platform.architecture`, `platform.processor`\n\
+and `platform.platform` are candidates only: the OS, arguments and cache state\n\
+determine whether Python runs `file` or `uname`. See `async-doctor explain platform-probe`.",
         fix: "",
         check: "\
 - Expected child duration and output volume.\n\

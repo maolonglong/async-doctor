@@ -113,6 +113,7 @@ construction itself is not a finding).
 
 **Notes:**
 
+- `platform-probe` candidates: on Linux, CPython can run `file` on each `platform.architecture()` call (unless `executable` is falsy) or `uname` on a cold `platform.processor()` / `platform.platform()` call. Check the target OS and compare cold and warm requests.
 - `os.waitpid` whose options argument resolves to `os.WNOHANG` /
   `posix.WNOHANG` (including `from os import WNOHANG` and flags inside a `|`
   mask, positional or `options=`) polls instead of waiting and stays clean.

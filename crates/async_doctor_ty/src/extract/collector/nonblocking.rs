@@ -29,6 +29,15 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         if self.call_is_wnohang_waitpid(qualname, call) {
             return true;
         }
+        // Omitting executable uses sys.executable; an explicit falsy value skips `file`.
+        if qualname == "platform.architecture"
+            && let Some(arg) = call.arguments.find_argument("executable", 0)
+        {
+            let value = arg.value();
+            return matches!(value, Expr::NoneLiteral(_))
+                || matches!(value, Expr::StringLiteral(s) if s.value.to_str().is_empty())
+                || expr_is_falsey_blocking_flag(value);
+        }
         if self.call_is_nonblocking_fd_op(qualname, call) {
             return true;
         }

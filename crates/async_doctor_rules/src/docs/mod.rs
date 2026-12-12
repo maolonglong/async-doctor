@@ -277,6 +277,13 @@ pub static CANDIDATE_REASON_DOCS: &[CandidateReasonDoc] = &[
         body: "Reported as a candidate (omitted from exit status) because thread startup is usually brief, though under CPU/GIL contention or repeated per-request spawns it stalls the event loop. Prefer reusing a pool (`asyncio.to_thread` / `ThreadPoolExecutor`) or offloading thread startup when spawning per request.",
     },
     CandidateReasonDoc {
+        reason: "platform-probe",
+        title: "Platform detection may wait for a subprocess",
+        rules: &["blocking-subprocess"],
+        summary: "On Linux, CPython can run `file` for `platform.architecture()` and `uname` for `platform.processor()` or `platform.platform()`.",
+        body: "Check the deployed OS and Python version. A falsey executable skips `file`; the default can run it on every call. Processor information can be cached. Compare subprocess launches on the event-loop thread in a fresh process and on a repeat request before changing shared initialization.",
+    },
+    CandidateReasonDoc {
         reason: "cache-miss-dependent",
         title: "Blocking IO on a cache miss",
         rules: &[
@@ -284,6 +291,7 @@ pub static CANDIDATE_REASON_DOCS: &[CandidateReasonDoc] = &[
             "blocking-http",
             "blocking-db",
             "blocking-socket",
+            "blocking-subprocess",
         ],
         summary: "A cache decorator or a storage check guards the blocking operation.",
         body: "Check whether the value survives across requests. The scanner recognizes `functools.cache`, `functools.lru_cache`, shared bindings and a missing slot filled on the miss path. Cold misses can still stall the loop. Consider preloading or offloading the miss path when that happens.",

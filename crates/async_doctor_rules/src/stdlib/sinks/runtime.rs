@@ -20,6 +20,21 @@ pub(super) const RUNTIME_SINKS: &[BuiltinSink] = &[
     BuiltinSink::finding("os.system", RULE_BLOCKING_SUBPROCESS),
     BuiltinSink::finding("os.popen", RULE_BLOCKING_SUBPROCESS),
     BuiltinSink::finding("os.waitpid", RULE_BLOCKING_SUBPROCESS),
+    BuiltinSink::candidate(
+        "platform.architecture",
+        RULE_BLOCKING_SUBPROCESS,
+        "platform-probe",
+    ),
+    BuiltinSink::candidate(
+        "platform.processor",
+        RULE_BLOCKING_SUBPROCESS,
+        "platform-probe",
+    ),
+    BuiltinSink::candidate(
+        "platform.platform",
+        RULE_BLOCKING_SUBPROCESS,
+        "platform-probe",
+    ),
     // --- threading / queue / concurrent.futures ---
     BuiltinSink::finding("threading.Lock.acquire", RULE_BLOCKING_LOCK),
     BuiltinSink::finding("threading.RLock.acquire", RULE_BLOCKING_LOCK),
