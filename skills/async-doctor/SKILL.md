@@ -5,35 +5,42 @@ description: >-
   with async-doctor. Use for async audits, slow FastAPI or asyncio requests,
   hangs under concurrency, never-awaited warnings, or after editing async Python.
   Skip sync-only code and general lint or type checks.
-version: "2.3.0"
+version: "2.4.1"
 ---
 
 # async-doctor
 
-## Pick the scope before scanning
+A finding proves a static path, not the cause of a stall. For a review, report evidence without editing.
 
-Run from the project root with its virtualenv active or pass `--python <venv>`. If the binary is missing, use `uvx async-doctor` for the same commands.
+For a symptom fix, reproduce the reported behavior under the project's normal usage first. If failure requires an extra assumption about concurrency or resource lifetime, verify that usage against the user's report or the project's contract before editing. Otherwise report it separately and leave the code unchanged.
 
-- Existing symptom: run `async-doctor --json .` before editing. `--changed` can hide the failing path on a clean checkout.
-- After an edit: run `async-doctor --changed .` for a diff check. To verify a fix, also repeat the original scan with the same binary, root and Python environment.
-- Full audit or multi-file fix pass: run `async-doctor playbook` for the triage workflow.
+## Choose the first query
 
-## Read the evidence, including on exit 0
+Run from the project root with its virtualenv active or pass `--python <venv>`. Use `uvx async-doctor` if the binary is missing. Include `--include-non-production` for entries in tests, scripts or examples.
 
-By default a scan exits `1` for findings or unused suppressions and `0` otherwise. `--fail-on none` makes both exit `0`. Exit `2` is a tool error. A score of 100 can still include candidates.
+- Known async entry or call site: run `async-doctor why FILE:LINE --path . --json`. It matches exact locations and exits 0 even without matches. If the symptom remains unexplained, widen to a full scan.
+- Unknown path: run `async-doctor --json --fail-on none .` into a temporary file. Filter the full report by entry and chain before limiting output. `--max-findings` can hide the relevant candidate.
+- Diff review: run `async-doctor --changed --json .`. This shows related paths, not necessarily new ones. `scope.status=skipped` means nothing ran; `full-fallback` means full results.
+- Full audit or multi-file fix pass: run `async-doctor playbook`.
 
-- Check `scope.status`: `skipped` means nothing ran; `full-fallback` means the diff was unavailable and the scan covered the full root. Confirm the target is in scope. Tests, scripts and other non-production entries need `--include-non-production`.
-- If `complete` is false, inspect `skipped`. Check `environment` for `unresolvedThirdParty`, `limitedInferenceFiles` and `followBudgetSkipped` even on complete scans. Rerun with missing project dependencies when available.
-- Inspect `findings`, `candidates` and `advice` along the symptom's call path. Candidates and advice need independent evidence. For example, a `short-lock` candidate warrants checking who shares the lock and whether the holder suspends.
+If the chain stops at a dynamic callback, run `why FILE:LINE --path . --json --show-unresolved` at the call site and trace the argument supplied by the caller.
 
-## Decide what to change
+Exit 2 means a tool error. Read the report on 0 and 1: findings or unused suppressions normally exit 1, but `--fail-on none` returns 0.
 
-Copy `rule` from the report, e.g. `async-doctor explain blocking-lock short-lock`. Include only `reason` IDs listed by `async-doctor explain` without arguments. For an unclear chain, run its `why` command with the same root and environment. `why` applies inline suppressions and exits `0` even for no matches.
+## Test the suspected mechanism
 
-- `local-fix`: follow a nonempty `fix.hint` only on the same object inside an existing `async def`. An empty hint leaves the repair decision open.
+Inspect `findings`, `candidates` and `advice` on the target path. Candidates and advice need independent evidence. For `short-lock`, check whether callers share the lock and whether the holder suspends. Reproduce contention before changing synchronization.
+
+Read `why`'s `rules` or run `async-doctor explain` with rule IDs from the report. An empty `fix.hint` leaves the repair open.
+
+- `local-fix`: apply a nonempty hint only to the same object inside an existing `async def`.
 - `guided-tradeoff`: check sync callers, framework execution, thread affinity and resource lifetime before changing APIs or offloading work.
 - `report-only`: establish intent first. Awaiting background work changes latency, cancellation and error propagation.
 
-For a review, report the evidence without editing. For a fix, test the symptom and preserve safe callers. Leave uncertain cases visible and state the decision needed. Add an inline ignore only for an approved exception.
+After a fix, repeat the symptom test and the original query with the same binary, root and Python environment. Compare the affected chains, not the score. If lines moved, relocate the call. Add an inline ignore only for an approved exception.
 
-Report the affected path, what the scan showed and what the test demonstrated. Include remaining coverage gaps (such as the unresolved module count) and whether they affect that path. A narrower scan cannot clear the whole project.
+## Report the path and the limits
+
+Separate static evidence from observed behavior. Limit conclusions to the paths checked.
+
+If the scan skipped work or has limits, include **Coverage: what was missed; impact on this path and why** in the final answer. Check `skipped`, `environment.limitedInferenceFiles`, `environment.followBudgetSkipped` and `environment.unresolvedThirdParty` even when `complete` is true. Give the unresolved module count from `unresolvedThirdParty`; the name list is capped. If relevance is unknown, say what remains unverified.

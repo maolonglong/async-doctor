@@ -219,9 +219,10 @@ async-doctor install-skill --path .
 npx skills add maolonglong/async-doctor
 ```
 
-The skill routes agents: `--json .` for existing symptoms, `--changed` for
-diff checks, `async-doctor playbook` for full audits, and `explain` / `why`
-for rule boundaries and evidence at a site. The playbook and
+The skill starts with `why FILE:LINE --json` for a known entry or call site
+and a full JSON scan when the path is unknown or the symptom remains unexplained.
+It uses `--changed` for diff reviews and `async-doctor playbook` for full audits.
+After a fix, the agent repeats the original query and symptom test. The playbook and
 rule guidance ship inside the binary, so they always match the scanner version.
 `.agents/skills/async-doctor/SKILL.md` and the `.claude/skills/async-doctor`
 symlink cover Claude Code, Codex, Cursor, and OpenCode.

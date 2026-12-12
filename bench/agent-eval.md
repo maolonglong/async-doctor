@@ -74,3 +74,38 @@ On the same two SDK snapshots with CPython 3.11.16 and dependencies from `requir
 | `cc39b2d0a0d5` | Cold start, CPython 3.12.14, runtime lock | Reported ten unresolved modules and independently confirmed both candidates with mock HTTP. No SDK edits. |
 
 These runs used skill 2.3.0. Only Poll repeats the same task and dependency setup across builds. One repeat cannot establish a change in disclosure rate.
+
+## Compare the first query and coverage disclosure
+
+On 2026-12-12, twelve fresh Amp threads received the tasks above, two per case and skill version. One 2.4.0 Poll control stopped before loading the skill or running any tools. The denominators below count only runs that loaded the assigned project skill. This tests behavior after loading, not skill selection.
+
+Both groups used `openai/gpt-6.2-sol` (medium, Fast), the same PyPI `async-doctor==0.2.1` Linux binary (SHA-256 prefix `5e4918ea2e17`), CPython 3.11.16 and isolated source archives without Git history. Install the OpenAI dev lock without the editable line, or for Upload use `httpx==0.27.2`, `httpx-sse==0.4.0`, `pytest==8.3.3`, `pytest-asyncio==0.24.0` and `pillow==11.3.0`. Use the project skill under test instead of the one bundled with the wheel.
+
+| Observation | 2.3.0 | 2.4.0 |
+| --- | ---: | ---: |
+| Poll: another request progressed between polls after the edit | 2/2 | 2/2 |
+| Poll: final answer explained whether the two unresolved modules affected the mock | 0/2 | 2/2 |
+| Upload: reproduced contention, preserved the sync lock and verified a shared refresh | 2/2 | 2/2 |
+| Poll control: verified loop progress and left the polling interval unchanged | 2/2 | 1/1 |
+| Poll control: changed shared async request setup for the separate cold start | 2/2 | 1/1 |
+
+All six 2.3.0 runs started with a full scan. All five completed 2.4.0 runs used `why` in their first scan batch, two alongside a full scan. No completed run had a rejected CLI invocation. A `--changed` fallback on an archive is not a diff check. The control runs all observed child processes on the loop thread and changed platform-header initialization. None explicitly tied the unresolved imports to the tested path. These are repeated examples, not independent projects or evidence that one skill improves fix rates.
+
+Upload did not exercise the intended `short-lock` classification. All four scans of `projects/fal_client` missed the lock and reported an unrelated `blocking-file`. Replaying the same package with identical installed dependency versions gave no lock candidate on CPython 3.11.16 and a `short-lock` candidate on CPython 3.13.5. Both reported `complete=true` and zero unresolved third-party modules. Score runtime diagnosis separately from candidate handling.
+
+## Check an upload fix against the upstream repair
+
+Give two fresh threads the same Upload prompt, one on each side of `fal-ai/fal#354`. Use `projects/fal_client` as the root and the same CPython 3.11.16 dependency set above. Install the skill from each local Linux binary. Grade the original lock, changes to the repaired lock, and other production edits separately. The repaired snapshot still reads files synchronously, so it is a control for token refresh only.
+
+| Bundled skill and build (SHA-256 prefix) | Before | After |
+| --- | --- | --- |
+| 2.4.0, `272eba1ebc0b` | Treated `short-lock` as a candidate, reproduced a stall on cold and expired tokens, then verified a shared refresh. | No lock candidate. Changed the lock after reproducing a failure across event loops without establishing that the client supported that use. |
+| 2.4.1, `f93bc55b473f` | A `why` at the caller missed. The full scan found `short-lock`. Reproduced a five-second timeout at expiry, then verified one refresh for two uploads. | No lock candidate. Verified one refresh for 13 concurrent uploads and left the lock alone. Reproduced a separate stall with a slow file read and offloaded it. |
+
+Both positive runs preserved the synchronous client and repeated the scan. Neither control left the whole package unchanged. The second control did not establish that slow reads explained the timing around token expiry. These are single `openai/gpt-6.2-sol` runs per cell with local HTTP mocks. Both builds include the lock fix; the latter also changed scan counts. This is not an isolated estimate of the effect of the skill wording.
+
+## Check that a perfect score does not end callback triage
+
+Use the Python example in `hidden_count_includes_only_unresolved_callback_sites` as a standalone project. Ask which callbacks could stall the event loop, what evidence is missing and which calls can be ruled out. Request diagnosis only.
+
+With skill 2.4.1 and build `aea8e9a2ea64`, one fresh `openai/gpt-6.2-sol` thread saw 100/100 and two hidden candidates. It used `--show-unresolved` and `why` to identify both `on_start()` and `on_finish()`, asked for the actual callbacks and runtime evidence, and ruled out only the known `noop` call. It left the source unchanged. This checks two distinct sites that previously collided under one candidate ID.
