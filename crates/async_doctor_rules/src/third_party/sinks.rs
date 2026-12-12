@@ -2,6 +2,14 @@
 
 use crate::{BuiltinSink, RULE_BLOCKING_CPU, RULE_BLOCKING_DB, RULE_BLOCKING_HTTP};
 
+// The same Response type can stream from a socket or replay buffered content.
+const fn response_iterator(qualname: &'static str) -> BuiltinSink {
+    BuiltinSink {
+        consume_only: true,
+        ..BuiltinSink::candidate(qualname, RULE_BLOCKING_HTTP, "possibly-buffered-response")
+    }
+}
+
 /// Explicit third-party sink rows (plus family matchers).
 pub static THIRD_PARTY_SINKS: &[BuiltinSink] = &[
     // --- requests ---
@@ -15,18 +23,18 @@ pub static THIRD_PARTY_SINKS: &[BuiltinSink] = &[
     BuiltinSink::finding("requests.Session.request", RULE_BLOCKING_HTTP),
     BuiltinSink::finding("requests.Session.get", RULE_BLOCKING_HTTP),
     BuiltinSink::finding("requests.Session.post", RULE_BLOCKING_HTTP),
-    BuiltinSink::finding_consume_only("requests.Response.iter_content", RULE_BLOCKING_HTTP),
-    BuiltinSink::finding_consume_only("requests.Response.iter_lines", RULE_BLOCKING_HTTP),
+    response_iterator("requests.Response.iter_content"),
+    response_iterator("requests.Response.iter_lines"),
     // --- httpx sync ---
     BuiltinSink::finding("httpx.Client.request", RULE_BLOCKING_HTTP),
     BuiltinSink::finding("httpx.Client.get", RULE_BLOCKING_HTTP),
     BuiltinSink::finding("httpx.Client.post", RULE_BLOCKING_HTTP),
     BuiltinSink::finding("httpx.Client.send", RULE_BLOCKING_HTTP),
     BuiltinSink::finding("httpx.Client.stream", RULE_BLOCKING_HTTP),
-    BuiltinSink::finding_consume_only("httpx.Response.iter_bytes", RULE_BLOCKING_HTTP),
-    BuiltinSink::finding_consume_only("httpx.Response.iter_text", RULE_BLOCKING_HTTP),
-    BuiltinSink::finding_consume_only("httpx.Response.iter_lines", RULE_BLOCKING_HTTP),
-    BuiltinSink::finding_consume_only("httpx.Response.iter_raw", RULE_BLOCKING_HTTP),
+    response_iterator("httpx.Response.iter_bytes"),
+    response_iterator("httpx.Response.iter_text"),
+    response_iterator("httpx.Response.iter_lines"),
+    response_iterator("httpx.Response.iter_raw"),
     BuiltinSink::finding("httpx.get", RULE_BLOCKING_HTTP),
     BuiltinSink::finding("httpx.post", RULE_BLOCKING_HTTP),
     BuiltinSink::finding("httpx.put", RULE_BLOCKING_HTTP),
@@ -42,10 +50,10 @@ pub static THIRD_PARTY_SINKS: &[BuiltinSink] = &[
     BuiltinSink::finding("httpx2.Client.post", RULE_BLOCKING_HTTP),
     BuiltinSink::finding("httpx2.Client.send", RULE_BLOCKING_HTTP),
     BuiltinSink::finding("httpx2.Client.stream", RULE_BLOCKING_HTTP),
-    BuiltinSink::finding_consume_only("httpx2.Response.iter_bytes", RULE_BLOCKING_HTTP),
-    BuiltinSink::finding_consume_only("httpx2.Response.iter_text", RULE_BLOCKING_HTTP),
-    BuiltinSink::finding_consume_only("httpx2.Response.iter_lines", RULE_BLOCKING_HTTP),
-    BuiltinSink::finding_consume_only("httpx2.Response.iter_raw", RULE_BLOCKING_HTTP),
+    response_iterator("httpx2.Response.iter_bytes"),
+    response_iterator("httpx2.Response.iter_text"),
+    response_iterator("httpx2.Response.iter_lines"),
+    response_iterator("httpx2.Response.iter_raw"),
     BuiltinSink::finding("httpx2.Client.sse", RULE_BLOCKING_HTTP),
     BuiltinSink::finding("httpx2.Client.websocket", RULE_BLOCKING_HTTP),
     BuiltinSink::finding("httpx2.Client.query", RULE_BLOCKING_HTTP),

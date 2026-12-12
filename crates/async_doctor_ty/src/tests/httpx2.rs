@@ -227,6 +227,7 @@ fn httpx2_sync_findings_and_async_clean() {
             "\n",
             "async def good_async_client(c: httpx2.AsyncClient):\n",
             "    r = await c.get('https://example.com')\n",
+            "    list(r.iter_bytes())\n",
             "    q = await c.query('https://example.com')\n",
             "    async with c.sse('https://example.com/events') as src:\n",
             "        async for _ev in src:\n",
@@ -283,6 +284,14 @@ fn httpx2_sync_findings_and_async_clean() {
             "unexpected finding for {clean}: {entries:?}"
         );
     }
+    assert!(
+        report
+            .candidates
+            .iter()
+            .any(|c| c.entry.name == "good_async_client"
+                && c.reason == "possibly-buffered-response"
+                && c.rule == "blocking-http")
+    );
     let _ = fs::remove_dir_all(&cache);
 }
 

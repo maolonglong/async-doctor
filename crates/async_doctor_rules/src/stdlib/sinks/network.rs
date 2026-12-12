@@ -110,7 +110,7 @@ pub(super) const NETWORK_SINKS: &[BuiltinSink] = &[
     BuiltinSink::finding("ftplib.FTP.sendcmd", RULE_BLOCKING_SOCKET),
     BuiltinSink::finding("ftplib.FTP.nlst", RULE_BLOCKING_SOCKET),
     BuiltinSink::finding("ftplib.FTP.dir", RULE_BLOCKING_SOCKET),
-    BuiltinSink::finding("ftplib.FTP.mlsd", RULE_BLOCKING_SOCKET),
+    BuiltinSink::finding_consume_only("ftplib.FTP.mlsd", RULE_BLOCKING_SOCKET),
     BuiltinSink::finding("ftplib.FTP.cwd", RULE_BLOCKING_SOCKET),
     BuiltinSink::finding("ftplib.FTP.mkd", RULE_BLOCKING_SOCKET),
     BuiltinSink::finding("ftplib.FTP.rmd", RULE_BLOCKING_SOCKET),

@@ -89,6 +89,7 @@ fn httpx_module_verbs_and_stream_match_sinks_and_twins() {
             .unwrap_or_else(|| panic!("expected sink for {stream_q}"));
         assert_eq!(hit.rule, RULE_BLOCKING_HTTP);
         assert!(hit.consume_only, "{stream_q} must be consume_only");
+        assert!(hit.candidate_only, "{stream_q} may replay buffered data");
     }
     for async_q in [
         "httpx.AsyncClient.put",

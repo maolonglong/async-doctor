@@ -184,6 +184,14 @@ async def ftp_zero_arg_clean() -> ftplib.FTP:
     return ftplib.FTP()
 
 
+async def ftp_deferred(ftp: ftplib.FTP):
+    return await asyncio.to_thread(list, ftp.mlsd())
+
+
+async def ftp_consumed(ftp: ftplib.FTP):
+    return list(ftp.mlsd())
+
+
 async def http_response_read_blocks(resp: http.client.HTTPResponse) -> bytes:
     return resp.read()
 
@@ -329,6 +337,12 @@ async def in_memory_readers_clean() -> tuple[object, object, list[list[str]], li
         sinks_for("ftp_zero_arg_clean").is_empty(),
         "0-arg ftplib.FTP() must stay clean: {:?}",
         sinks_for("ftp_zero_arg_clean")
+    );
+    assert!(sinks_for("ftp_deferred").is_empty());
+    assert!(
+        sinks_for("ftp_consumed")
+            .iter()
+            .any(|s| s.contains("ftplib.FTP.mlsd"))
     );
     assert!(
         sinks_for("http_response_read_blocks")

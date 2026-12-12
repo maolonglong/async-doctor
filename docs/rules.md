@@ -53,7 +53,9 @@ Sync socket IO (`recv*`, `send*`, `sendfile`), `select.select` on sockets or
 pipe fds, blocking DNS (`getaddrinfo`, `gethostbyname*`, `gethostbyaddr`,
 `getnameinfo`, `getfqdn`), `SSLContext.wrap_socket` / `SSLSocket` handshakes
 and reads/writes, or sync `smtplib` / `imaplib` / `poplib` / `ftplib` clients
-on the loop thread (0-arg `ftplib.FTP()` without a host stays clean). Passing a
+on the loop thread (0-arg `ftplib.FTP()` without a host stays clean).
+`FTP.mlsd()` returns a generator: `list(ftp.mlsd())` consumes it on the loop,
+while `await asyncio.to_thread(list, ftp.mlsd())` consumes it on a worker. Passing a
 literal non-IP hostname tuple (e.g. `("localhost", port)`) to non-blocking
 `sock.sendto` / `connect` or `loop.sock_sendto` also reports because CPython
 resolves it synchronously on the event loop.
@@ -67,6 +69,10 @@ Sync HTTP, RPC, messaging, and cloud/AI/vector SDKs (`urllib`, `http.client`,
 
 **Notes:**
 
+- Consuming a synchronous `httpx` / `httpx2` or `requests` response iterator
+  (`iter_bytes`, `iter_content`, `iter_lines`, etc.) yields a candidate with
+  reason `possibly-buffered-response`: the response type alone cannot establish
+  a network read. Sync requests and `Client.stream` are checked separately.
 - Non-IO client methods do not report: `httpx.Client.build_request` /
   `httpx2.Client.build_request` only build a `Request` object,
   `httpx.Client.mount` / `httpx2.Client.mount` register transports,

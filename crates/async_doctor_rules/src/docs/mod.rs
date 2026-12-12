@@ -228,6 +228,13 @@ impl CandidateReasonDoc {
 /// Candidate downgrade reasons that `explain` can look up directly.
 pub static CANDIDATE_REASON_DOCS: &[CandidateReasonDoc] = &[
     CandidateReasonDoc {
+        reason: "possibly-buffered-response",
+        title: "Synchronous response iteration",
+        rules: &["blocking-http"],
+        summary: "A response iterator can read a live stream or replay bytes already held in memory.",
+        body: "Check how the response was opened and whether the body has already been read. Consuming a live synchronous stream may wait on the network; iterating a buffered body does not prove network I/O. The synchronous request itself is checked separately.",
+    },
+    CandidateReasonDoc {
         reason: "import-cold-load",
         title: "Dynamic import (`importlib.import_module`)",
         rules: &["blocking-file"],

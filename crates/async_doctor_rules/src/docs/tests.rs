@@ -157,6 +157,7 @@ fn rule_doc_actionability_matches_rule_id_and_candidate_reasons_resolve() {
         }
     }
     for reason in [
+        "possibly-buffered-response",
         "import-cold-load",
         "metadata",
         "cheap-path-op",
