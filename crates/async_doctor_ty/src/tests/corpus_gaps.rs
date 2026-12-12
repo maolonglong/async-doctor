@@ -304,3 +304,270 @@ fn m3a_eager_inline_fixture() {
     assert!(report.findings.iter().all(|f| f.fix.hint.is_empty()));
     let _ = fs::remove_dir_all(dir);
 }
+
+#[test]
+fn inherited_async_cm_and_iterable_protocols_respect_mro_and_prove_only() {
+    let dir = temp_project(&[(
+        "proto.py",
+        r#"
+import abc
+import asyncio
+import contextlib
+from typing import Generic, TypeVar
+from missing_third_party import UnknownBase
+
+T = TypeVar("T")
+
+class AsyncBaseCM:
+    async def __aenter__(self):
+        return self
+    async def __aexit__(self, *args):
+        return None
+
+class ChildCM(AsyncBaseCM):
+    pass
+
+class GenericChildCM(AsyncBaseCM, Generic[T]):
+    pass
+
+class CustomTimeout(asyncio.Timeout):
+    def __init__(self, when: float | None) -> None:
+        super().__init__(when)
+
+def make_timeout() -> CustomTimeout:
+    return CustomTimeout(None)
+
+class AbstractChildCM(contextlib.AbstractAsyncContextManager):
+    async def __aexit__(self, *args):
+        return None
+
+class DualOverAsyncCM(AsyncBaseCM):
+    def __enter__(self):
+        return self
+    def __exit__(self, *args):
+        return None
+
+class DualBaseCM:
+    def __enter__(self):
+        return self
+    def __exit__(self, *args):
+        return None
+    async def __aenter__(self):
+        return self
+    async def __aexit__(self, *args):
+        return None
+
+class ChildDualCM(DualBaseCM):
+    pass
+
+class SyncMixin:
+    def __enter__(self):
+        return self
+    def __exit__(self, *args):
+        return None
+
+class MixedCM(AsyncBaseCM, SyncMixin):
+    pass
+
+class UnknownBaseCM(UnknownBase):
+    async def __aenter__(self):
+        return self
+    async def __aexit__(self, *args):
+        return None
+
+class NeutralABC(abc.ABC):
+    pass
+
+class AsyncBaseIter:
+    def __aiter__(self):
+        return self
+    async def __anext__(self):
+        raise StopAsyncIteration
+
+class ChildIter(AsyncBaseIter):
+    pass
+
+class DualIter(AsyncBaseIter):
+    def __iter__(self):
+        return iter(())
+
+class SeqIter(AsyncBaseIter):
+    def __getitem__(self, idx):
+        return idx
+
+class UnknownBaseIter(UnknownBase):
+    def __aiter__(self):
+        return self
+
+async def bad_child_cm():
+    with ChildCM():
+        pass
+
+async def bad_generic_cm():
+    with GenericChildCM():
+        pass
+
+async def bad_timeout_subclass():
+    with make_timeout():
+        pass
+
+async def bad_abstract_cm():
+    with AbstractChildCM():
+        pass
+
+async def ok_dual_override():
+    with DualOverAsyncCM():
+        pass
+
+async def ok_dual_inherited():
+    with ChildDualCM():
+        pass
+
+async def ok_mixed_mixin():
+    with MixedCM():
+        pass
+
+async def ok_unknown_base_cm():
+    with UnknownBaseCM():
+        pass
+
+async def ok_neutral_abc():
+    with NeutralABC():
+        pass
+
+async def bad_child_iter():
+    for _ in ChildIter():
+        pass
+
+async def ok_dual_iter():
+    for _ in DualIter():
+        pass
+
+async def ok_seq_iter():
+    for _ in SeqIter():
+        pass
+
+async def ok_unknown_base_iter():
+    for _ in UnknownBaseIter():
+        pass
+"#,
+    )]);
+    let report = scan_path(&dir).unwrap();
+    let cm_entries: Vec<&str> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule == "sync-with-async-cm")
+        .map(|f| f.entry.name.as_str())
+        .collect();
+    for expected in [
+        "bad_child_cm",
+        "bad_generic_cm",
+        "bad_timeout_subclass",
+        "bad_abstract_cm",
+    ] {
+        assert!(
+            cm_entries.contains(&expected),
+            "missing sync-with-async-cm for {expected}: {cm_entries:?}"
+        );
+    }
+    for clean in [
+        "ok_dual_override",
+        "ok_dual_inherited",
+        "ok_mixed_mixin",
+        "ok_unknown_base_cm",
+        "ok_neutral_abc",
+    ] {
+        assert!(
+            !cm_entries.contains(&clean),
+            "unexpected sync-with-async-cm for {clean}: {cm_entries:?}"
+        );
+    }
+
+    let iter_entries: Vec<&str> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule == "sync-for-async-iterable")
+        .map(|f| f.entry.name.as_str())
+        .collect();
+    assert_eq!(iter_entries, vec!["bad_child_iter"]);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn sqlalchemy_declarative_base_and_metadata_ddl_report_blocking_db() {
+    let dir = temp_project(&[
+        (
+            "models.py",
+            r#"
+from sqlalchemy.ext.declarative import declarative_base
+
+Base = declarative_base()
+
+class User(Base):
+    pass
+
+def fake_base():
+    return object()
+
+FakeBase = fake_base()
+"#,
+        ),
+        (
+            "app.py",
+            r#"
+import asyncio
+from models import Base, User, FakeBase
+
+async def bad_base_create_all(engine):
+    Base.metadata.create_all(bind=engine)
+
+async def bad_base_drop_all(engine):
+    Base.metadata.drop_all(bind=engine)
+
+async def bad_model_reflect(engine):
+    User.metadata.reflect(bind=engine)
+
+async def ok_offloaded_create_all(engine):
+    await asyncio.to_thread(Base.metadata.create_all, bind=engine)
+
+async def ok_run_sync(conn):
+    await conn.run_sync(Base.metadata.create_all)
+
+async def ok_fake_base(engine):
+    FakeBase.metadata.create_all(bind=engine)
+"#,
+        ),
+    ]);
+    let report = scan_path(&dir).unwrap();
+    let db_entries: Vec<&str> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule == "blocking-db")
+        .map(|f| f.entry.name.as_str())
+        .collect();
+    for expected in [
+        "bad_base_create_all",
+        "bad_base_drop_all",
+        "bad_model_reflect",
+    ] {
+        assert!(
+            db_entries.contains(&expected),
+            "missing blocking-db for {expected}: {db_entries:?}"
+        );
+    }
+    for clean in ["ok_offloaded_create_all", "ok_run_sync", "ok_fake_base"] {
+        assert!(
+            !db_entries.contains(&clean),
+            "unexpected blocking-db for {clean}: {db_entries:?}"
+        );
+    }
+    assert!(
+        report
+            .findings
+            .iter()
+            .filter(|f| f.rule == "blocking-db")
+            .all(|f| f.fix.hint.is_empty()),
+        "blocking-db DDL findings must keep empty fix.hint"
+    );
+    let _ = fs::remove_dir_all(dir);
+}

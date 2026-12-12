@@ -177,6 +177,58 @@ fn sqlalchemy_non_io_session_methods_never_fire() {
 }
 
 #[test]
+fn sqlalchemy_sync_ddl_sinks_match_without_async_twin_or_fix_hint() {
+    let t = BuiltinSinkTable::new();
+    for (input, canonical) in [
+        (
+            "sqlalchemy.sql.schema.MetaData.create_all",
+            "sqlalchemy.schema.MetaData.create_all",
+        ),
+        (
+            "sqlalchemy.schema.MetaData.create_all",
+            "sqlalchemy.schema.MetaData.create_all",
+        ),
+        (
+            "sqlalchemy.MetaData.create_all",
+            "sqlalchemy.schema.MetaData.create_all",
+        ),
+        (
+            "sqlalchemy.sql.schema.MetaData.drop_all",
+            "sqlalchemy.schema.MetaData.drop_all",
+        ),
+        (
+            "sqlalchemy.sql.schema.MetaData.reflect",
+            "sqlalchemy.schema.MetaData.reflect",
+        ),
+        (
+            "sqlalchemy.sql.schema.Table.create",
+            "sqlalchemy.schema.Table.create",
+        ),
+        ("sqlalchemy.Table.drop", "sqlalchemy.schema.Table.drop"),
+    ] {
+        let hit = t
+            .lookup(input)
+            .unwrap_or_else(|| panic!("{input} must match"));
+        assert_eq!(hit.rule, RULE_BLOCKING_DB);
+        assert_eq!(hit.sink_qualname, canonical);
+        assert!(hit.fix_hint.is_empty(), "{input} must keep empty fix_hint");
+        assert!(
+            crate::async_twin_for_sink(canonical).is_none(),
+            "{canonical} has no async twin (use run_sync)"
+        );
+    }
+    for non_io in [
+        "sqlalchemy.sql.schema.MetaData.clear",
+        "sqlalchemy.schema.MetaData.remove",
+        "sqlalchemy.schema.MetaData.sorted_tables",
+        "sqlalchemy.sql.schema.Table.select",
+        "sqlalchemy.schema.Table.insert",
+    ] {
+        assert!(t.lookup(non_io).is_none(), "{non_io} must not be a sink");
+    }
+}
+
+#[test]
 fn redis_factory_and_command_labels() {
     let t = BuiltinSinkTable::new();
     assert!(t.lookup("redis.Redis.from_url").is_none());

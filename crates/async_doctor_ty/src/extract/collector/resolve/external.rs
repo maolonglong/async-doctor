@@ -1,8 +1,14 @@
 //! Receiver instance typing and external callee qualname synthesis.
 
 use async_doctor_rules::aws_op_method_name;
+use ruff_db::parsed::parsed_module;
 use ruff_python_ast::Expr;
+use rustc_hash::FxHashSet;
+use ty_python_core::definition::{Definition, DefinitionKind};
 use ty_python_semantic::types::{Type, TypeDefinition};
+use ty_python_semantic::{
+    ImportAliasResolution, SemanticModel, definitions_for_attribute, definitions_for_name,
+};
 
 use super::CallCollector;
 use crate::extract::helpers::{
@@ -269,6 +275,16 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             if self.expr_looks_like_asyncio_redis(&attr.value) {
                 return Some(format!("redis.asyncio.client.Redis.{}", attr.attr.as_str()));
             }
+            // SQLAlchemy `Base = declarative_base()` is annotated `-> Any`, so
+            // `Base.metadata` loses its `MetaData` type in ty. Prove that the
+            // receiver is `<Base>.metadata` on a SQLAlchemy declarative base.
+            if matches!(attr.attr.as_str(), "create_all" | "drop_all" | "reflect")
+                && let Expr::Attribute(meta_attr) = attr.value.as_ref()
+                && meta_attr.attr.as_str() == "metadata"
+                && self.expr_is_sqlalchemy_declarative_base(&meta_attr.value)
+            {
+                return Some(format!("sqlalchemy.schema.MetaData.{}", attr.attr.as_str()));
+            }
             // Do not map bare CoreCommands without a typed non-redis receiver:
             // untyped Pipeline shares that mixin and must stay non-sink.
         }
@@ -397,6 +413,189 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 !saw_concrete
             }
             _ => true,
+        }
+    }
+
+    fn expr_is_sqlalchemy_declarative_base(&self, expr: &Expr) -> bool {
+        let mut visited = FxHashSet::default();
+        self.expr_is_sqlalchemy_declarative_base_in(self.model, expr, &mut visited, 0)
+    }
+
+    fn expr_is_sqlalchemy_declarative_base_in(
+        &self,
+        model: &SemanticModel<'db>,
+        expr: &Expr,
+        visited: &mut FxHashSet<Definition<'db>>,
+        depth: usize,
+    ) -> bool {
+        if depth > 8 {
+            return false;
+        }
+        let resolved = match expr {
+            Expr::Name(name) => definitions_for_name(
+                model,
+                name.id.as_str(),
+                name.into(),
+                ImportAliasResolution::ResolveAliases,
+            ),
+            Expr::Attribute(attr) => definitions_for_attribute(model, attr),
+            _ => Vec::new(),
+        };
+        if resolved.is_empty() {
+            return false;
+        }
+        for r in &resolved {
+            let Some(def) = r.definition() else {
+                return false;
+            };
+            if !self.def_is_sqlalchemy_declarative_base(def, visited, depth) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn def_is_sqlalchemy_declarative_base(
+        &self,
+        def: Definition<'db>,
+        visited: &mut FxHashSet<Definition<'db>>,
+        depth: usize,
+    ) -> bool {
+        if depth > 8 || !visited.insert(def) {
+            return false;
+        }
+        let db = self.model.db();
+        if let Some(name) = def.name(db)
+            && name == "DeclarativeBase"
+            && let Some(module) = self.module_of_def(def)
+            && (module == "sqlalchemy.orm" || module.starts_with("sqlalchemy.orm."))
+        {
+            return true;
+        }
+        let parsed = parsed_module(db, def.python_file(db)).load(db);
+        let def_model = SemanticModel::new(db, def.program_file(db));
+        match def.kind(db) {
+            DefinitionKind::Assignment(a) if a.unpack().is_none() => {
+                let Expr::Call(call) = a.value(&parsed) else {
+                    return false;
+                };
+                self.call_is_sqlalchemy_declarative_base_factory(&def_model, call)
+            }
+            DefinitionKind::AnnotatedAssignment(a) => {
+                let Some(Expr::Call(call)) = a.value(&parsed) else {
+                    return false;
+                };
+                self.call_is_sqlalchemy_declarative_base_factory(&def_model, call)
+            }
+            DefinitionKind::Class(cdef) => {
+                let class_node = cdef.node(&parsed);
+                class_node.bases().iter().any(|base| {
+                    let target = match base {
+                        Expr::Subscript(sub) => sub.value.as_ref(),
+                        other => other,
+                    };
+                    self.expr_is_sqlalchemy_declarative_base_in(
+                        &def_model,
+                        target,
+                        visited,
+                        depth + 1,
+                    )
+                })
+            }
+            _ => false,
+        }
+    }
+
+    fn call_is_sqlalchemy_declarative_base_factory(
+        &self,
+        model: &SemanticModel<'db>,
+        call: &ruff_python_ast::ExprCall,
+    ) -> bool {
+        let db = model.db();
+        let resolved = match call.func.as_ref() {
+            Expr::Name(name) => definitions_for_name(
+                model,
+                name.id.as_str(),
+                name.into(),
+                ImportAliasResolution::ResolveAliases,
+            ),
+            Expr::Attribute(attr) => definitions_for_attribute(model, attr),
+            _ => Vec::new(),
+        };
+        if !resolved.is_empty() {
+            return resolved.iter().all(|r| {
+                let Some(def) = r.definition() else {
+                    return false;
+                };
+                match def.kind(db) {
+                    DefinitionKind::Function(_) => {
+                        let Some(name) = def.name(db) else {
+                            return false;
+                        };
+                        let Some(module) = self.module_of_def(def) else {
+                            return false;
+                        };
+                        (module == "sqlalchemy" || module.starts_with("sqlalchemy."))
+                            && matches!(name.as_str(), "declarative_base" | "generate_base")
+                    }
+                    DefinitionKind::ImportFrom(imp) => {
+                        let parsed = parsed_module(db, def.python_file(db)).load(db);
+                        let node = imp.import(&parsed);
+                        let alias = imp.alias(&parsed);
+                        let module = node.module.as_ref().map(|m| m.as_str()).unwrap_or("");
+                        (module == "sqlalchemy" || module.starts_with("sqlalchemy."))
+                            && alias.name.as_str() == "declarative_base"
+                    }
+                    _ => false,
+                }
+            });
+        }
+        // Fallback when sqlalchemy is not installed and accessed as module attribute
+        // (`sqlalchemy.orm.declarative_base()`).
+        if let Expr::Attribute(attr) = call.func.as_ref()
+            && attr.attr.as_str() == "declarative_base"
+        {
+            return self.expr_is_sqlalchemy_module(model, &attr.value);
+        }
+        false
+    }
+
+    fn expr_is_sqlalchemy_module(&self, model: &SemanticModel<'db>, expr: &Expr) -> bool {
+        match expr {
+            Expr::Name(name) => {
+                let resolved = definitions_for_name(
+                    model,
+                    name.id.as_str(),
+                    name.into(),
+                    ImportAliasResolution::PreserveAliases,
+                );
+                let db = model.db();
+                !resolved.is_empty()
+                    && resolved.iter().all(|r| {
+                        let Some(def) = r.definition() else {
+                            return false;
+                        };
+                        let parsed = parsed_module(db, def.python_file(db)).load(db);
+                        match def.kind(db) {
+                            DefinitionKind::Import(imp) => {
+                                let m = imp.alias(&parsed).name.as_str();
+                                m == "sqlalchemy" || m.starts_with("sqlalchemy.")
+                            }
+                            DefinitionKind::ImportFrom(imp) => {
+                                let m = imp
+                                    .import(&parsed)
+                                    .module
+                                    .as_ref()
+                                    .map(|s| s.as_str())
+                                    .unwrap_or("");
+                                m == "sqlalchemy" || m.starts_with("sqlalchemy.")
+                            }
+                            _ => false,
+                        }
+                    })
+            }
+            Expr::Attribute(attr) => self.expr_is_sqlalchemy_module(model, &attr.value),
+            _ => false,
         }
     }
 }

@@ -91,7 +91,7 @@ pablovin/Shrecknet#391,paired,nested-event-loop,,,32,,,,32
 pipecat-ai/pipecat#2751,not-run,,,,,,,,
 PostHog/posthog#30688,not-run,,,,,,,,
 PostHog/posthog-python#342,paired,,,,30,,,,30
-Powder-03/DocuLearn_AI#11,paired,,,,12,,,,12
+Powder-03/DocuLearn_AI#11,paired,blocking-db,,,12,,,,12
 PrimeIntellect-ai/prime#191,paired,blocking-file,,,13,,,,14
 pyrogram/pyrogram#898,paired,unawaited-coroutine,,,6,,,,6
 redballoonsecurity/ofrak#235,paired,blocking-subprocess,,,42,,,,42

@@ -5,10 +5,11 @@ DIRACGrid/diracx#357,sqlalchemy,unawaited-coroutine,unawaited-coroutine,,unawait
 Eixix/sili-telegram-bot#92,python-telegram-bot,unawaited-coroutine,,,blocking-file;blocking-http,blocking-file;blocking-http,9,9
 German-Immersive-Railroading-Community/GIRBot#25,discord.py,unawaited-coroutine,,,blocking-file,blocking-file,3,3
 grillazz/fastapi-sqlalchemy-asyncpg#25,sqlalchemy,unawaited-coroutine,,,,,4,4
+Harmony-Libs/aioharmony#55,async-timeout,sync-with-async-cm,sync-with-async-cm,,sync-with-async-cm,,2,2
 IsaacCheng9/order-book-simulator#68,redis,blocking-db,blocking-db,,blocking-db,,11,11
 oasb16/LandTenMVP3.0#206,openai,blocking-http,blocking-http,,blocking-http,,14,14
 Offonika/diabetes-assistant#47,openai,blocking-http,blocking-http,,blocking-http,,5,5
-Powder-03/DocuLearn_AI#11,sqlalchemy,blocking-db,,,,,10,10
+Powder-03/DocuLearn_AI#11,sqlalchemy,blocking-db,blocking-db,,blocking-db,,11,11
 replit/replit-py#119,aiohttp,unawaited-coroutine,unawaited-coroutine,,unawaited-coroutine,,3,3
 SpanPanel/span#85,pyyaml,blocking-file,,,blocking-file,,7,7
 strawberry-py/strawberry-py#79,discord.py,unawaited-coroutine,unawaited-coroutine,,unawaited-coroutine,,5,5

@@ -257,6 +257,7 @@ fn normalize_third_party(qualname: &str) -> Cow<'_, str> {
             ("sqlalchemy.engine.base.", "sqlalchemy.engine."),
             ("sqlalchemy.orm.session.", "sqlalchemy.orm."),
             ("sqlalchemy.orm.query.", "sqlalchemy.orm."),
+            ("sqlalchemy.sql.schema.", "sqlalchemy.schema."),
         ],
         "sqlmodel" => &[("sqlmodel.orm.session.", "sqlmodel.")],
         "boto3" => &[("boto3.resources.factory.", "boto3.")],

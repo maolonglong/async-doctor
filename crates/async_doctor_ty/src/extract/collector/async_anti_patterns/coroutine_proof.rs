@@ -398,42 +398,6 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         pred(class_node)
     }
 
-    pub(super) fn class_node_is_async_only_cm(class_node: &ast::StmtClassDef) -> bool {
-        if !class_node.bases().is_empty() {
-            return false;
-        }
-        let mut has_aenter = false;
-        let mut has_enter = false;
-        for stmt in &class_node.body {
-            if let Stmt::FunctionDef(f) = stmt {
-                match f.name.as_str() {
-                    "__aenter__" => has_aenter = true,
-                    "__enter__" => has_enter = true,
-                    _ => {}
-                }
-            }
-        }
-        has_aenter && !has_enter
-    }
-
-    pub(super) fn class_node_is_async_only_iterable(class_node: &ast::StmtClassDef) -> bool {
-        if !class_node.bases().is_empty() {
-            return false;
-        }
-        let mut has_aiter = false;
-        let mut has_sync_iter = false;
-        for stmt in &class_node.body {
-            if let Stmt::FunctionDef(f) = stmt {
-                match f.name.as_str() {
-                    "__aiter__" => has_aiter = true,
-                    "__iter__" | "__getitem__" => has_sync_iter = true,
-                    _ => {}
-                }
-            }
-        }
-        has_aiter && !has_sync_iter
-    }
-
     pub(super) fn async_protocol_target_fids(&self, expr: &Expr) -> Vec<FunctionId> {
         let mut out = Vec::new();
         if let Expr::Call(call) = expr {

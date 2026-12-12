@@ -149,6 +149,35 @@ fn match_sqlalchemy_or_sqlmodel_family(q: &str) -> Option<SinkHit> {
         )));
     }
 
+    if let Some(sink_qualname) = sqlalchemy_ddl_sink_qualname(q) {
+        return Some(hit(&BuiltinSink::finding(sink_qualname, RULE_BLOCKING_DB)));
+    }
+
+    None
+}
+
+fn sqlalchemy_ddl_sink_qualname(q: &str) -> Option<&'static str> {
+    if let Some(method) = q
+        .strip_prefix("sqlalchemy.schema.MetaData.")
+        .or_else(|| q.strip_prefix("sqlalchemy.MetaData."))
+    {
+        return match method {
+            "create_all" => Some("sqlalchemy.schema.MetaData.create_all"),
+            "drop_all" => Some("sqlalchemy.schema.MetaData.drop_all"),
+            "reflect" => Some("sqlalchemy.schema.MetaData.reflect"),
+            _ => None,
+        };
+    }
+    if let Some(method) = q
+        .strip_prefix("sqlalchemy.schema.Table.")
+        .or_else(|| q.strip_prefix("sqlalchemy.Table."))
+    {
+        return match method {
+            "create" => Some("sqlalchemy.schema.Table.create"),
+            "drop" => Some("sqlalchemy.schema.Table.drop"),
+            _ => None,
+        };
+    }
     None
 }
 

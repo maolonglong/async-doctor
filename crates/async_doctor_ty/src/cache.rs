@@ -109,7 +109,10 @@ use serde::{Deserialize, Serialize};
 /// v43: guard against `ty_python_semantic`'s exponential PEP 604 loop-`|`
 /// union blowup in affected scopes and add a per-file Salsa cancellation
 /// watchdog.
-pub const CACHE_SCHEMA_VERSION: u32 = 43;
+/// v44: resolve inherited `sync-with-async-cm` / `sync-for-async-iterable`
+/// protocols across class MRO and resolve SQLAlchemy `declarative_base().metadata`
+/// sync DDL calls (`create_all` / `drop_all` / `reflect`).
+pub const CACHE_SCHEMA_VERSION: u32 = 44;
 
 /// Tool version embedded in the cache path (from this crate's Cargo.toml).
 pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");

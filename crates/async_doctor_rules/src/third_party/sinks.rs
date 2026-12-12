@@ -124,6 +124,11 @@ pub static THIRD_PARTY_SINKS: &[BuiltinSink] = &[
     BuiltinSink::finding("sqlalchemy.engine.Engine.dispose", RULE_BLOCKING_DB),
     BuiltinSink::finding_with_only("sqlalchemy.engine.Engine.begin", RULE_BLOCKING_DB),
     BuiltinSink::finding("sqlalchemy.engine.Connection.execute", RULE_BLOCKING_DB),
+    BuiltinSink::finding("sqlalchemy.schema.MetaData.create_all", RULE_BLOCKING_DB),
+    BuiltinSink::finding("sqlalchemy.schema.MetaData.drop_all", RULE_BLOCKING_DB),
+    BuiltinSink::finding("sqlalchemy.schema.MetaData.reflect", RULE_BLOCKING_DB),
+    BuiltinSink::finding("sqlalchemy.schema.Table.create", RULE_BLOCKING_DB),
+    BuiltinSink::finding("sqlalchemy.schema.Table.drop", RULE_BLOCKING_DB),
     BuiltinSink::finding("sqlmodel.Session.exec", RULE_BLOCKING_DB),
     // --- psycopg / psycopg2 ---
     BuiltinSink::finding("psycopg.connect", RULE_BLOCKING_DB),

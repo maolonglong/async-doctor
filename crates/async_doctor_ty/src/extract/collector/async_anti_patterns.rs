@@ -5,18 +5,18 @@
 //! - `dangling-task`: see `coroutine_proof` submodule.
 
 mod coroutine_proof;
+mod protocol_mro;
 
 use async_doctor_core::{AntiPatternSite, CallKind, CalleeRef, FunctionId};
+use protocol_mro::AsyncProtocolKind;
 use ruff_db::parsed::parsed_module;
 use ruff_python_ast::{self as ast, Expr};
 use ruff_text_size::Ranged;
 use ty_python_core::definition::DefinitionKind;
-use ty_python_semantic::types::{Type, TypeDefinition};
 
 use super::CallCollector;
 use crate::extract::constants::body_has_yield;
 use crate::extract::functions::decorator_is_route;
-use crate::extract::helpers::module_of_definition;
 
 pub(super) fn is_known_async_only_cm_qual(qualname: &str) -> bool {
     let q = qualname.strip_suffix(".__enter__").unwrap_or(qualname);
@@ -141,7 +141,7 @@ fn is_known_async_only_iterable_call_qual(qualname: &str) -> bool {
     )
 }
 
-fn is_known_async_only_iterable_type_qual(qualname: &str) -> bool {
+pub(super) fn is_known_async_only_iterable_type_qual(qualname: &str) -> bool {
     matches!(
         qualname,
         "builtins.async_generator"
@@ -249,9 +249,8 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     /// context manager (raises `TypeError` at runtime when entered via `with`).
     fn is_sync_with_async_cm(&mut self, expr: &Expr) -> bool {
         if let Expr::Call(call) = expr {
-            if self.expr_resolves_to_project_class_matching(&call.func, |c| {
-                Self::class_node_is_async_only_cm(c)
-            }) {
+            if self.expr_resolves_to_async_only_class(&call.func, AsyncProtocolKind::ContextManager)
+            {
                 return true;
             }
             if let Some(q) = self.external_qualname(&call.func)
@@ -269,10 +268,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
 
         if let Some(ty) = self.inferred_type_expr(expr) {
             let env = self.model.program_environment();
-            if let Some(TypeDefinition::StaticClass(def) | TypeDefinition::DynamicClass(def)) =
-                ty.definition(self.model.db(), &env)
-                && self.class_def_matches(def, Self::class_node_is_async_only_cm)
-            {
+            if self.type_is_async_only_protocol(ty, &env, AsyncProtocolKind::ContextManager) {
                 return true;
             }
         }
@@ -308,9 +304,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             if self.callee_is_unwrapped_async_def(&call.func, true) {
                 return true;
             }
-            if self.expr_resolves_to_project_class_matching(&call.func, |c| {
-                Self::class_node_is_async_only_iterable(c)
-            }) {
+            if self.expr_resolves_to_async_only_class(&call.func, AsyncProtocolKind::Iterable) {
                 return true;
             }
             if let Some(q) = self.external_qualname(&call.func)
@@ -324,49 +318,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             return false;
         };
         let env = self.model.program_environment();
-        self.type_is_async_only_iterable(ty, &env)
-    }
-
-    fn type_is_async_only_iterable(
-        &self,
-        ty: Type<'db>,
-        env: &ty_python_semantic::ProgramEnvironment<'db>,
-    ) -> bool {
-        if matches!(
-            ty,
-            Type::ClassLiteral(_) | Type::SubclassOf(_) | Type::GenericAlias(_)
-        ) {
-            return false;
-        }
-        if let Some(union) = ty.as_union() {
-            let mut saw_arm = false;
-            for elem in union.elements(self.model.db()).iter() {
-                if matches!(elem, Type::Never) {
-                    continue;
-                }
-                saw_arm = true;
-                if !self.type_is_async_only_iterable(*elem, env) {
-                    return false;
-                }
-            }
-            return saw_arm;
-        }
-        if let Some(TypeDefinition::StaticClass(def) | TypeDefinition::DynamicClass(def)) =
-            ty.definition(self.model.db(), env)
-        {
-            if self.class_def_matches(def, Self::class_node_is_async_only_iterable) {
-                return true;
-            }
-            if let Some(name) = def.name(self.model.db())
-                && let Some(module) = module_of_definition(self.model, def)
-            {
-                let qual = format!("{module}.{name}");
-                if is_known_async_only_iterable_type_qual(&qual) {
-                    return true;
-                }
-            }
-        }
-        false
+        self.type_is_async_only_protocol(ty, &env, AsyncProtocolKind::Iterable)
     }
 
     /// Record an `unawaited-coroutine` edge when a bare `Stmt::Expr` calls a

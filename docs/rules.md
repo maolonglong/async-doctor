@@ -227,7 +227,8 @@ Sync SQL, document, and KV database drivers (`sqlite3`, `psycopg` / `psycopg2`,
   cursors derived from them, and `for row in ...` iteration over those
   connections/cursors (`sqlite3.Cursor.__iter__`) stay clean; file-backed
   connections still report on `connect`, `execute`, `close`, and iteration.
-  Sync `sqlalchemy.engine.Engine.dispose` also reports.
+  Sync `sqlalchemy.engine.Engine.dispose` and DDL calls
+  (`MetaData.create_all` / `drop_all` / `reflect`, `Table.create` / `drop`) also report.
 - `AsyncSession.run_sync` runs sync work on a greenlet in the event-loop thread
   — it is **not** a thread offload and is not treated as one.
 - Pure helpers and handle getters do not report: `pymysql.err.*` /
@@ -334,8 +335,9 @@ context managers, `httpx2.websockets.AsyncWebSocketClient.connect` /
 `Condition` / `TaskGroup` / `timeout`, `anyio.Lock` / `Semaphore` /
 `Condition` / `CapacityLimiter` / `create_task_group`,
 `sqlalchemy.ext.asyncio.AsyncSession` / `AsyncEngine.begin`,
-`aioboto3.Session.client`, `redis.asyncio.Redis.pipeline`, or a project class
-that defines `__aenter__` without `__enter__`). Entering an async-only context
+`aioboto3.Session.client`, `redis.asyncio.Redis.pipeline`, or a class that
+defines or inherits `__aenter__` without `__enter__` across a resolved base
+chain). Entering an async-only context
 manager with sync `with` raises `TypeError` at runtime. Sync anyio timeouts
 (`fail_after`, `move_on_after`) are not flagged — they expose `__enter__` and
 `with` is correct.
@@ -350,8 +352,8 @@ A synchronous `for` loop or sync comprehension iterates over an async-only
 iterable (`async def` generator call, known async stream such as
 `httpx.Response.aiter_*`, `httpx2.Response.aiter_*`, `redis.asyncio.Redis.scan_iter`,
 `redis.asyncio.PubSub.listen`, `aiohttp.StreamReader`, `asyncpg.Connection.cursor`,
-`AsyncResult`, or a base-free project class implementing `__aiter__` without
-`__iter__` or `__getitem__`). Sync iteration raises `TypeError` at runtime.
+`AsyncResult`, or a class defining or inheriting `__aiter__` without `__iter__`
+or `__getitem__` across a resolved base chain). Sync iteration raises `TypeError` at runtime.
 Coroutine objects instead report `unawaited-coroutine`; a coroutine object is
 not its result and implements neither iteration protocol.
 
