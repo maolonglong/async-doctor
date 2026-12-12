@@ -78,6 +78,17 @@ def check_site(row, side, source):
                      and node.lineno <= line <= node.end_lineno), key=lambda node: node.lineno)
     calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call) and node.lineno == line
              and ast.unparse(node.func) == row[side + '_call']]
+    if not calls and row['change'] in {'async-api', 'unchanged'}:
+        target = row[side + '_call']
+        for node in ast.walk(tree):
+            if getattr(node, 'lineno', None) != line:
+                continue
+            if isinstance(node, (ast.With, ast.AsyncWith)) and any(
+                ast.unparse(item.context_expr) == target for item in node.items
+            ):
+                calls.append(node)
+            elif isinstance(node, (ast.For, ast.AsyncFor)) and ast.unparse(node.iter) == target:
+                calls.append(node)
     if row['change'] == 'await-call':
         parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
         if side == 'after':

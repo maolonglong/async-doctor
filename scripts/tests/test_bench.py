@@ -15,6 +15,29 @@ class PRCorpusTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertGreaterEqual(int(result.stdout.split()[0]), 100)
 
+    def test_check_site_accepts_with_and_for_protocol_expressions(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        try:
+            import pr_corpus
+        finally:
+            sys.path.pop(0)
+        row = {
+            "pr": "o/r#1",
+            "path": "a.py",
+            "function": "run",
+            "before_line": 2,
+            "before_call": "self._lock",
+            "after_line": 2,
+            "after_call": "self._lock",
+            "change": "async-api",
+            "tier": "candidate",
+            "rule": "blocking-lock",
+        }
+        pr_corpus.check_site(row, "before", "async def run(self):\n    with self._lock:\n        pass\n")
+        pr_corpus.check_site(row, "after", "async def run(self):\n    async with self._lock:\n        pass\n")
+        with self.assertRaises(ValueError):
+            pr_corpus.check_site(row, "before", "async def run(self):\n    with self._other:\n        pass\n")
+
 
 class HarnessTests(unittest.TestCase):
     def setUp(self):
