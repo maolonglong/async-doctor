@@ -31,6 +31,7 @@ use super::constants::collect_module_constants;
 use super::ctx::{DefKey, FileCtx, TaskTargets};
 use super::functions::{Pass1FileOutcome, collect_functions_standalone};
 use super::panic_util::panic_message;
+use super::timeout::{FileWatchdog, is_salsa_cancelled};
 
 /// Cap the default Pass-2 and third-party follow worker count. Override via
 /// `ASYNC_DOCTOR_THREADS` for benchmarking.
@@ -276,9 +277,12 @@ pub(crate) fn run_pass2_parallel_merging(
             let shared_ref = &shared;
             let mut indexed: Vec<(usize, Pass2FileResult)> = Vec::with_capacity(batch.len());
 
+            let worker_count = nthreads.min(batch.len());
+            let watchdog = FileWatchdog::start(worker_count);
+            let watchdog_ref = &watchdog;
             std::thread::scope(|scope| {
-                let mut handles = Vec::with_capacity(nthreads.min(batch.len()));
-                for _ in 0..nthreads.min(batch.len()) {
+                let mut handles = Vec::with_capacity(worker_count);
+                for slot in 0..worker_count {
                     let mut worker_db = base_db.clone();
                     handles.push(scope.spawn(move || {
                         let mut out = Vec::new();
@@ -287,10 +291,28 @@ pub(crate) fn run_pass2_parallel_merging(
                             let Some(&file_idx) = batch.get(pos) else {
                                 break;
                             };
-                            let result = match catch_unwind(AssertUnwindSafe(|| {
+                            let token = watchdog_ref.arm(slot, &worker_db);
+                            let outcome = catch_unwind(AssertUnwindSafe(|| {
                                 extract_one_file(&worker_db, &files[file_idx], shared_ref)
-                            })) {
-                                Ok(r) => r,
+                            }));
+                            watchdog_ref.disarm(slot);
+                            let result = match outcome {
+                                Ok(r) => {
+                                    if token.as_ref().is_some_and(|t| t.is_cancelled()) {
+                                        worker_db = worker_db.clone();
+                                    }
+                                    r
+                                }
+                                Err(payload) if is_salsa_cancelled(&payload) => {
+                                    worker_db = worker_db.clone();
+                                    Pass2FileResult::skipped(
+                                        &files[file_idx].rel,
+                                        &format!(
+                                            "type inference timed out after {}ms",
+                                            watchdog_ref.timeout_ms()
+                                        ),
+                                    )
+                                }
                                 Err(payload) => {
                                     worker_db = worker_db.fresh_empty();
                                     Pass2FileResult::skipped(
@@ -312,6 +334,7 @@ pub(crate) fn run_pass2_parallel_merging(
                     indexed.extend(h.join().expect("pass2 wave worker"));
                 }
             });
+            drop(watchdog);
             // Follow targets use first-writer precedence. Keep merge order independent
             // of worker completion and the RSS-triggered lifetime of the Salsa DB.
             indexed.sort_unstable_by_key(|(i, _)| *i);
@@ -432,6 +455,11 @@ pub(crate) fn extract_one_file(
             package_meta: &mut package_meta,
         },
     );
+    visitor.file_has_type_collection = super::timeout::suite_has_type_collection(parsed.suite());
+    if visitor.file_has_type_collection && super::timeout::body_has_loop_bitor_cycle(parsed.suite())
+    {
+        visitor.disable_current_scope_ty_inference();
+    }
     super::collector::loop_guards::collect_idle_loop_helpers(
         parsed.suite(),
         &mut visitor.idle_loop_helpers,

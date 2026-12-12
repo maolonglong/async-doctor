@@ -7,7 +7,6 @@ use std::collections::{BTreeMap, HashSet};
 use async_doctor_core::{CallKind, CalleeRef, FunctionId};
 use ruff_python_ast::{self as ast, Expr, Stmt};
 use ruff_text_size::Ranged;
-use ty_python_semantic::HasType;
 use ty_python_semantic::types::{Type, TypeDefinition};
 
 use super::{CallCollector, attr_chain_key, collect_target_names};
@@ -155,7 +154,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     }
 
     fn expr_has_stateful_session_type(&self, expr: &Expr) -> bool {
-        let Some(ty) = expr.inferred_type(self.model) else {
+        let Some(ty) = self.inferred_type_expr(expr) else {
             return false;
         };
         let env = self.model.program_environment();

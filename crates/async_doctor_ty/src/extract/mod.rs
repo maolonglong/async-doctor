@@ -12,6 +12,7 @@ mod helpers;
 mod panic_util;
 pub(crate) mod pass2;
 mod path;
+pub(crate) mod timeout;
 
 use std::path::Path;
 

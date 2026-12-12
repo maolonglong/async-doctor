@@ -34,6 +34,8 @@ impl<'a, 'db> Visitor<'a> for CallCollector<'a, 'db> {
                 self.locals.nonlocal_or_global_names = nonlocal_or_global_names(&func.body);
                 self.locals.loaded_names =
                     super::async_anti_patterns::collect_loaded_names(&func.body);
+                self.locals.disable_ty_inference = self.file_has_type_collection
+                    && crate::extract::timeout::body_has_loop_bitor_cycle(&func.body);
                 // Parameters shadow module-level unbounded queue / boto bindings.
                 if self.inherited.shadow_params(&self.locals.param_names) {
                     ext_state_changed = true;

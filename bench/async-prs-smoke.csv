@@ -74,7 +74,7 @@ nanome-ai/nanome-lib#262,incomplete-before,,,,,,,,
 napistu/napistu-py#311,paired,,,,34,,,,34
 NeoHuncho/vikunja-voice-assistant#13,paired,blocking-file,blocking-file,,5,,,,5
 nix-community/buildbot-nix#314,paired,unawaited-coroutine,,,6,,,,6
-NVIDIA/NeMo-Agent-Toolkit#935,budget-before,,,,,,,,
+NVIDIA/NeMo-Agent-Toolkit#935,paired,,,,102,,,,102
 oasb16/LandTenMVP3.0#206,paired,,,,17,,,,17
 Offonika/diabetes-assistant#47,paired,,,,9,,,,9
 ogx-ai/ogx#1762,paired,blocking-db,,,78,,,,78

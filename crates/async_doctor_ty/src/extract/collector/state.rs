@@ -232,4 +232,8 @@ pub(super) struct FnLocalState<'a> {
     pub(super) partials: FxHashMap<String, &'a Expr>,
     pub(super) unshared_locks: FxHashMap<String, &'static str>,
     pub(super) loaded_names: FxHashSet<String>,
+    /// True when the active function scope contains a loop-carried PEP 604 `|`
+    /// cycle in a file with multi-type collections, guarding against
+    /// `ty_python_semantic`'s exponential `UnionTypeInstance` blowup.
+    pub(super) disable_ty_inference: bool,
 }

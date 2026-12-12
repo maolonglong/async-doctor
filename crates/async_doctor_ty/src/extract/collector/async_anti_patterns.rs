@@ -11,7 +11,6 @@ use ruff_db::parsed::parsed_module;
 use ruff_python_ast::{self as ast, Expr};
 use ruff_text_size::Ranged;
 use ty_python_core::definition::DefinitionKind;
-use ty_python_semantic::HasType;
 use ty_python_semantic::types::{Type, TypeDefinition};
 
 use super::CallCollector;
@@ -268,7 +267,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             return true;
         }
 
-        if let Some(ty) = expr.inferred_type(self.model) {
+        if let Some(ty) = self.inferred_type_expr(expr) {
             let env = self.model.program_environment();
             if let Some(TypeDefinition::StaticClass(def) | TypeDefinition::DynamicClass(def)) =
                 ty.definition(self.model.db(), &env)
@@ -321,7 +320,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             }
         }
 
-        let Some(ty) = expr.inferred_type(self.model) else {
+        let Some(ty) = self.inferred_type_expr(expr) else {
             return false;
         };
         let env = self.model.program_environment();

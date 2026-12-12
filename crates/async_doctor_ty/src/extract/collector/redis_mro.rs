@@ -10,9 +10,7 @@ use ruff_db::parsed::parsed_module;
 use ruff_python_ast::Expr;
 use ty_python_core::definition::DefinitionKind;
 use ty_python_semantic::types::{Type, TypeDefinition};
-use ty_python_semantic::{
-    HasType, ImportAliasResolution, definitions_for_attribute, definitions_for_name,
-};
+use ty_python_semantic::{ImportAliasResolution, definitions_for_name};
 
 use super::CallCollector;
 use crate::extract::helpers::{
@@ -33,7 +31,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         attr: &ruff_python_ast::ExprAttribute,
     ) -> Option<String> {
         let mut mixin_quals: Vec<String> = Vec::new();
-        let resolved = definitions_for_attribute(self.model, attr);
+        let resolved = self.definitions_for_attr(attr);
         for r in &resolved {
             if let Some(def) = r.definition()
                 && self
@@ -47,7 +45,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         }
         if mixin_quals.is_empty() {
             // BoundMethod / FunctionLiteral on the attribute expression itself.
-            let ty = attr.inferred_type(self.model)?;
+            let ty = self.inferred_type_expr(attr)?;
             let env = self.model.program_environment();
             if let TypeDefinition::Function(def) = ty.definition(self.model.db(), &env)?
                 && self
@@ -92,12 +90,12 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             if let Some(cached) = self.memo.redis_family.get(&q) {
                 return *cached;
             }
-            let ty = expr.inferred_type(self.model)?;
+            let ty = self.inferred_type_expr(expr)?;
             let family = self.type_redis_family(ty, &mut HashSet::new());
             self.memo.redis_family.insert(q, family);
             return family;
         }
-        let ty = expr.inferred_type(self.model)?;
+        let ty = self.inferred_type_expr(expr)?;
         self.type_redis_family(ty, &mut HashSet::new())
     }
 
@@ -225,7 +223,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         if self.expr_looks_like_asyncio_redis(base) {
             return Some(RedisClientFamily::Async);
         }
-        let ty = base.inferred_type(self.model)?;
+        let ty = self.inferred_type_expr(base)?;
         // Class object (not instance): definition is the class itself.
         self.type_redis_family(ty, visited)
     }
@@ -239,7 +237,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 name.into(),
                 ImportAliasResolution::ResolveAliases,
             ),
-            Expr::Attribute(attr) => definitions_for_attribute(self.model, attr),
+            Expr::Attribute(attr) => self.definitions_for_attr(attr),
             _ => Vec::new(),
         };
         for r in &resolved {

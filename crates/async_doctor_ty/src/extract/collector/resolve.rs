@@ -15,7 +15,6 @@ use ty_python_core::ast_ids::HasScopedUseId;
 use ty_python_core::definition::{Definition, DefinitionKind};
 use ty_python_core::scope::NodeWithScopeKind;
 use ty_python_core::use_def_map;
-use ty_python_semantic::definitions_for_attribute;
 use ty_python_semantic::types::{Type, TypeDefinition};
 
 fn is_get_event_loop_qual(qualname: &str) -> bool {
@@ -341,7 +340,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 ctx: ast::ExprContext::Load,
             };
             let mut targets = Vec::new();
-            for resolved in definitions_for_attribute(self.model, &attr) {
+            for resolved in self.definitions_for_attr(&attr) {
                 let Some(def) = resolved.definition() else {
                     targets.clear();
                     break;

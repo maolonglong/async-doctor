@@ -270,6 +270,8 @@ pub(super) fn extract_third_party_file_group_isolated(
             },
         );
         visitor.idle_loop_helpers = idle_loop_helpers;
+        visitor.file_has_type_collection =
+            super::super::timeout::suite_has_type_collection(parsed.suite());
 
         for (ext_qual, target, id, maybe_func) in planned {
             if let Some(func) = maybe_func {
@@ -499,6 +501,8 @@ pub(super) fn extract_third_party_file_group(
             },
         );
         visitor.idle_loop_helpers = idle_loop_helpers;
+        visitor.file_has_type_collection =
+            super::super::timeout::suite_has_type_collection(parsed.suite());
 
         for (ext_qual, target, id, maybe_func) in planned {
             if let Some(func) = maybe_func {

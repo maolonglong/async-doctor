@@ -3,7 +3,6 @@
 use async_doctor_core::{CallKind, CalleeRef};
 use ruff_python_ast::{self as ast, Expr};
 use ruff_text_size::Ranged;
-use ty_python_semantic::definitions_for_attribute;
 
 use super::CallCollector;
 use crate::extract::helpers::qualname_from_definition;
@@ -25,7 +24,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         };
         // The same method names on arbitrary objects (especially concurrent
         // futures) say nothing about where their callback will execute.
-        let definitions = definitions_for_attribute(self.model, attr);
+        let definitions = self.definitions_for_attr(attr);
         if definitions.is_empty()
             || !definitions.iter().all(|r| {
                 r.definition()

@@ -25,6 +25,7 @@ use super::pass2::{
     extract_pass1_one_file, merge_pass2_results, run_pass1_parallel, run_pass2_parallel_merging,
 };
 use super::path::{module_name_from_relative, relative_display};
+use super::timeout::{FileWatchdog, is_salsa_cancelled};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pass2BatchMode {
@@ -438,6 +439,7 @@ fn run_pass2_batched(
             followable_extra_roots,
             package_meta,
         };
+        let watchdog = FileWatchdog::start(1);
         let mut out = Vec::with_capacity(entries.len());
         for (batch_idx, chunk) in chunks.iter().enumerate() {
             if batch_idx > 0 {
@@ -451,20 +453,36 @@ fn run_pass2_batched(
                     module: entry.module.clone(),
                     byte_len: 0,
                 };
-                let result =
-                    match catch_unwind(AssertUnwindSafe(|| extract_one_file(db, &spec, &shared))) {
-                        Ok(r) => r,
-                        Err(payload) => {
-                            *db = db.fresh_empty();
-                            Pass2FileResult::skipped(&entry.rel, &panic_message(&payload))
+                let token = watchdog.arm(0, db);
+                let outcome =
+                    catch_unwind(AssertUnwindSafe(|| extract_one_file(db, &spec, &shared)));
+                watchdog.disarm(0);
+                let result = match outcome {
+                    Ok(r) => {
+                        if token.as_ref().is_some_and(|t| t.is_cancelled()) {
+                            *db = db.clone();
                         }
-                    };
+                        r
+                    }
+                    Err(payload) if is_salsa_cancelled(&payload) => {
+                        *db = db.clone();
+                        Pass2FileResult::skipped(
+                            &entry.rel,
+                            &format!("type inference timed out after {}ms", watchdog.timeout_ms()),
+                        )
+                    }
+                    Err(payload) => {
+                        *db = db.fresh_empty();
+                        Pass2FileResult::skipped(&entry.rel, &panic_message(&payload))
+                    }
+                };
                 out.push(result);
                 if (in_chunk + 1).is_multiple_of(PASS2_WAVE_AST_CLEAR_INTERVAL) {
                     db.clear_parsed_modules_only();
                 }
             }
         }
+        drop(watchdog);
         out
     };
     merge_pass2_results(

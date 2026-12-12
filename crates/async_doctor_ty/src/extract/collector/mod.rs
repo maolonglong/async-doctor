@@ -97,6 +97,9 @@ pub(crate) struct CallCollector<'a, 'db> {
     fn_scopes: Vec<FnScope>,
     /// True if the current file's source mentions `boto` (fast pre-filter for boto synthesis).
     file_mentions_boto: bool,
+    /// True if the current file defines a container of ≥4 type/class-like literals
+    /// (pre-filter for the PEP 604 loop-`|` `ty` hang guard).
+    pub(crate) file_has_type_collection: bool,
 }
 
 /// One enclosing `def` scope for nested-def offload-wrapper detection.
@@ -193,6 +196,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             fn_scopes: Vec::new(),
             file_mentions_boto: memchr::memmem::find(ctx.source.as_str().as_bytes(), b"boto")
                 .is_some(),
+            file_has_type_collection: false,
         }
     }
 
@@ -217,6 +221,8 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             current_fn: Some(id),
             unmodified_params: visit::compute_unmodified_params(&param_names, body),
             param_names,
+            disable_ty_inference: self.file_has_type_collection
+                && crate::extract::timeout::body_has_loop_bitor_cycle(body),
             ..FnLocalState::default()
         };
         self.depths = ControlDepths::default();
@@ -241,10 +247,18 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     }
 
     #[inline]
+    pub(crate) fn disable_current_scope_ty_inference(&mut self) {
+        self.locals.disable_ty_inference = true;
+    }
+
+    #[inline]
     pub(super) fn inferred_type_cached(
         &self,
         expr: &Expr,
     ) -> Option<ty_python_semantic::types::Type<'db>> {
+        if self.locals.disable_ty_inference {
+            return None;
+        }
         let key = expr as *const Expr as usize;
         if let Some(&cached) = self.memo.inferred_type.borrow().get(&key) {
             return cached;
@@ -254,6 +268,28 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         ty
     }
 
+    #[inline]
+    pub(super) fn inferred_type_expr<T: ty_python_semantic::HasType>(
+        &self,
+        node: &T,
+    ) -> Option<ty_python_semantic::types::Type<'db>> {
+        if self.locals.disable_ty_inference {
+            return None;
+        }
+        node.inferred_type(self.model)
+    }
+
+    #[inline]
+    pub(super) fn definitions_for_attr(
+        &self,
+        attr: &ast::ExprAttribute,
+    ) -> Vec<ty_python_semantic::ResolvedDefinition<'db>> {
+        if self.locals.disable_ty_inference {
+            return Vec::new();
+        }
+        ty_python_semantic::definitions_for_attribute(self.model, attr)
+    }
+
     /// Cached `definitions_for_name` (`ResolveAliases`) / `definitions_for_attribute`
     /// for AST-borrowed `&Expr` nodes. Never pass stack-allocated synthetic nodes.
     pub(super) fn resolved_defs_cached(
@@ -261,6 +297,9 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         expr: &Expr,
     ) -> Vec<Option<ty_python_core::definition::Definition<'db>>> {
         if !matches!(expr, Expr::Name(_) | Expr::Attribute(_)) {
+            return Vec::new();
+        }
+        if matches!(expr, Expr::Attribute(_)) && self.locals.disable_ty_inference {
             return Vec::new();
         }
         let key = expr as *const Expr as usize;
@@ -274,9 +313,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 name.into(),
                 ty_python_semantic::ImportAliasResolution::ResolveAliases,
             ),
-            Expr::Attribute(attr) => {
-                ty_python_semantic::definitions_for_attribute(self.model, attr)
-            }
+            Expr::Attribute(attr) => self.definitions_for_attr(attr),
             _ => Vec::new(),
         };
         let defs: Vec<Option<ty_python_core::definition::Definition<'db>>> =

@@ -11,7 +11,6 @@ use ruff_db::parsed::parsed_module;
 use ruff_python_ast::{self as ast, Expr, Stmt};
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_core::definition::{Definition, DefinitionKind};
-use ty_python_semantic::HasType;
 use ty_python_semantic::types::{Type, TypeDefinition};
 
 use super::CallCollector;
@@ -266,7 +265,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         {
             return true;
         }
-        let Some(ty) = arg.inferred_type(self.model) else {
+        let Some(ty) = self.inferred_type_expr(arg) else {
             return false;
         };
         let env = self.model.program_environment();

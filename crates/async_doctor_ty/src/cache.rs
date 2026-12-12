@@ -106,7 +106,10 @@ use serde::{Deserialize, Serialize};
 /// v42: `unawaited-coroutine` also catches direct coroutine calls used in
 /// boolean truthiness checks (`if`/`while`/`not`/`bool()`/`assert`/ternary/
 /// comprehension filter) and `in`/`not in` membership tests.
-pub const CACHE_SCHEMA_VERSION: u32 = 42;
+/// v43: guard against `ty_python_semantic`'s exponential PEP 604 loop-`|`
+/// union blowup in affected scopes and add a per-file Salsa cancellation
+/// watchdog.
+pub const CACHE_SCHEMA_VERSION: u32 = 43;
 
 /// Tool version embedded in the cache path (from this crate's Cargo.toml).
 pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");

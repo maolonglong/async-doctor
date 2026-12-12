@@ -5,11 +5,12 @@ use std::fs;
 
 use async_doctor_core::ProjectFacts;
 
-use super::helpers::{clone_fixture, fresh_cache_dir, report_json_with_cache_budget};
+use super::helpers::{clone_fixture, fresh_cache_dir, report_json_with_cache_budget, temp_project};
 use crate::cache::{
     CachedCallee, CachedEdge, CachedFollowTarget, CachedFunction, PackageCache, save_package_cache,
 };
 use crate::extract::FOLLOW_BUDGET_DEFAULT;
+use crate::scan_path;
 use crate::sitepkgs::{PackageCacheBatch, materialize_cached_functions};
 use async_doctor_core::{CallKind, ConditionTag};
 
@@ -311,4 +312,95 @@ fn follow_budget_skipped_reported_and_identical_cold_warm() {
         v["environment"]
     );
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn pep604_loop_bitor_union_completes_fast_without_losing_sibling_inference() {
+    // Regression for NVIDIA/NeMo-Agent-Toolkit#935 (`nat/plugins/mcp/utils.py`):
+    // building a PEP 604 `|` union in a loop over a multi-type dict caused
+    // >150s exponential blowup inside `ty_python_semantic` 0.0.20.
+    let dir = temp_project(&[(
+        "mod.py",
+        r#"import time
+from typing import Any
+
+def build_schema(json_types: list[str]):
+    type_map = {
+        'string': str, 'number': float, 'integer': int,
+        'boolean': bool, 'array': list, 'null': None, 'object': dict,
+    }
+    def _inner(types: list[str]) -> object:
+        field_type = None
+        for t in types:
+            mapped = type_map.get(t, Any)
+            field_type = mapped if field_type is None else field_type | mapped
+        return field_type
+    return _inner(json_types)
+
+def unannotated_nested(json_types: list[str]):
+    type_map = {
+        'a': str, 'b': float, 'c': int, 'd': bool, 'e': list, 'f': dict, 'g': None,
+    }
+    def _helper(types: list[str]):
+        acc = object
+        for t in types:
+            acc |= type_map.get(t, object)
+        return acc
+    return _helper(json_types)
+
+async def sibling_handler():
+    time.sleep(1)
+"#,
+    )]);
+    let start = std::time::Instant::now();
+    let report = scan_path(&dir).expect("scan must complete");
+    let elapsed = start.elapsed();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "PEP 604 loop-`|` file must not hang ty (took {elapsed:?})"
+    );
+    assert!(report.complete, "skipped={:?}", report.skipped);
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.rule == "blocking-sleep" && f.entry.name == "sibling_handler"),
+        "sibling async function must retain normal findings: {:?}",
+        report.findings
+    );
+}
+
+#[test]
+fn non_type_loop_bitor_retains_ty_inference() {
+    // Bitwise `|` loops on ints/dicts must NOT disable `ty` inference in the same function.
+    let dir = temp_project(&[(
+        "mod.py",
+        r#"class Worker:
+    async def ping(self) -> None:
+        pass
+
+async def handler(items: list[str]):
+    flags_map = {'a': 1, 'b': 2, 'c': 4, 'd': 8, 'e': 16}
+    flags = 0
+    for item in items:
+        flags = flags | flags_map.get(item, 0)
+    w = Worker()
+    w.ping()
+    return flags
+"#,
+    )]);
+    let report = scan_path(&dir).expect("scan must complete");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert!(report.complete, "skipped={:?}", report.skipped);
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.rule == "unawaited-coroutine"),
+        "int BitOr loop must keep ty inference active for w.ping(): {:?}",
+        report.findings
+    );
 }

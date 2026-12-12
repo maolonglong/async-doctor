@@ -4,7 +4,6 @@ use async_doctor_core::{CallKind, CalleeRef, FunctionId, LiteralArg};
 use ruff_python_ast::{self as ast, Expr};
 use ruff_text_size::Ranged;
 use ty_python_core::definition::DefinitionKind;
-use ty_python_semantic::definitions_for_attribute;
 
 use super::CallCollector;
 use crate::extract::helpers::{
@@ -435,7 +434,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         {
             return;
         }
-        let resolved = definitions_for_attribute(self.model, attr);
+        let resolved = self.definitions_for_attr(attr);
         let mut fid = None;
         for r in &resolved {
             if let Some(def) = r.definition()

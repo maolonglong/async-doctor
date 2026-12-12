@@ -2,7 +2,7 @@
 
 use ruff_db::files::FilePath;
 use ruff_python_ast::{self as ast, Expr};
-use ty_python_semantic::{ImportAliasResolution, definitions_for_attribute, definitions_for_name};
+use ty_python_semantic::{ImportAliasResolution, definitions_for_name};
 
 use super::CallCollector;
 use crate::extract::helpers::{
@@ -110,7 +110,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 name.into(),
                 ImportAliasResolution::ResolveAliases,
             ),
-            Expr::Attribute(attr) => definitions_for_attribute(self.model, attr),
+            Expr::Attribute(attr) => self.definitions_for_attr(attr),
             _ => Vec::new(),
         };
         for r in &resolved {

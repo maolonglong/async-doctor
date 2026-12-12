@@ -6,7 +6,6 @@ use ruff_db::parsed::parsed_module;
 use ruff_python_ast::visitor::{Visitor, walk_expr, walk_pattern, walk_stmt};
 use ruff_python_ast::{self as ast, Expr, Pattern, Stmt};
 use ty_python_core::definition::DefinitionKind;
-use ty_python_semantic::definitions_for_attribute;
 
 use super::CallCollector;
 use super::thread_guards::expr_attr_path;
@@ -90,7 +89,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     }
 
     pub(super) fn is_concurrent_future_method(&self, attr: &ast::ExprAttribute) -> bool {
-        let definitions = definitions_for_attribute(self.model, attr);
+        let definitions = self.definitions_for_attr(attr);
         !definitions.is_empty()
             && definitions.iter().all(|r| {
                 r.definition()

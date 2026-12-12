@@ -13,7 +13,6 @@ use async_doctor_core::{CallKind, CalleeRef, FunctionId, OffloadKind};
 use ruff_python_ast::Expr;
 use ruff_python_ast::visitor::{Visitor, walk_expr};
 use ruff_text_size::TextRange;
-use ty_python_semantic::HasType;
 use ty_python_semantic::types::{Type, TypeDefinition};
 
 use super::CallCollector;
@@ -101,7 +100,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         callable_expr: &Expr,
     ) -> Option<&'static str> {
         if matches!(
-            recv.inferred_type(self.model),
+            self.inferred_type_expr(recv),
             Some(Type::ClassLiteral(_) | Type::SubclassOf(_))
         ) {
             return None;
@@ -117,7 +116,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         recv: &Expr,
         callable_expr: &Expr,
     ) -> Option<&'static str> {
-        if let Some(ty) = recv.inferred_type(self.model) {
+        if let Some(ty) = self.inferred_type_expr(recv) {
             let env = self.model.program_environment();
             if let Some(h) = self.type_to_sync_db_handle(ty, &env) {
                 return Some(h);

@@ -8,9 +8,7 @@ use ruff_python_ast::{self as ast, Expr, Stmt};
 use ruff_text_size::Ranged;
 use ty_python_core::definition::{Definition, DefinitionKind};
 use ty_python_semantic::types::{DynamicType, Type, TypeDefinition};
-use ty_python_semantic::{
-    HasType, ImportAliasResolution, definitions_for_attribute, definitions_for_name,
-};
+use ty_python_semantic::{ImportAliasResolution, definitions_for_attribute, definitions_for_name};
 
 use super::super::CallCollector;
 use super::super::loop_guards::{expr_is_get_event_loop, expr_is_get_running_loop};
@@ -116,7 +114,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 return false;
             }
         }
-        if let Some(call_ty) = Expr::Call(call.clone()).inferred_type(self.model) {
+        if let Some(call_ty) = self.inferred_type_expr(&Expr::Call(call.clone())) {
             let env = self.model.program_environment();
             if let Some(q) = self.type_to_instance_qualname(call_ty, &env)
                 && matches!(
@@ -362,7 +360,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 name.into(),
                 ImportAliasResolution::ResolveAliases,
             ),
-            Expr::Attribute(attr) => definitions_for_attribute(self.model, attr),
+            Expr::Attribute(attr) => self.definitions_for_attr(attr),
             _ => Vec::new(),
         };
         if resolved.is_empty() {
@@ -464,7 +462,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 }
             }
         }
-        if let Some(ty) = expr.inferred_type(self.model) {
+        if let Some(ty) = self.inferred_type_expr(expr) {
             let env = self.model.program_environment();
             self.collect_type_protocol_fids(ty, &env, &mut out);
         }
