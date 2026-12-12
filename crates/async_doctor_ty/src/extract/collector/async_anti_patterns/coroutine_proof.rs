@@ -4,6 +4,7 @@ use async_doctor_core::{AntiPatternSite, CallKind, CalleeRef, FunctionId};
 use ruff_db::files::FilePath;
 use ruff_db::parsed::parsed_module;
 use ruff_db::source::source_text;
+use ruff_python_ast::helpers::{body_without_leading_docstring, is_stub_body};
 use ruff_python_ast::{self as ast, Expr, Stmt};
 use ruff_text_size::Ranged;
 use ty_python_core::definition::{Definition, DefinitionKind};
@@ -14,6 +15,32 @@ use super::super::CallCollector;
 use super::super::loop_guards::{expr_is_get_event_loop, expr_is_get_running_loop};
 use super::{decorator_preserves_coroutine, return_annotation_mentions_async_iter};
 use crate::extract::constants::body_has_yield;
+
+/// In an implementation, `async def ... -> AsyncIterator` without a yield is
+/// a coroutine *returning* an iterator. Only declarations can hide a yield.
+fn may_be_generator(
+    db: &dyn ty_python_semantic::Db,
+    def: Definition<'_>,
+    node: &ast::StmtFunctionDef,
+) -> bool {
+    let body = body_without_leading_docstring(&node.body);
+    if body_has_yield(body) {
+        return true;
+    }
+    if node.returns.is_none() {
+        return false;
+    }
+    let declaration = def.file(db).is_stub(db)
+        || body.is_empty()
+        || is_stub_body(body)
+        || node.decorator_list.iter().any(|d| match &d.expression {
+            Expr::Name(n) => matches!(n.id.as_str(), "overload" | "abstractmethod"),
+            Expr::Attribute(a) => matches!(a.attr.as_str(), "overload" | "abstractmethod"),
+            _ => false,
+        });
+    declaration
+        && return_annotation_mentions_async_iter(source_text(db, def.file(db)).as_str(), node)
+}
 
 impl<'a, 'db> CallCollector<'a, 'db> {
     pub(super) fn expr_is_proven_coroutine(&self, expr: &Expr) -> bool {
@@ -52,12 +79,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 continue;
             };
             let parsed = parsed_module(db, def.python_file(db)).load(db);
-            let node = fdef.node(&parsed);
-            if body_has_yield(&node.body) {
-                return true;
-            }
-            let src = source_text(db, def.file(db));
-            if return_annotation_mentions_async_iter(src.as_str(), node) {
+            if may_be_generator(db, def, fdef.node(&parsed)) {
                 return true;
             }
         }
@@ -137,7 +159,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             let py_file = def.python_file(self.model.db());
             let parsed = parsed_module(self.model.db(), py_file).load(self.model.db());
             let node = fdef.node(&parsed);
-            if !node.is_async || body_has_yield(&node.body) {
+            if !node.is_async || may_be_generator(self.model.db(), def, node) {
                 return false;
             }
             if !node
@@ -145,10 +167,6 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 .iter()
                 .all(|d| decorator_preserves_coroutine(&d.expression))
             {
-                return false;
-            }
-            let src = source_text(self.model.db(), def.file(self.model.db()));
-            if return_annotation_mentions_async_iter(src.as_str(), node) {
                 return false;
             }
         }

@@ -269,7 +269,11 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 {
                     return Some(mapped);
                 }
-                return Some(format!("{recv}.{}", attr.attr.as_str()));
+                // `super` is a proxy. Fall through to the defining method below;
+                // a shared `builtins.super.__init__` key aliases unrelated bases.
+                if recv != "builtins.super" {
+                    return Some(format!("{recv}.{}", attr.attr.as_str()));
+                }
             }
             // dist-packages / weak typing: still recognize asyncio redis receivers.
             if self.expr_looks_like_asyncio_redis(&attr.value) {

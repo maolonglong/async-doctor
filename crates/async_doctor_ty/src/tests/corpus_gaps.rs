@@ -494,6 +494,98 @@ async def ok_unknown_base_iter():
 }
 
 #[test]
+fn protocol_corrections_require_complete_methods_after_overrides() {
+    let report = scan_path(&fixtures_dir().join("protocol_proofs")).unwrap();
+    let mut entries = Vec::new();
+    for finding in &report.findings {
+        if finding.entry.name == "complete" {
+            assert_eq!(finding.rule, "sync-with-async-cm");
+            assert!(finding.fix.hint.contains("async with"));
+        } else {
+            assert_eq!(finding.rule, "sync-for-async-iterable");
+            assert!(finding.fix.hint.contains("async for"));
+        }
+        entries.push(finding.entry.name.as_str());
+    }
+    entries.sort_unstable();
+    assert_eq!(
+        entries,
+        ["complete", "generator", "generator_override", "iterator"]
+    );
+}
+
+#[test]
+fn async_iterator_annotations_do_not_turn_coroutine_factories_into_generators() {
+    let dir = temp_project(&[
+        (
+            "external.pyi",
+            "from collections.abc import AsyncIterator\nasync def external_stream() -> AsyncIterator[int]: ...\n",
+        ),
+        (
+            "streams.py",
+            r#"
+from collections.abc import AsyncIterator
+from external import external_stream
+
+async def stream() -> AsyncIterator[int]:
+    yield 1
+
+async def open_stream() -> AsyncIterator[int]:
+    return stream()
+
+async def placeholder() -> AsyncIterator[int]: ...
+
+async def direct_async_for():
+    async for _ in open_stream(): pass
+
+async def direct_for():
+    for _ in open_stream(): pass
+
+async def named_async_for():
+    it = open_stream()
+    async for _ in it: pass
+
+async def discarded():
+    open_stream()
+
+async def valid():
+    async for _ in await open_stream(): pass
+    async for _ in stream(): pass
+    async for _ in external_stream(): pass
+    async for _ in placeholder(): pass
+
+async def direct_gen_for():
+    for _ in stream(): pass
+"#,
+        ),
+    ]);
+    let report = scan_path(&dir).unwrap();
+    let mut entries = Vec::new();
+    for finding in &report.findings {
+        if finding.entry.name == "direct_gen_for" {
+            assert_eq!(finding.rule, "sync-for-async-iterable");
+            assert!(finding.fix.hint.contains("async for"));
+        } else {
+            assert_eq!(finding.rule, "unawaited-coroutine");
+            assert!(finding.fix.hint.is_empty());
+        }
+        entries.push(finding.entry.name.as_str());
+    }
+    entries.sort_unstable();
+    assert_eq!(
+        entries,
+        [
+            "direct_async_for",
+            "direct_for",
+            "direct_gen_for",
+            "discarded",
+            "named_async_for",
+        ]
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn sqlalchemy_declarative_base_and_metadata_ddl_report_blocking_db() {
     let dir = temp_project(&[
         (

@@ -356,8 +356,9 @@ context managers, `httpx2.websockets.AsyncWebSocketClient.connect` /
 `Condition` / `CapacityLimiter` / `create_task_group`,
 `sqlalchemy.ext.asyncio.AsyncSession` / `AsyncEngine.begin`,
 `aioboto3.Session.client`, `redis.asyncio.Redis.pipeline`, or a class that
-defines or inherits `__aenter__` without `__enter__` across a resolved base
-chain). Entering an async-only context
+defines or inherits awaitable `__aenter__` and `__aexit__` without `__enter__`
+across a resolved base chain). Unknown class decorators and custom metaclasses
+can change the protocol, so the scanner skips those proofs. Entering an async-only context
 manager with sync `with` raises `TypeError` at runtime. Sync anyio timeouts
 (`fail_after`, `move_on_after`) are not flagged — they expose `__enter__` and
 `with` is correct.
@@ -374,7 +375,9 @@ iterable (`async def` generator call, known async stream such as
 `httpx.Response.aiter_*`, `httpx2.Response.aiter_*`, `redis.asyncio.Redis.scan_iter`,
 `redis.asyncio.PubSub.listen`, `aiohttp.StreamReader`, `asyncpg.Connection.cursor`,
 `AsyncResult`, or a class defining or inheriting `__aiter__` without `__iter__`
-or `__getitem__` across a resolved base chain). Sync iteration raises `TypeError` at runtime.
+or `__getitem__` across a resolved base chain). For project classes, the scanner
+recognizes an async-generator `__aiter__` or a synchronous `__aiter__` returning
+the receiver with an awaitable `__anext__`. Sync iteration raises `TypeError` at runtime.
 Coroutine objects instead report `unawaited-coroutine`; a coroutine object is
 not its result and implements neither iteration protocol.
 
@@ -403,7 +406,10 @@ of a sync or async loop, comprehension, or `with` statement. Bare calls and
 truthiness checks never execute the body (coroutines are always truthy and emit
 `RuntimeWarning: coroutine '...' was never awaited`); membership and protocol
 uses raise `TypeError`. `async for` and `async with` do not implicitly await a
-coroutine to obtain its result. Excludes variables, walrus bindings, `is None`
+coroutine to obtain its result. An `async def` implementation that returns an
+`AsyncIterator` without yielding still creates a coroutine. Boolean checks
+only inspect operands before and including a proven short circuit.
+Excludes walrus bindings, `is None`
 checks, async generators (`yield`), `@asynccontextmanager`, and custom
 decorators that may alter call semantics.
 

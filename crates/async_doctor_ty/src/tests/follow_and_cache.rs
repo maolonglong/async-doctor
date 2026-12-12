@@ -10,6 +10,64 @@ use super::helpers::{clone_fixture, fresh_cache_dir, report_json_with_cache, tem
 use crate::{scan_path, scan_path_with_cache, scan_path_with_options};
 
 #[test]
+fn super_calls_follow_only_their_own_base_method() {
+    let dir = temp_project(&[
+        (".venv/pyvenv.cfg", "home = /usr/bin\n"),
+        (
+            ".venv/lib/python3.12/site-packages/remote/__init__.py",
+            r#"
+import time
+
+class Slow:
+    def __init__(self, msg: str):
+        time.sleep(1)
+
+class Local:
+    def __init__(self, msg: str):
+        self.msg = msg
+"#,
+        ),
+        (
+            "app.py",
+            r#"
+from remote import Slow, Local
+
+class ReportError(Exception):
+    def __init__(self, msg: str):
+        super().__init__(msg)
+
+class Device(Slow):
+    def __init__(self, msg: str):
+        super().__init__(msg)
+
+class Buffer(Local):
+    def __init__(self, msg: str):
+        super(Buffer, self).__init__(msg)
+
+async def fail():
+    raise ReportError('oops')
+
+async def create():
+    return Device('connect')
+
+async def save():
+    return Buffer('safe')
+"#,
+        ),
+    ]);
+    let cache = fresh_cache_dir("super-methods");
+    let report = scan_path_with_cache(&dir, Some(&cache)).unwrap();
+    let hits: Vec<_> = report
+        .findings
+        .iter()
+        .map(|f| (f.entry.name.as_str(), f.rule.as_str()))
+        .collect();
+    assert_eq!(hits, [("create", "blocking-sleep")]);
+    let _ = fs::remove_dir_all(dir);
+    let _ = fs::remove_dir_all(cache);
+}
+
+#[test]
 fn m2_nested_same_name_not_merged() {
     let dir = temp_project(&[(
         "nest.py",

@@ -5,13 +5,13 @@
 //! 1. Neither the class nor any ancestor defines the sync protocol dunder
 //!    (`__enter__` for context managers; `__iter__` or `__getitem__` for
 //!    iterables),
-//! 2. Every base class in the hierarchy resolves cleanly (unknown/unresolved
-//!    or unverified `.pyi` bases abort the proof conservatively), and
-//! 3. At least one class in the resolved hierarchy defines or is known to
-//!    provide the async protocol (`__aenter__` or `__aiter__`).
+//! 2. All bases resolve and the hierarchy has no dynamic protocol bindings, and
+//! 3. The effective methods support both steps of the requested protocol.
 
 use ruff_db::files::FilePath;
 use ruff_db::parsed::parsed_module;
+use ruff_python_ast::helpers::body_without_leading_docstring;
+use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
 use ruff_python_ast::{self as ast, Expr, Stmt};
 use rustc_hash::FxHashMap;
 use ty_python_core::definition::{Definition, DefinitionKind};
@@ -23,6 +23,7 @@ use ty_python_semantic::{
 
 use super::super::CallCollector;
 use super::{is_known_async_only_cm_qual, is_known_async_only_iterable_type_qual};
+use crate::extract::constants::body_has_yield;
 
 const MAX_MRO_DEPTH: usize = 16;
 
@@ -33,28 +34,35 @@ pub(super) enum AsyncProtocolKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ClassProtocolProof {
-    AsyncOnly,
-    Neutral,
-    HasSyncOrUnknown,
+enum EntryMethod {
+    /// `__aenter__` needs `__aexit__`; `__aiter__` returning self needs `__anext__`.
+    NeedsCompanion,
+    /// An async-generator `__aiter__` supplies its own iterator.
+    ReturnsIterator,
 }
 
-struct BodyProtocolScan {
-    has_async: bool,
-    has_sync: bool,
+/// Keep partial proofs while traversing bases: different classes can supply
+/// the two methods. `None` instead of a proof means sync support or uncertainty.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ClassProtocolProof {
+    entry: Option<EntryMethod>,
+    companion: bool,
 }
 
-fn is_sync_dunder(name: &str, kind: AsyncProtocolKind) -> bool {
-    match kind {
-        AsyncProtocolKind::ContextManager => name == "__enter__",
-        AsyncProtocolKind::Iterable => matches!(name, "__iter__" | "__getitem__"),
+impl ClassProtocolProof {
+    fn complete(self) -> bool {
+        match self.entry {
+            Some(EntryMethod::NeedsCompanion) => self.companion,
+            Some(EntryMethod::ReturnsIterator) => true,
+            None => false,
+        }
     }
 }
 
 fn is_async_dunder(name: &str, kind: AsyncProtocolKind) -> bool {
     match kind {
-        AsyncProtocolKind::ContextManager => name == "__aenter__",
-        AsyncProtocolKind::Iterable => name == "__aiter__",
+        AsyncProtocolKind::ContextManager => matches!(name, "__aenter__" | "__aexit__"),
+        AsyncProtocolKind::Iterable => matches!(name, "__aiter__" | "__anext__"),
     }
 }
 
@@ -86,7 +94,7 @@ fn known_base_protocol_proof(qual: &str, kind: AsyncProtocolKind) -> Option<Clas
             | "typing.Protocol"
             | "typing_extensions.Protocol"
     ) {
-        return Some(ClassProtocolProof::Neutral);
+        return Some(ClassProtocolProof::default());
     }
     match kind {
         AsyncProtocolKind::ContextManager => {
@@ -99,82 +107,114 @@ fn known_base_protocol_proof(qual: &str, kind: AsyncProtocolKind) -> Option<Clas
                         | "_collections_abc.AsyncContextManager"
                 )
             {
-                return Some(ClassProtocolProof::AsyncOnly);
+                return Some(ClassProtocolProof {
+                    entry: Some(EntryMethod::NeedsCompanion),
+                    companion: true,
+                });
             }
         }
         AsyncProtocolKind::Iterable => {
             if is_known_async_only_iterable_type_qual(qual) {
-                return Some(ClassProtocolProof::AsyncOnly);
+                return Some(ClassProtocolProof {
+                    entry: Some(EntryMethod::ReturnsIterator),
+                    companion: false,
+                });
             }
         }
     }
     None
 }
 
-fn stmt_body_defines_sync_dunder(stmts: &[Stmt], kind: AsyncProtocolKind) -> bool {
-    for stmt in stmts {
-        match stmt {
-            Stmt::FunctionDef(f) if is_sync_dunder(f.name.as_str(), kind) => return true,
-            Stmt::Assign(a)
-                if a.targets
-                    .iter()
-                    .any(|t| matches!(t, Expr::Name(n) if is_sync_dunder(n.id.as_str(), kind))) =>
-            {
-                return true;
-            }
-            Stmt::AnnAssign(a) if matches!(a.target.as_ref(), Expr::Name(n) if is_sync_dunder(n.id.as_str(), kind)) =>
-            {
-                return true;
-            }
-            Stmt::If(s) => {
-                if stmt_body_defines_sync_dunder(&s.body, kind)
-                    || s.elif_else_clauses
-                        .iter()
-                        .any(|c| stmt_body_defines_sync_dunder(&c.body, kind))
-                {
-                    return true;
-                }
-            }
-            Stmt::Try(s) => {
-                if stmt_body_defines_sync_dunder(&s.body, kind)
-                    || s.handlers.iter().any(|h| {
-                        let ast::ExceptHandler::ExceptHandler(h) = h;
-                        stmt_body_defines_sync_dunder(&h.body, kind)
-                    })
-                    || stmt_body_defines_sync_dunder(&s.orelse, kind)
-                    || stmt_body_defines_sync_dunder(&s.finalbody, kind)
-                {
-                    return true;
-                }
-            }
-            Stmt::Match(s)
-                if s.cases
-                    .iter()
-                    .any(|c| stmt_body_defines_sync_dunder(&c.body, kind)) =>
-            {
-                return true;
-            }
-            _ => {}
-        }
-    }
-    false
+/// Outside unconditional method definitions, a class-scope binding can add
+/// sync support or shadow an inherited async method. Don't visit nested scopes.
+struct ProtocolBindings {
+    kind: AsyncProtocolKind,
+    found: bool,
 }
 
-fn scan_class_body_protocol(body: &[Stmt], kind: AsyncProtocolKind) -> BodyProtocolScan {
-    let has_sync = stmt_body_defines_sync_dunder(body, kind);
-    let mut has_async = false;
-    for stmt in body {
-        if let Stmt::FunctionDef(f) = stmt
-            && is_async_dunder(f.name.as_str(), kind)
-        {
-            has_async = true;
-            break;
+impl ProtocolBindings {
+    fn check(&mut self, name: &str) {
+        self.found |= is_async_dunder(name, self.kind)
+            || match self.kind {
+                AsyncProtocolKind::ContextManager => name == "__enter__",
+                AsyncProtocolKind::Iterable => matches!(name, "__iter__" | "__getitem__"),
+            };
+    }
+}
+
+impl<'a> Visitor<'a> for ProtocolBindings {
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        match stmt {
+            Stmt::FunctionDef(f) => self.check(f.name.as_str()),
+            Stmt::ClassDef(c) => self.check(c.name.as_str()),
+            _ => walk_stmt(self, stmt),
         }
     }
-    BodyProtocolScan {
-        has_async,
-        has_sync,
+
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        match expr {
+            Expr::Name(n) if n.ctx != ast::ExprContext::Load => self.check(n.id.as_str()),
+            _ => walk_expr(self, expr),
+        }
     }
+
+    fn visit_alias(&mut self, alias: &'a ast::Alias) {
+        self.check(alias.asname.as_ref().unwrap_or(&alias.name).as_str());
+    }
+}
+
+fn scan_class_body_protocol(body: &[Stmt], kind: AsyncProtocolKind) -> Option<ClassProtocolProof> {
+    let mut proof = ClassProtocolProof::default();
+    let mut bindings = ProtocolBindings { kind, found: false };
+    for stmt in body {
+        let f = match stmt {
+            Stmt::FunctionDef(f) if is_async_dunder(f.name.as_str(), kind) => f,
+            _ => {
+                bindings.visit_stmt(stmt);
+                if bindings.found {
+                    return None;
+                }
+                continue;
+            }
+        };
+
+        // Python passes the receiver and, for __aexit__, the exception triple.
+        let args = &f.parameters;
+        let arity = if f.name.as_str() == "__aexit__" { 4 } else { 1 };
+        let mut positional = args.posonlyargs.iter().chain(&args.args);
+        if !f.decorator_list.is_empty()
+            || (args.vararg.is_none() && args.posonlyargs.len() + args.args.len() < arity)
+            || positional
+                .clone()
+                .skip(arity)
+                .chain(&args.kwonlyargs)
+                .any(|p| p.default.is_none())
+        {
+            return None;
+        }
+
+        let yields = body_has_yield(&f.body);
+        match f.name.as_str() {
+            "__aenter__" if f.is_async && !yields => {
+                proof.entry = Some(EntryMethod::NeedsCompanion)
+            }
+            "__aexit__" | "__anext__" if f.is_async && !yields => proof.companion = true,
+            "__aiter__" if f.is_async && yields => proof.entry = Some(EntryMethod::ReturnsIterator),
+            "__aiter__" if !f.is_async => {
+                let [Stmt::Return(ret)] = body_without_leading_docstring(&f.body) else {
+                    return None;
+                };
+                let receiver = positional.next()?.name();
+                if !matches!(ret.value.as_deref(), Some(Expr::Name(n)) if n.id.as_str() == receiver.as_str())
+                {
+                    return None;
+                }
+                proof.entry = Some(EntryMethod::NeedsCompanion);
+            }
+            _ => return None,
+        }
+    }
+    Some(proof)
 }
 
 impl<'a, 'db> CallCollector<'a, 'db> {
@@ -201,7 +241,10 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             let Some(def) = r.definition() else {
                 return false;
             };
-            if self.classify_class_def(def, kind, &mut memo, 0) != ClassProtocolProof::AsyncOnly {
+            if !self
+                .classify_class_def(def, kind, &mut memo, 0)
+                .is_some_and(ClassProtocolProof::complete)
+            {
                 return false;
             }
         }
@@ -237,8 +280,9 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             ty.definition(self.model.db(), env)
         {
             let mut memo = FxHashMap::default();
-            return self.classify_class_def(def, kind, &mut memo, 0)
-                == ClassProtocolProof::AsyncOnly;
+            return self
+                .classify_class_def(def, kind, &mut memo, 0)
+                .is_some_and(ClassProtocolProof::complete);
         }
         false
     }
@@ -249,16 +293,16 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         kind: AsyncProtocolKind,
         memo: &mut FxHashMap<Definition<'db>, Option<ClassProtocolProof>>,
         depth: usize,
-    ) -> ClassProtocolProof {
+    ) -> Option<ClassProtocolProof> {
         if depth > MAX_MRO_DEPTH {
-            return ClassProtocolProof::HasSyncOrUnknown;
+            return None;
         }
         if let Some(&cached) = memo.get(&def) {
-            return cached.unwrap_or(ClassProtocolProof::HasSyncOrUnknown);
+            return cached;
         }
         memo.insert(def, None);
         let result = self.classify_class_def_inner(def, kind, memo, depth);
-        memo.insert(def, Some(result));
+        memo.insert(def, result);
         result
     }
 
@@ -268,54 +312,75 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         kind: AsyncProtocolKind,
         memo: &mut FxHashMap<Definition<'db>, Option<ClassProtocolProof>>,
         depth: usize,
-    ) -> ClassProtocolProof {
+    ) -> Option<ClassProtocolProof> {
         let db = self.model.db();
         if let Some(name) = def.name(db)
             && let Some(module) = self.module_of_def(def)
         {
             let qual = format!("{module}.{name}");
             if let Some(known) = known_base_protocol_proof(&qual, kind) {
-                return known;
+                return Some(known);
             }
         }
 
         let file = def.file(db);
         let FilePath::System(sys) = file.path(db) else {
-            return ClassProtocolProof::HasSyncOrUnknown;
+            return None;
         };
         if sys.extension() == Some("pyi") {
-            return ClassProtocolProof::HasSyncOrUnknown;
+            return None;
         }
         let DefinitionKind::Class(cdef) = def.kind(db) else {
-            return ClassProtocolProof::HasSyncOrUnknown;
+            return None;
         };
 
         let parsed = parsed_module(db, def.python_file(db)).load(db);
         let class_node = cdef.node(&parsed);
-        let scan = scan_class_body_protocol(&class_node.body, kind);
-        if scan.has_sync {
-            return ClassProtocolProof::HasSyncOrUnknown;
+        if !class_node.keywords().is_empty() {
+            return None;
         }
-
-        let mut has_async = scan.has_async;
-        if !class_node.bases().is_empty() {
-            let class_model = SemanticModel::new(db, def.program_file(db));
-            for base in class_node.bases() {
-                match self.classify_base_expr(&class_model, base, kind, memo, depth + 1) {
-                    ClassProtocolProof::AsyncOnly => has_async = true,
-                    ClassProtocolProof::Neutral => {}
-                    ClassProtocolProof::HasSyncOrUnknown => {
-                        return ClassProtocolProof::HasSyncOrUnknown;
-                    }
-                }
+        let class_model = SemanticModel::new(db, def.program_file(db));
+        // `typing.final` preserves the class (e.g. async_timeout.Timeout).
+        // A user decorator with the same spelling can install sync methods.
+        for decorator in &class_node.decorator_list {
+            let resolved = match &decorator.expression {
+                Expr::Name(n) => definitions_for_name(
+                    &class_model,
+                    n.id.as_str(),
+                    n.into(),
+                    ImportAliasResolution::ResolveAliases,
+                ),
+                Expr::Attribute(a) => definitions_for_attribute(&class_model, a),
+                _ => return None,
+            };
+            if resolved.is_empty()
+                || !resolved.iter().all(|r| {
+                    matches!(
+                        r.definition()
+                            .and_then(|d| self.qualname_from_def(d))
+                            .as_deref(),
+                        Some("typing.final" | "typing_extensions.final")
+                    )
+                })
+            {
+                return None;
             }
         }
 
-        if has_async {
-            ClassProtocolProof::AsyncOnly
-        } else {
-            ClassProtocolProof::Neutral
+        let mut proof = scan_class_body_protocol(&class_node.body, kind)?;
+        let mut inherited_entry = None;
+        if !class_node.bases().is_empty() {
+            for base in class_node.bases() {
+                let parent = self.classify_base_expr(&class_model, base, kind, memo, depth + 1)?;
+                proof.companion |= parent.companion;
+                // For competing inherited __aiter__ forms, require both to work.
+                if inherited_entry.is_none() || parent.entry == Some(EntryMethod::NeedsCompanion) {
+                    inherited_entry = parent.entry;
+                }
+            }
         }
+        proof.entry = proof.entry.or(inherited_entry);
+        Some(proof)
     }
 
     fn classify_base_expr(
@@ -325,7 +390,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         kind: AsyncProtocolKind,
         memo: &mut FxHashMap<Definition<'db>, Option<ClassProtocolProof>>,
         depth: usize,
-    ) -> ClassProtocolProof {
+    ) -> Option<ClassProtocolProof> {
         let db = model.db();
         let target = match base {
             Expr::Subscript(sub) => sub.value.as_ref(),
@@ -342,44 +407,31 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             _ => Vec::new(),
         };
 
-        if !resolved.is_empty() {
-            let mut all_async = true;
-            for r in &resolved {
-                let Some(bdef) = r.definition() else {
-                    return ClassProtocolProof::HasSyncOrUnknown;
-                };
-                if let Some(name) = definition_symbol_name(db, bdef)
-                    && let Some(module) = self.module_of_def(bdef)
-                {
-                    let qual = format!("{module}.{name}");
-                    if let Some(known) = known_base_protocol_proof(&qual, kind) {
-                        if known != ClassProtocolProof::AsyncOnly {
-                            all_async = false;
-                        }
-                        continue;
-                    }
-                }
-                let proof = if matches!(bdef.kind(db), DefinitionKind::Class(_)) {
-                    self.classify_class_def(bdef, kind, memo, depth)
-                } else {
-                    return self.classify_base_by_inferred_type(model, target, kind, memo, depth);
-                };
-                match proof {
-                    ClassProtocolProof::AsyncOnly => {}
-                    ClassProtocolProof::Neutral => all_async = false,
-                    ClassProtocolProof::HasSyncOrUnknown => {
-                        return ClassProtocolProof::HasSyncOrUnknown;
-                    }
-                }
-            }
-            return if all_async {
-                ClassProtocolProof::AsyncOnly
-            } else {
-                ClassProtocolProof::Neutral
-            };
+        if resolved.is_empty() {
+            return self.classify_base_by_inferred_type(model, target, kind, memo, depth);
         }
-
-        self.classify_base_by_inferred_type(model, target, kind, memo, depth)
+        let mut common = None;
+        for r in &resolved {
+            let bdef = r.definition()?;
+            let proof = if matches!(bdef.kind(db), DefinitionKind::Class(_)) {
+                self.classify_class_def(bdef, kind, memo, depth)?
+            } else if let Some(name) = definition_symbol_name(db, bdef)
+                && let Some(module) = self.module_of_def(bdef)
+                && let Some(known) = known_base_protocol_proof(&format!("{module}.{name}"), kind)
+            {
+                known
+            } else if resolved.len() == 1 {
+                return self.classify_base_by_inferred_type(model, target, kind, memo, depth);
+            } else {
+                return None;
+            };
+            // Alternative definitions of one base are not simultaneous bases.
+            if common.is_some_and(|seen| seen != proof) {
+                return None;
+            }
+            common = Some(proof);
+        }
+        common
     }
 
     fn classify_base_by_inferred_type(
@@ -389,16 +441,14 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         kind: AsyncProtocolKind,
         memo: &mut FxHashMap<Definition<'db>, Option<ClassProtocolProof>>,
         depth: usize,
-    ) -> ClassProtocolProof {
-        let Some(ty) = target.inferred_type(model) else {
-            return ClassProtocolProof::HasSyncOrUnknown;
-        };
+    ) -> Option<ClassProtocolProof> {
+        let ty = target.inferred_type(model)?;
         let env = model.program_environment();
         match ty.definition(model.db(), &env) {
             Some(TypeDefinition::StaticClass(def) | TypeDefinition::DynamicClass(def)) => {
                 self.classify_class_def(def, kind, memo, depth)
             }
-            _ => ClassProtocolProof::HasSyncOrUnknown,
+            _ => None,
         }
     }
 }
