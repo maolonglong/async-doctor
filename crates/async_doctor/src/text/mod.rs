@@ -79,7 +79,11 @@ pub fn write_report(report: &Report, opts: TextOptions) -> anyhow::Result<()> {
             writeln!(out, "{msg}")?;
         }
     } else if report.findings.is_empty() {
-        write_clean_status(&mut out, report, &opts, &pal)?;
+        if report.omitted_findings == 0 {
+            write_clean_status(&mut out, report, &opts, &pal)?;
+        } else {
+            writeln!(out, "All findings hidden. Rerun without --max-findings.")?;
+        }
     } else if opts.expand {
         let b = pal.bold;
         let err = pal.crit;

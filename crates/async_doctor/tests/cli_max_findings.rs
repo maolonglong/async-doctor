@@ -102,4 +102,14 @@ fn text_footer_prints_omitted_counts() {
         text.contains("omitted 1 finding"),
         "text footer must print omitted count:\n{text}"
     );
+
+    let hidden = bin()
+        .args(["--max-findings", "0"])
+        .arg(&dir)
+        .output()
+        .expect("hide all findings");
+    let text = String::from_utf8_lossy(&hidden.stdout);
+    assert_eq!(hidden.status.code(), Some(1));
+    assert!(text.contains("omitted 3 finding"), "{text}");
+    assert!(!text.contains("No findings"), "{text}");
 }
