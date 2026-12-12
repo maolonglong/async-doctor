@@ -58,8 +58,18 @@ jobs:
       - name: Python script regressions
         run: python3 -m unittest discover -s scripts/tests -v
 
-      - name: Check paired async repairs offline
-        run: python3 scripts/pr_corpus.py --check-fixtures --binary target/debug/async-doctor
+      - uses: actions/setup-python@v6
+        with:
+          python-version: |
+            3.11
+            3.13
+
+      - name: Check both sides of the Python 3.13 Lock type change
+        run: |
+          for py in python3.11 python3.13; do
+            "$py" scripts/pr_corpus.py --check-fixtures --binary target/debug/async-doctor
+            "$py" scripts/check_callbacks.py --binary target/debug/async-doctor
+          done
 
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings

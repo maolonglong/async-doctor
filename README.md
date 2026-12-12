@@ -198,8 +198,12 @@ cold/warm JSON parity).
 For detection rather than timing, the [paired PR corpus](bench/async-prs.md)
 locates one repair in each of 141 merged Python PRs. The separate
 [holdout](bench/holdout.md) adds 12 new repositories. Each PR runs 48 offline
-examples covering 11 rules, checking each entry and diagnostic tier. Weekly
-and manual CI runs replay all 153 pairs against a per-site baseline.
+examples covering 11 rules on Python 3.11 and 3.13. Releases check 3.9 through
+3.14. The same jobs compare 576 generated callback cases with actual `time.sleep`
+calls on the event loop thread. A missed call, a finding on an inactive path,
+or a signal for offloaded work fails the check. These focused cases do not
+measure general recall. Weekly and manual CI runs replay all 153 pairs against
+a per-site baseline.
 The [agent triage checks](bench/agent-eval.md) separate skill selection,
 repair decisions and disclosure of scan limits. A mock HTTP probe distinguishes
 first-request platform detection from blocking between polls.
@@ -207,6 +211,7 @@ first-request platform detection from blocking between polls.
 ```sh
 cargo build --locked -p async_doctor
 python3 scripts/pr_corpus.py --check-fixtures --binary target/debug/async-doctor
+python3 scripts/check_callbacks.py --binary target/debug/async-doctor
 ```
 
 ## Agent integrations

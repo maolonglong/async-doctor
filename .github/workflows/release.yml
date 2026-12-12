@@ -44,6 +44,21 @@ jobs:
           save-if: false
       - name: Run workspace tests (includes repo invariants)
         run: cargo test --workspace
+      - uses: actions/setup-python@v6
+        with:
+          python-version: |
+            3.9
+            3.10
+            3.11
+            3.12
+            3.13
+            3.14
+      - name: Check offline repairs and runtime callbacks across supported Python versions
+        run: |
+          for py in python3.{9..14}; do
+            "$py" scripts/pr_corpus.py --check-fixtures --binary target/debug/async-doctor
+            "$py" scripts/check_callbacks.py --binary target/debug/async-doctor
+          done
 
   linux:
     runs-on: ${{ matrix.platform.runner }}
