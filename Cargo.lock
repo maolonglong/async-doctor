@@ -104,7 +104,7 @@ checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
 
 [[package]]
 name = "async_doctor"
-version = "0.1.10"
+version = "0.2.0"
 dependencies = [
  "anstream",
  "anstyle",
@@ -125,7 +125,7 @@ dependencies = [
 
 [[package]]
 name = "async_doctor_core"
-version = "0.1.10"
+version = "0.2.0"
 dependencies = [
  "hex",
  "rustc-hash",
@@ -135,7 +135,7 @@ dependencies = [
 
 [[package]]
 name = "async_doctor_rules"
-version = "0.1.10"
+version = "0.2.0"
 dependencies = [
  "async_doctor_core",
  "rustc-hash",
@@ -143,7 +143,7 @@ dependencies = [
 
 [[package]]
 name = "async_doctor_ty"
-version = "0.1.10"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async_doctor_core",
