@@ -121,6 +121,43 @@ fn from_import_resolves_sleep() {
 }
 
 #[test]
+fn hidden_count_includes_only_unresolved_callback_sites() {
+    let dir = temp_project(&[(
+        "app.py",
+        r#"
+async def unknown(on_start, on_finish):
+    on_start()
+    on_finish()
+
+async def known(callback): callback()
+def noop(): pass
+async def caller(): await known(noop)
+"#,
+    )]);
+    let hidden = scan_path(&dir).unwrap();
+    let shown = scan_path_with_options(
+        &dir,
+        AnalyzeOptions {
+            show_unresolved: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(hidden.candidates.is_empty());
+    assert_eq!(hidden.hidden_unresolved_candidates, 2);
+    let mut calls = Vec::new();
+    for candidate in &shown.candidates {
+        assert_eq!(candidate.entry.name, "unknown");
+        assert_eq!(candidate.reason, "dynamic-callback");
+        calls.push(candidate.chain.last().unwrap().text.as_str());
+    }
+    calls.sort_unstable();
+    assert_eq!(calls, ["on_finish()", "on_start()"]);
+    assert_ne!(shown.candidates[0].id, shown.candidates[1].id);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn getattr_is_candidate_unresolved() {
     let dir = temp_project(&[(
         "dyn.py",

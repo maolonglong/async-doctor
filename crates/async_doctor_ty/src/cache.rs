@@ -122,7 +122,10 @@ use serde::{Deserialize, Serialize};
 /// v49: exclude fallbacks after a verified running-loop probe exits early.
 /// v50: restore third-party aliases by definition file and name offset.
 /// v51: recognize context-managed `_thread.LockType` acquisitions before Python 3.13.
-pub const CACHE_SCHEMA_VERSION: u32 = 51;
+/// v52: count indexed first-party files even when they define no functions.
+/// v53: include unresolved callback parameters in the default hidden count.
+/// v54: disambiguate unresolved calls at distinct sites with the same reason.
+pub const CACHE_SCHEMA_VERSION: u32 = 54;
 
 /// Tool version embedded in the cache path (from this crate's Cargo.toml).
 pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");

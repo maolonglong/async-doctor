@@ -410,6 +410,8 @@ pub struct ProjectFacts {
     pub offload_wrapper_refs: std::collections::BTreeMap<FunctionId, Vec<DecoratorRef>>,
     pub complete: bool,
     pub skipped: Vec<String>,
+    /// First-party `.py` files indexed, including modules without functions.
+    pub file_count: u32,
     /// Directory scan found no `.py` files (empty dir or non-Python tree).
     pub no_python_files: bool,
     /// Failed first-party `import` / `from … import` sites (deduped by

@@ -10,8 +10,6 @@ mod sync_callers;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashSet;
-
 use crate::graph::{AnalyzeOptions, CalleeRef, ProjectFacts, is_non_production_entry_path};
 use crate::id::{FindingIdParts, finding_id, fix_group_id};
 use crate::report::{Candidate, ChainStep, Entry, Fix, Report, SCHEMA_VERSION, UnresolvedPattern};
@@ -102,14 +100,10 @@ fn analyze_materialized(
     sinks: &dyn SinkTable,
     options: AnalyzeOptions,
 ) -> Report {
-    let mut first_party_files = HashSet::new();
     let mut async_entry_count = 0u32;
     for f in &facts.functions {
         if f.is_third_party {
             continue;
-        }
-        if !f.file.is_empty() {
-            first_party_files.insert(f.file.as_str());
         }
         if f.is_async
             && !f.is_sync_route
@@ -118,12 +112,6 @@ fn analyze_materialized(
             async_entry_count += 1;
         }
     }
-
-    let file_count = if facts.no_python_files {
-        0
-    } else {
-        first_party_files.len().max(1) as u32
-    };
 
     let mut report = Report {
         schema_version: SCHEMA_VERSION,
@@ -154,7 +142,7 @@ fn analyze_materialized(
         suppressed_advice: 0,
         sink_sites: Vec::new(),
         entry_summaries: Vec::new(),
-        file_count,
+        file_count: facts.file_count,
         async_entry_count,
         ignore_candidate_files: None,
         item_spans: std::collections::BTreeMap::new(),

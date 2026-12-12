@@ -16,7 +16,9 @@ TTYs; compact single-line JSON when stdout is piped or redirected). See
 | `findings[]` / `candidates[]` / `advice[]` | always emitted (even empty); candidates have `reason` (e.g. `conditional`, `cache-miss-dependent`, `possibly-buffered-response`, `metadata`, `short-lock`, `cheap-path-op`, `unresolved`); advice is non-blocking (SARIF `note`) |
 | `locationLessCandidates[]` | always emitted; missing-third-party aggregate lives here with empty `entry.file`/`chain` and empty `why` |
 | `skipped[]` / `sinkSites[]` / `unusedSuppressions[]` / `unresolvedSummary[]` | always emitted (even empty); `sinkSites[]` attributes merged `open` + `read`/`write` chains to the primary `open` hop, and includes optional `syncCallerCount` (omitted when 0) and `sampleSyncCaller` (`file:line`, omitted when absent); see **Reachability summaries** below |
-| `hiddenUnresolvedCandidates` / `omittedNonProductionEntries` / `fileCount` / `asyncEntryCount` / `omittedFindings` / `omittedCandidates` / `omittedAdvice` | always emitted, including `0` — the `omitted*` trio counts entries cut by `--max-findings` (0 without the flag) |
+| `fileCount` | first-party `.py` files indexed, including empty modules and files without functions. Excludes `.pyi` stubs and files skipped during indexing. |
+| `hiddenUnresolvedCandidates` | unresolved candidates hidden by default, including calls through callback parameters with no resolved target. Use `--show-unresolved` to inspect them. |
+| `omittedNonProductionEntries` / `asyncEntryCount` / `omittedFindings` / `omittedCandidates` / `omittedAdvice` | always emitted, including `0` — the last three count entries cut by `--max-findings` (0 without the flag) |
 | `id` | stable sha256 (16-byte hex) of **rule + entry qualname + sink qualname + chain qualnames + occurrence**; **not** file/line/column |
 | `rule` | e.g. `blocking-sleep`, `blocking-http` |
 | `reason` | candidates only. `async-doctor explain` lists accepted IDs, including `dynamic-callable` and `dynamic-callback`. For `unresolved-import`, the reason is descriptive text; pass only the rule ID. |

@@ -6,7 +6,7 @@ use crate::graph::{
     AnalyzeOptions, CallKind, CalleeRef, ConditionTag, FunctionId, ParamGuard, ProjectFacts,
     is_non_production_entry_path,
 };
-use crate::id::{FindingIdParts, finding_id, fix_group_id};
+use crate::id::{FindingIdParts, fix_group_id};
 use crate::report::{Candidate, ChainStep, Entry, Finding, Fix};
 
 use super::grade::{
@@ -47,7 +47,7 @@ pub(super) fn collect_seed_diagnostics(
     reverse: &[Vec<usize>],
     class_inits: &ClassInitIndex<'_>,
 ) -> SeedDiagnostics {
-    let seeds = collect_seeds(facts, sinks, options.show_unresolved);
+    let seeds = collect_seeds(facts, sinks);
 
     // Pre-index first callable-passing edge per (caller, callee) so context_from_caller
     // binding lookup is O(1) instead of an O(E) scan per hop.
@@ -341,16 +341,21 @@ pub(super) fn collect_seed_diagnostics(
 
                     let sink_key = format!("unresolved:{reason}");
                     chain_qualnames.push(sink_key.as_str());
-                    let id = finding_id(FindingIdParts {
-                        rule: "unresolved-call",
-                        entry_qualname: &func_full_qualnames[entry_id.index()],
-                        sink_qualname: &sink_key,
-                        chain_qualnames: &chain_qualnames,
-                        occurrence: seed_edge.occurrence,
-                    });
-                    if !emitted.insert(id.clone()) {
+                    let Some(id) = unique_site_finding_id(
+                        FindingIdParts {
+                            rule: "unresolved-call",
+                            entry_qualname: &func_full_qualnames[entry_id.index()],
+                            sink_qualname: &sink_key,
+                            chain_qualnames: &chain_qualnames,
+                            occurrence: seed_edge.occurrence,
+                        },
+                        entry_id,
+                        (&seed_edge.file, seed_edge.line),
+                        &mut emitted_sink_sites,
+                        &mut emitted,
+                    ) else {
                         continue;
-                    }
+                    };
                     item_spans.insert(
                         id.clone(),
                         collect_item_spans(facts, class_inits, path, seed_edge),
@@ -392,17 +397,29 @@ pub(super) fn collect_seed_diagnostics(
     }
 }
 
-fn collect_seeds(facts: &ProjectFacts, sinks: &dyn SinkTable, show_unresolved: bool) -> Vec<Seed> {
-    let resolved_sites: FxHashSet<(FunctionId, &str, u32, u32)> = if show_unresolved {
-        facts
-            .edges
-            .iter()
-            .filter(|e| matches!(e.callee, CalleeRef::Project(_) | CalleeRef::External { .. }))
-            .map(|e| (e.caller, e.file.as_str(), e.line, e.occurrence))
-            .collect()
-    } else {
-        FxHashSet::default()
-    };
+fn collect_seeds(facts: &ProjectFacts, sinks: &dyn SinkTable) -> Vec<Seed> {
+    fn site(e: &crate::graph::CallEdge) -> (FunctionId, &str, u32, u32) {
+        (e.caller, &e.file, e.line, e.occurrence)
+    }
+
+    // Count hidden callbacks on the same paths as visible ones. Index only
+    // parameter calls, not every resolved edge in the project.
+    let mut unresolved_callbacks: FxHashSet<_> = facts
+        .edges
+        .iter()
+        .filter(|e| matches!(e.callee, CalleeRef::ParamInvoke { .. }))
+        .map(site)
+        .collect();
+    if !unresolved_callbacks.is_empty() {
+        for edge in &facts.edges {
+            if matches!(
+                edge.callee,
+                CalleeRef::Project(_) | CalleeRef::External { .. }
+            ) {
+                unresolved_callbacks.remove(&site(edge));
+            }
+        }
+    }
     let mut seeds = Vec::new();
     for (idx, edge) in facts.edges.iter().enumerate() {
         if edge.is_offload_wrapper {
@@ -483,14 +500,7 @@ fn collect_seeds(facts: &ProjectFacts, sinks: &dyn SinkTable, show_unresolved: b
                 });
             }
             CalleeRef::ParamInvoke { .. } => {
-                if show_unresolved
-                    && !resolved_sites.contains(&(
-                        edge.caller,
-                        edge.file.as_str(),
-                        edge.line,
-                        edge.occurrence,
-                    ))
-                {
+                if unresolved_callbacks.contains(&site(edge)) {
                     seeds.push(Seed {
                         edge_idx: idx,
                         kind: SeedKind::Unresolved {
