@@ -208,6 +208,10 @@ Intervening code can remove a future or rebind its name. Futures yielded by
 
 **Notes:**
 
+- A `short-lock` candidate does not prove contention. Check for an `await`
+  under a `threading.Lock`: another task can block the loop trying to acquire
+  the lock, preventing the holder from resuming. An `RLock` admits another
+  task on the same thread. `asyncio.Lock` protects tasks on one loop only.
 - Thread-identity off-loop guards drop blocking sites in that branch when the
   other side looks like a loop-thread id (`loop_thread_id`,
   `hass.loop_thread_id`, …) compared with `threading.get_ident()`, or

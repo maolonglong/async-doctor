@@ -49,21 +49,22 @@ Examples:
   async-doctor --staged .                Scan findings touching staged changes (pre-commit)
   async-doctor --json .                  Machine-readable JSON output
   async-doctor explain blocking-db       Inspect a rule's evidence boundary and guardrails
-  async-doctor why app.py:42 --path .    Trace every call chain touching a file:line";
+  async-doctor why app.py:42 --path .    Inspect diagnostics touching a file:line";
 
 #[derive(Parser, Debug)]
 #[command(
     name = "async-doctor",
     version,
     disable_version_flag = true,
-    about = "Your agent blocks the event loop. This catches it.",
-    long_about = "Detect sync/blocking IO reachable from Python async def code.\n\
+    about = "Find blocking calls and coroutine protocol errors in Python async code.",
+    long_about = "Find blocking calls and coroutine protocol errors reachable from Python async def code.\n\
                   Zero-config: point at a project directory and run.\n\n\
-                  Exit codes:\n\
-                    0 = clean (no findings / no new findings vs baseline)\n\
+                  Default scan exit codes:\n\
+                    0 = no findings or unused suppressions in scope (also returned for skipped scans)\n\
                     1 = findings present (or unused suppressions)\n\
                     2 = tool error\n\
-                  Incomplete analysis sets complete=false; it does not use exit 2.",
+                  Candidates and advice do not affect the exit code. Check scope.status and complete in --json;\n\
+                  incomplete analysis sets complete=false and can still exit 0 or 1.",
     after_help = AFTER_HELP,
     args_conflicts_with_subcommands = true,
     subcommand_negates_reqs = true
@@ -169,13 +170,13 @@ pub struct Cli {
     pub fail_on: FailOn,
 
     /// Suppress findings whose stable ids appear in this baseline file.
-    /// Exit 1 only for findings not in the baseline (new findings).
+    /// New findings and unused suppressions still exit 1 by default.
     #[arg(long, value_name = "FILE")]
     pub baseline: Option<PathBuf>,
 
     /// Write current findings' stable ids to FILE (after suppressions; before
-    /// `--baseline` filtering). Incompatible with `--changed` or `--staged`
-    /// (would write a partial set).
+    /// `--baseline` filtering). Exits 0 on success even with findings.
+    /// Incompatible with `--changed` or `--staged` (would write a partial set).
     #[arg(long, value_name = "FILE")]
     pub write_baseline: Option<PathBuf>,
 
@@ -232,7 +233,7 @@ pub enum Command {
         #[arg(long, conflicts_with = "format")]
         json: bool,
     },
-    /// Explain findings that touch a file:line site (re-scans the project).
+    /// Re-scan for findings, candidates and advice touching file:line.
     Why {
         /// Location as `file:line` (matches the `why` field on findings).
         location: String,

@@ -1,41 +1,39 @@
 ---
 name: async-doctor
 description: >-
-  Checks Python async code for blocking IO, stalled event loops, and coroutine
-  protocol errors using async-doctor. Use after editing async Python, when
-  debugging slow FastAPI/Starlette/asyncio endpoints or unawaited coroutines,
-  or for an async audit. Not for sync-only Python code with no event loop or
-  general lint/typecheck fixes.
-version: "2.2.0"
+  Diagnoses Python event-loop stalls, blocking calls and coroutine protocol errors
+  with async-doctor. Use for async audits, slow FastAPI or asyncio requests,
+  hangs under concurrency, never-awaited warnings, or after editing async Python.
+  Skip sync-only code and general lint or type checks.
+version: "2.3.0"
 ---
 
 # async-doctor
 
-`async-doctor` proves sync/blocking calls and coroutine protocol errors reachable from Python `async def`, returning evidence chains without modifying code or reading project config.
+## Pick the scope before scanning
 
-## Quick check after editing async Python
+Run from the project root with its virtualenv active or pass `--python <venv>`. If the binary is missing, use `uvx async-doctor` for the same commands.
 
-1. Run from the repository or package root with the project virtualenv active (or pass `--python <venv>`), so third-party imports and cross-module callers resolve.
-2. Run `async-doctor --changed .` (or `uvx async-doctor --changed .` when not on `PATH`). It checks diagnostics touching changed lines and affected definitions since the merge-base, including uncommitted and untracked files.
-3. Act on the outcome:
-   - `Skipped:` (`scope.status == "skipped"`): no Python or Python config/lock file changed; report skipped.
-   - `complete=false` or an `Environment:` note showing missing packages: coverage is partial; fix the environment and rerun, or carry the gap into your report.
-   - Exit 0 (analyzed and complete): no findings in scope.
-   - Exit 1: findings or unused `# async-doctor: ignore[...]` comments in scope. Fetch rule boundaries in one call with `async-doctor explain <rule1> <rule2> ...`, then triage each group using its `Actionability`, `Check before editing`, and `Guardrails` sections.
+- Existing symptom: run `async-doctor --json .` before editing. `--changed` can hide the failing path on a clean checkout.
+- After an edit: run `async-doctor --changed .` for a diff check. To verify a fix, also repeat the original scan with the same binary, root and Python environment.
+- Full audit or multi-file fix pass: run `async-doctor playbook` for the triage workflow.
 
-For a multi-file audit or full fix pass, run `async-doctor playbook` and follow its triage workflow.
+## Read the evidence, including on exit 0
 
-## Gotchas from real agent runs
+By default a scan exits `1` for findings or unused suppressions and `0` otherwise. `--fail-on none` makes both exit `0`. Exit `2` is a tool error. A score of 100 can still include candidates.
 
-- **`findings` fail CI; `candidates` and `advice` do not.** Treat `candidates` (such as `cache-miss-dependent`, `slow-kdf`, `metadata`, `unresolved-call`) and `advice` as observations unless code inspection confirms a real defect.
-- **Read `Actionability` before editing.** Only `local-fix` rules (`sync-with-async-cm`, `sync-for-async-iterable` inside an existing `async def`) prescribe a same-object mechanical edit. `guided-tradeoff` rules require checking callers, framework threading, ownership, and contracts; `report-only` rules prove a pattern without establishing intent, so verify intent first or leave unchanged and ask.
-- **Avoid reflexive `asyncio.to_thread` and hot-path `await`.** In FastAPI/Starlette, a pure-sync `async def` route is often cleaner as a plain `def` route than stacked `to_thread` wrappers; keep `@lru_cache` / startup config reads off per-request `to_thread`; keep fire-and-forget `create_task(...)` off request latency by retaining the task or using `BackgroundTasks` / a lifespan `TaskGroup`; keep per-request auth/cookie `AsyncClient` instances isolated.
-- **Prefer `Waived` or `Withheld` over speculative refactors.** When a finding is intentional, add `# async-doctor: ignore[<rule>]: <reason>` with concrete evidence. When fixing requires an API signature, session-ownership, or cancellation-contract decision, leave the code unchanged and state the decision needed.
+- Check `scope.status`: `skipped` means nothing ran; `full-fallback` means the diff was unavailable and the scan covered the full root. Confirm the target is in scope. Tests, scripts and other non-production entries need `--include-non-production`.
+- If `complete` is false, inspect `skipped`. Check `environment` for `unresolvedThirdParty`, `limitedInferenceFiles` and `followBudgetSkipped` even on complete scans. Rerun with missing project dependencies when available.
+- Inspect `findings`, `candidates` and `advice` along the symptom's call path. Candidates and advice need independent evidence. For example, a `short-lock` candidate warrants checking who shares the lock and whether the holder suspends.
 
-## Subcommands and exit codes
+## Decide what to change
 
-- `async-doctor explain <rule1> [<rule2> ...]`: prints each rule's kind, actionability tier, evidence boundary, pre-edit checks, and `Guardrails` in one call (`async-doctor explain` lists all rules).
-- `async-doctor why <file:line> --path .`: prints every chain touching that site (`--format json` for structured output, `--expand` past five chains). Use only when a chain or suppression is still unclear from the scan output.
-- Exit codes: scans return `0` clean, `1` findings or unused suppressions, `2` tool error (`--fail-on none` forces `0`). `explain`, `why`, and `playbook` exit `0` on valid queries and `2` on tool errors.
-- Empty `fix.hint` (`""`) means no mechanical edit is established for that rule, not that the site is clean.
-- Run `async-doctor --help` for CI options (baselines, SARIF, Markdown summaries).
+Copy `rule` from the report, e.g. `async-doctor explain blocking-lock short-lock`. Include only `reason` IDs listed by `async-doctor explain` without arguments. For an unclear chain, run its `why` command with the same root and environment. `why` applies inline suppressions and exits `0` even for no matches.
+
+- `local-fix`: follow a nonempty `fix.hint` only on the same object inside an existing `async def`. An empty hint leaves the repair decision open.
+- `guided-tradeoff`: check sync callers, framework execution, thread affinity and resource lifetime before changing APIs or offloading work.
+- `report-only`: establish intent first. Awaiting background work changes latency, cancellation and error propagation.
+
+For a review, report the evidence without editing. For a fix, test the symptom and preserve safe callers. Leave uncertain cases visible and state the decision needed. Add an inline ignore only for an approved exception.
+
+Report the affected path, what the scan showed and what the test demonstrated. Include remaining coverage gaps (such as the unresolved module count) and whether they affect that path. A narrower scan cannot clear the whole project.

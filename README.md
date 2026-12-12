@@ -70,13 +70,16 @@ of a globally optimal repair. No config file — flags and inline comments only.
 time.sleep(1)  # async-doctor: ignore[blocking-sleep]: brief sync boundary in CLI wrapper
 ```
 
-Unused ignores fail the run. Exit `0` = clean, `1` = findings (or unused
-suppressions), `2` = tool error. Incomplete analysis sets `complete=false` and
-does **not** use exit 2. Candidates and **advice** never affect the exit code.
+By default `1` means findings or unused suppressions, `2` means a tool error,
+and `0` means neither. A skipped or incomplete scan can still exit `0`.
+Check `scope.status` and `complete` in the [JSON report](docs/json-contract.md)
+before drawing conclusions. Candidates and advice never affect the exit code.
 
 By default, entries under `tests/` / `docs/` / `examples/` / `scripts/` /
 hidden dirs are skipped (`--include-non-production` to include).
-`reason=unresolved` candidates are hidden unless `--show-unresolved`.
+Use `--show-unresolved` to inspect unresolved dynamic calls and project
+imports. Check `environment.unresolvedThirdParty` for missing dependencies
+even when `complete` is true.
 
 ## What it detects
 
@@ -201,8 +204,9 @@ async-doctor install-skill --path .
 npx skills add maolonglong/async-doctor
 ```
 
-The skill routes agents: `--changed` after each edit, `async-doctor playbook`
-for a full triage pass, and `explain` / `why` for one finding. The playbook and
+The skill routes agents: `--json .` for existing symptoms, `--changed` for
+diff checks, `async-doctor playbook` for full audits, and `explain` / `why`
+for rule boundaries and evidence at a site. The playbook and
 rule guidance ship inside the binary, so they always match the scanner version.
 `.agents/skills/async-doctor/SKILL.md` and the `.claude/skills/async-doctor`
 symlink cover Claude Code, Codex, Cursor, and OpenCode.

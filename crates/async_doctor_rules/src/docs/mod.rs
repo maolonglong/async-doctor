@@ -266,8 +266,8 @@ pub static CANDIDATE_REASON_DOCS: &[CandidateReasonDoc] = &[
         reason: "short-lock",
         title: "Context-managed `threading.Lock` / `RLock` acquisition",
         rules: &["blocking-lock"],
-        summary: "`with threading.Lock()` / `RLock()` acquisition; contention depends on work held under the lock across OS threads, including callers of a `@contextmanager` wrapper.",
-        body: "Reported as a candidate (omitted from exit status) because uncontended in-memory critical sections are fast, while contention with worker threads or disk/network I/O inside the `with` body stalls the event loop. Keep `threading` locks when OS worker threads share the state, and offload the entire critical section as one unit when blocking I/O runs under the lock.",
+        summary: "A `with` acquires a thread lock. Check who shares it and whether the holder suspends, including through a `@contextmanager` wrapper.",
+        body: "A candidate does not prove contention. If a task holds a `threading.Lock` across an `await`, another task acquiring it can block the loop that must resume the holder. An `RLock` allows reentry on the same thread, so it cannot exclude other tasks there. Use `asyncio.Lock` only for tasks on one loop. Keep thread synchronization for shared worker state; offload a blocking synchronous critical section as a unit.",
     },
     CandidateReasonDoc {
         reason: "thread-start-wait",
