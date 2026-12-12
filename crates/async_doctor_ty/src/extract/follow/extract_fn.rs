@@ -544,7 +544,7 @@ pub(super) fn extract_third_party_file_group(
     out
 }
 
-fn third_party_module_and_rel(
+pub(crate) fn third_party_module_and_rel(
     target_path: &ruff_db::system::SystemPath,
     followable_extra_roots: &[PathBuf],
 ) -> (String, String) {

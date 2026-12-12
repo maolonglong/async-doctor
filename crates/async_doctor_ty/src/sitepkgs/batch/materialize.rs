@@ -1,11 +1,14 @@
 //! Warm materialization of cached third-party functions into [`ProjectFacts`].
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::PathBuf;
 
 use async_doctor_core::{CallEdge, CalleeRef, EntryLabel, FunctionFact, FunctionId, ProjectFacts};
 use ruff_db::system::SystemPathBuf;
 
 use crate::cache::{CachedCallee, CachedEdge, PackageCache};
+use crate::extract::DefKey;
+use crate::extract::follow::third_party_module_and_rel;
 
 use super::super::FollowTarget;
 use super::{PackageCacheBatch, for_each_edge_target_qual, race_hold_sticky_miss_until_peer_files};
@@ -41,6 +44,8 @@ pub(crate) fn materialize_cached_functions(
         version,
         fingerprint,
         wanted,
+        &[],
+        &mut HashMap::new(),
         qual_to_id,
         id_to_external_key,
         follow_targets,
@@ -58,6 +63,8 @@ pub(crate) fn materialize_cached_functions_with_deferred(
     version: &str,
     fingerprint: &str,
     wanted: &[String],
+    followable_extra_roots: &[PathBuf],
+    def_map: &mut HashMap<DefKey, FunctionId>,
     qual_to_id: &mut BTreeMap<String, FunctionId>,
     id_to_external_key: &mut HashMap<FunctionId, String>,
     follow_targets: &mut HashMap<String, FollowTarget>,
@@ -72,6 +79,18 @@ pub(crate) fn materialize_cached_functions_with_deferred(
         let cache = cache_batch
             .get(package, version, fingerprint)
             .expect("has() true");
+        // A subclass can change bases without changing the package fingerprint.
+        // Reject stale aliases before importing their transitive follow targets.
+        for q in wanted {
+            if let Some(cf) = cache.functions.get(q)
+                && let Some(target) = follow_targets.get(q)
+                && (target.name_start != cf.name_start
+                    || third_party_module_and_rel(&target.path, followable_extra_roots).1
+                        != cf.file)
+            {
+                return Vec::new();
+            }
+        }
         let reachable = reachable_quals_from_wanted(cache, wanted);
         let mut probes = Vec::new();
         let mut missing_no_meta = false;
@@ -170,19 +189,22 @@ pub(crate) fn materialize_cached_functions_with_deferred(
         let Some(cf) = cache.functions.get(q) else {
             continue;
         };
-        let id = FunctionId(facts.functions.len() as u32);
-        let fact_file = if !cf.file.is_empty() {
-            cf.file.clone()
-        } else {
-            cf.edges
-                .iter()
-                .find(|e| !e.file.is_empty())
-                .map(|e| e.file.clone())
-                .unwrap_or_else(|| format!("site-packages/{}.py", cf.module.replace('.', "/")))
+        let key = DefKey {
+            file: cf.file.clone(),
+            name_start: cf.name_start,
         };
+        // Charge each requested qualname to the follow budget, but restore the
+        // definition and its outgoing edges only once, even across mixed waves.
+        loaded.push(q.clone());
+        if let Some(&id) = def_map.get(&key) {
+            qual_to_id.insert(q.clone(), id);
+            continue;
+        }
+        let id = FunctionId(facts.functions.len() as u32);
+        def_map.insert(key, id);
         facts.functions.push(FunctionFact {
             id,
-            file: fact_file,
+            file: cf.file.clone(),
             line: cf.line,
             end_line: cf.line,
             module: cf.module.clone(),
@@ -207,7 +229,6 @@ pub(crate) fn materialize_cached_functions_with_deferred(
         qual_to_id.insert(q.clone(), id);
         id_to_external_key.insert(id, q.clone());
         pending_edges.push((id, cf.edges.clone()));
-        loaded.push(q.clone());
     }
 
     pending_edges.sort_by(|a, b| {

@@ -120,7 +120,8 @@ use serde::{Deserialize, Serialize};
 /// v47: key external super calls by the defining method rather than the proxy.
 /// v48: recognize platform subprocess probes and skip disabled executable checks.
 /// v49: exclude fallbacks after a verified running-loop probe exits early.
-pub const CACHE_SCHEMA_VERSION: u32 = 49;
+/// v50: restore third-party aliases by definition file and name offset.
+pub const CACHE_SCHEMA_VERSION: u32 = 50;
 
 /// Tool version embedded in the cache path (from this crate's Cargo.toml).
 pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -288,8 +289,9 @@ pub struct CachedFunction {
     pub qualname: String,
     pub module: String,
     /// Stable site-/dist-packages/editable-relative file path (`FunctionFact.file`).
-    #[serde(default)]
     pub file: String,
+    /// Byte offset of the function name in `file`, shared by all its aliases.
+    pub name_start: u32,
     pub line: u32,
     pub is_async: bool,
     pub is_generator: bool,

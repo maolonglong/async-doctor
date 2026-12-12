@@ -3,6 +3,7 @@
 mod extract_fn;
 mod merge;
 
+pub(crate) use extract_fn::third_party_module_and_rel;
 #[cfg(test)]
 pub(crate) use extract_fn::{reset_third_party_file_parse_count, third_party_file_parse_count};
 
@@ -159,6 +160,8 @@ pub(crate) fn follow_third_party(
             ver,
             fp,
             wanted,
+            followable_extra_roots,
+            def_map,
             &mut qual_to_id,
             &mut id_to_external_key,
             follow_targets,
@@ -289,6 +292,8 @@ pub(crate) fn follow_third_party(
                 ver,
                 fp,
                 wanted,
+                followable_extra_roots,
+                def_map,
                 &mut qual_to_id,
                 &mut id_to_external_key,
                 follow_targets,

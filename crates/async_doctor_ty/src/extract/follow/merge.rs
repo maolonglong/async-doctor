@@ -31,6 +31,7 @@ pub(super) fn upsert_cached_follow_item(
             &pv,
             &pfp,
             &item.qualname,
+            item.target.name_start,
             &facts.functions[item.id.index()],
             edges_slice,
             id_to_external_key,

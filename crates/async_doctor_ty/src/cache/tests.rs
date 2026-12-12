@@ -14,6 +14,7 @@ fn cache_roundtrip_atomic_and_keyed() {
             qualname: "fn".into(),
             module: "demo.mod".into(),
             file: "site-packages/demo/mod.py".into(),
+            name_start: 4,
             line: 1,
             is_async: false,
             is_generator: false,

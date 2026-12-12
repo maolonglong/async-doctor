@@ -11,6 +11,94 @@ use crate::scan_path_with_cache;
 use crate::sitepkgs::PackageMetaMemo;
 
 #[test]
+fn package_cache_shares_inherited_method_bodies_across_aliases() {
+    use crate::extract::follow::{
+        reset_third_party_file_parse_count, third_party_file_parse_count,
+    };
+
+    let dir = temp_project(&[
+        (".venv/pyvenv.cfg", "home = /usr/bin\n"),
+        (
+            ".venv/lib/python3.12/site-packages/models/__init__.py",
+            concat!(
+                "class Base:\n",
+                "    @classmethod\n",
+                "    def validate(cls, value):\n",
+                "        return value['check']()\n",
+                "class Other:\n",
+                "    @classmethod\n",
+                "    def validate(cls, value):\n",
+                "        return value['other']()\n",
+            ),
+        ),
+        (
+            ".venv/lib/python3.12/site-packages/models/alt.py",
+            "class Base:\n    @classmethod\n    def validate(cls, value):\n        return value\n",
+        ),
+        (
+            ".venv/lib/python3.12/site-packages/models-1.0.dist-info/METADATA",
+            "Name: models\nVersion: 1.0\n",
+        ),
+        (
+            ".venv/lib/python3.12/site-packages/models-1.0.dist-info/RECORD",
+            "models/__init__.py,,\nmodels/alt.py,,\n",
+        ),
+    ]);
+    // Single-file scans bypass the whole-scan cache.
+    let app = dir.join("app.py");
+    let source = concat!(
+        "from models import Base, Other\n",
+        "class A(Base): pass\nclass B(Base): pass\nclass C(Other): pass\n",
+        "async def entry(value):\n",
+        "    A.validate(value)\n    C.validate(value)\n",
+    );
+    let cache = fresh_cache_dir("inherited-methods");
+    fs::write(&app, source).unwrap();
+    scan_path_with_cache(&app, Some(&cache)).unwrap();
+
+    fs::write(&app, format!("{source}    B.validate(value)\n")).unwrap();
+    let cold_cache = fresh_cache_dir("inherited-methods-cold");
+    let cold = scan_path_with_cache(&app, Some(&cold_cache)).unwrap();
+    assert!(cold.complete);
+    assert_eq!(cold.hidden_unresolved_candidates, 2);
+    let cold_json = serde_json::to_string(&cold).unwrap();
+    let partial = scan_path_with_cache(&app, Some(&cache)).unwrap();
+    assert_eq!(serde_json::to_string(&partial).unwrap(), cold_json);
+    reset_third_party_file_parse_count();
+    let warm = scan_path_with_cache(&app, Some(&cache)).unwrap();
+    assert_eq!(third_party_file_parse_count(), 0);
+    assert_eq!(serde_json::to_string(&warm).unwrap(), cold_json);
+
+    let facts = crate::hermetic_env::with_clean_venv_env(|| {
+        crate::extract_path_with_cache(&app, Some(&cache)).unwrap()
+    });
+    let callees: Vec<_> = facts
+        .edges
+        .iter()
+        .filter_map(|edge| match edge.callee {
+            async_doctor_core::CalleeRef::Project(id) if edge.file == "app.py" => Some(id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(callees.len(), 3, "keep all three call sites");
+    assert_eq!(callees[0], callees[2], "A and B inherit Base.validate");
+    assert_ne!(callees[0], callees[1], "C inherits Other.validate");
+
+    // Same external key and byte offset, but a different defining module.
+    let rebound = source.replace(
+        "from models import Base, Other",
+        "from models import Other\nfrom models.alt import Base",
+    );
+    fs::write(&app, rebound).unwrap();
+    let changed = scan_path_with_cache(&app, Some(&cache)).unwrap();
+    assert_eq!(changed.hidden_unresolved_candidates, 1);
+
+    let _ = fs::remove_dir_all(dir);
+    let _ = fs::remove_dir_all(cache);
+    let _ = fs::remove_dir_all(cold_cache);
+}
+
+#[test]
 fn cross_package_follow_target_preserved_when_sibling_package_not_loaded() {
     let ws = fresh_cache_dir("shared-venv-site");
     let shared_venv = ws.join(".venv");
