@@ -45,6 +45,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         let mut after_cache = 0u32;
         let mut after_no_loop = 0u32;
         let mut after_dead = 0u32;
+        let saved_off_loop = self.depths.off_loop_thread;
         let saved_guard_len = self.locals.active_param_guards.len();
         for (i, stmt) in body.iter().enumerate() {
             let previous = body[..i].last();
@@ -72,6 +73,9 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                                     after_no_loop += 1;
                                     self.depths.no_running_loop += 1;
                                 }
+                                if self.exits_on_running_loop(&if_stmt.test, previous) {
+                                    self.depths.off_loop_thread += 1;
+                                }
                             }
                         }
                     }
@@ -89,6 +93,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         self.depths.cache_miss -= after_cache;
         self.depths.no_running_loop -= after_no_loop;
         self.depths.dead -= after_dead;
+        self.depths.off_loop_thread = saved_off_loop;
     }
 
     fn push_unique_param_guard(&mut self, guard: async_doctor_core::ParamGuard) {

@@ -155,6 +155,58 @@ fn redis_from_url_factory_clean_and_get_labelled() {
 }
 
 #[test]
+fn alternative_path_through_no_loop_fallback_is_not_blocking() {
+    let dir = temp_project(&[(
+        "app.py",
+        r#"
+import asyncio
+import time
+from typing import Final
+
+def current_loop():
+    try:
+        return asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+
+def block():
+    time.sleep(1)
+
+def dispatch():
+    loop: Final = current_loop()
+    if loop is not None:
+        return
+    block()
+
+def relay(is_async: bool):
+    if not is_async:
+        block()
+    dispatch()
+
+async def safe():
+    relay(True)
+
+async def unsafe():
+    relay(False)
+
+async def unrelated(current_loop):
+    loop = current_loop()
+    if loop is not None:
+        return
+    block()
+"#,
+    )]);
+    let report = scan_path(&dir).unwrap();
+    let _ = fs::remove_dir_all(dir);
+    let entries: Vec<_> = report
+        .findings
+        .iter()
+        .map(|f| f.entry.name.as_str())
+        .collect();
+    assert_eq!(entries, ["unsafe", "unrelated"]);
+}
+
+#[test]
 fn early_return_without_get_running_loop_provenance_still_reports() {
     // Attribute `_loop` / parameter `loop` must NOT suppress nested-event-loop.
     let dir = temp_project(&[(

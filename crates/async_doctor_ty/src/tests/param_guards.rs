@@ -78,6 +78,125 @@ async def overridden():
 }
 
 #[test]
+fn forwarded_guards_keep_distinct_paths_and_prefer_proven_calls() {
+    let dir = temp_project(&[(
+        "app.py",
+        r#"
+import time
+
+def sink(flag: bool):
+    if flag:
+        time.sleep(1)
+
+def relay(a: bool, b: bool):
+    sink(a)
+    sink(b)
+
+async def first():
+    relay(True, False)
+
+async def second():
+    relay(False, True)
+
+async def neither():
+    relay(False, False)
+
+async def unknown_first(x: bool):
+    sink(x)
+    sink(True)
+
+async def known_first(x: bool):
+    sink(True)
+    sink(x)
+
+async def longer_proof(x: bool):
+    sink(x)
+    relay(True, True)
+
+def helper(x: bool):
+    sink(not x)
+    sink(True)
+
+async def through_helper(x: bool):
+    helper(x)
+
+async def unknown_only(x: bool):
+    relay(x, False)
+
+async def impossible(x: bool):
+    if not x:
+        sink(x)
+"#,
+    )]);
+    let report = scan_path(&dir).unwrap();
+    let _ = fs::remove_dir_all(dir);
+    let paths: Vec<_> = report
+        .findings
+        .iter()
+        .map(|f| {
+            assert_eq!(f.rule, "blocking-sleep");
+            (
+                f.entry.name.as_str(),
+                f.chain[f.chain.len() - 2].text.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            ("first", "sink(a)"),
+            ("second", "sink(b)"),
+            ("unknown_first", "sink(True)"),
+            ("known_first", "sink(True)"),
+            ("longer_proof", "sink(a)"),
+            ("through_helper", "sink(True)"),
+        ]
+    );
+    assert_eq!(report.candidates.len(), 1);
+    assert_eq!(report.candidates[0].entry.name, "unknown_only");
+    assert_eq!(report.candidates[0].reason, "conditional");
+}
+
+#[test]
+fn recursive_forwarding_keeps_the_hop_that_changes_the_guard() {
+    let dir = temp_project(&[(
+        "app.py",
+        r#"
+import time
+
+def retry(ready: bool, enabled: bool):
+    if ready:
+        time.sleep(1)
+    elif enabled:
+        retry(enabled, enabled)
+
+async def start():
+    retry(False, True)
+
+async def disabled():
+    retry(False, False)
+"#,
+    )]);
+    let report = scan_path(&dir).unwrap();
+    let _ = fs::remove_dir_all(dir);
+    assert!(report.candidates.is_empty());
+    assert_eq!(report.findings.len(), 1);
+    let chain: Vec<_> = report.findings[0]
+        .chain
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(
+        chain,
+        [
+            "retry(False, True)",
+            "retry(enabled, enabled)",
+            "time.sleep(1)"
+        ]
+    );
+}
+
+#[test]
 fn opposite_guards_on_one_helper_choose_different_calls() {
     let dir = temp_project(&[(
         "app.py",

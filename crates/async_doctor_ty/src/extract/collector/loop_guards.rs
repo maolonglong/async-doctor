@@ -6,11 +6,75 @@
 
 use std::collections::HashSet;
 
+use ruff_db::parsed::parsed_module;
 use ruff_python_ast::{self as ast, Expr, Stmt};
+use ty_python_core::definition::DefinitionKind;
 
 use super::CallCollector;
 
 impl<'a, 'db> CallCollector<'a, 'db> {
+    /// A fallback after `loop = probe(); if loop is not None: return` cannot
+    /// run on the asyncio loop if the probe returns get_running_loop() directly.
+    /// Resolve both calls: neither the local nor the helper name is evidence.
+    pub(super) fn exits_on_running_loop(&self, test: &Expr, previous: Option<&Stmt>) -> bool {
+        let Expr::Compare(cmp) = test else {
+            return false;
+        };
+        let ([ast::CmpOp::IsNot], [Expr::Name(local), Expr::NoneLiteral(_)]) =
+            (&*cmp.ops, &*cmp.operands)
+        else {
+            return false;
+        };
+        let (target, value) = match previous {
+            Some(Stmt::Assign(a)) if a.targets.len() == 1 => (&a.targets[0], Some(&*a.value)),
+            Some(Stmt::AnnAssign(a)) => (&*a.target, a.value.as_deref()),
+            _ => return false,
+        };
+        let (Expr::Name(name), Some(Expr::Call(probe))) = (target, value) else {
+            return false;
+        };
+        if name.id != local.id || !matches!(&*probe.func, Expr::Name(_)) {
+            return false;
+        }
+        let db = self.model.db();
+        let [Some(def)] = *self.resolved_defs_cached(&probe.func).as_slice() else {
+            return false;
+        };
+        if def.file(db) != self.model.file() {
+            return false;
+        }
+        let DefinitionKind::Function(f) = def.kind(db) else {
+            return false;
+        };
+        let parsed = parsed_module(db, def.python_file(db)).load(db);
+        let helper = f.node(&parsed);
+        let [Stmt::Try(t)] = helper.body.as_slice() else {
+            return false;
+        };
+        if helper.is_async || !helper.decorator_list.is_empty() || !t.finalbody.is_empty() {
+            return false;
+        }
+        let [Stmt::Return(ret)] = t.body.as_slice() else {
+            return false;
+        };
+        let Some(Expr::Call(call)) = ret.value.as_deref() else {
+            return false;
+        };
+        let [Some(target)] = *self.resolved_defs_cached(&call.func).as_slice() else {
+            return false;
+        };
+        call.arguments.args.is_empty()
+            && call.arguments.keywords.is_empty()
+            && matches!(
+                self.qualname_from_def(target).as_deref(),
+                Some(
+                    "_asyncio.get_running_loop"
+                        | "asyncio.get_running_loop"
+                        | "asyncio.events.get_running_loop"
+                )
+            )
+    }
+
     /// `if idle_loop is not None` / truthy `if idle_loop` after a ternary/helper bind.
     pub(super) fn is_idle_loop_local_guard(&self, test: &Expr) -> bool {
         match test {

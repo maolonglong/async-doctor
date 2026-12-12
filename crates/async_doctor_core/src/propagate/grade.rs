@@ -4,7 +4,7 @@ mod merge;
 
 pub(super) use merge::{merge_file_io_findings, merge_same_line_ctor_call_findings};
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -196,6 +196,7 @@ pub(super) fn reconcile_conditions(tags: &[ConditionTag]) -> Vec<String> {
     out
 }
 
+#[derive(PartialEq, Eq)]
 struct PendingGuard {
     guard: ParamGuard,
     // Unknown flags on sinks and installed code demote the path. Unknown
@@ -219,7 +220,11 @@ fn bind_guards(
     edge: &CallEdge,
     params: &[String],
     mut conditional: bool,
+    installed_caller: bool,
 ) -> Option<(Vec<PendingGuard>, bool)> {
+    if guards.is_empty() && edge.param_guards.is_empty() {
+        return Some((Vec::new(), conditional));
+    }
     let mut forwarded = Vec::new();
     for &PendingGuard {
         guard,
@@ -237,6 +242,26 @@ fn bind_guards(
             None => conditional |= demote_unknown,
         }
     }
+    forwarded.extend(edge.param_guards.iter().map(|&guard| PendingGuard {
+        guard,
+        demote_unknown: installed_caller,
+    }));
+    // Repeated forwarding can bind several guards to one parameter. A cycle
+    // must not grow the conjunction, or require both polarities of a flag.
+    forwarded.sort_unstable_by_key(|g| g.guard.index);
+    forwarded.dedup_by(|a, b| {
+        if a.guard != b.guard {
+            return false;
+        }
+        b.demote_unknown |= a.demote_unknown;
+        true
+    });
+    if forwarded
+        .windows(2)
+        .any(|pair| pair[0].guard.index == pair[1].guard.index)
+    {
+        return None;
+    }
     Some((forwarded, conditional))
 }
 
@@ -252,6 +277,16 @@ enum RequiredPred {
     Any,
     Edge(usize),
     Caller(FunctionId),
+}
+
+struct WalkState {
+    node: FunctionId,
+    required: RequiredPred,
+    guards: Vec<PendingGuard>,
+    conditional: bool,
+    // State index toward the seed and the edge to that state. A recursive
+    // path can revisit the seed function with different arguments.
+    via: Option<(usize, usize)>,
 }
 
 pub(super) fn shortest_paths_to_async_entries(
@@ -276,43 +311,53 @@ pub(super) fn shortest_paths_to_async_entries(
         }
     }
 
-    // State is (node, required predecessor edge/caller for the next hop).
-    // `required` comes from higher-order `context_from_edge` / `context_from_caller`
-    // so callbacks bind to the exact call site that passed them.
-    type State = (FunctionId, RequiredPred);
-    // via[parent_state] = (child_state_toward_seed, edge_idx)
-    let mut via: FxHashMap<State, (State, usize)> = FxHashMap::default();
-    let mut visited: FxHashSet<State> = FxHashSet::default();
-    let seed_state: State = (seed_caller, RequiredPred::Any);
-    let guards: Vec<_> = seed
-        .param_guards
-        .iter()
-        .map(|&guard| PendingGuard {
-            guard,
-            demote_unknown: true,
-        })
-        .collect();
-    let mut queue = VecDeque::from([(seed_state, guards, false)]);
-    visited.insert(seed_state);
+    let mut states = vec![WalkState {
+        node: seed_caller,
+        required: RequiredPred::Any,
+        guards: seed
+            .param_guards
+            .iter()
+            .map(|&guard| PendingGuard {
+                guard,
+                demote_unknown: true,
+            })
+            .collect(),
+        conditional: false,
+        via: None,
+    }];
+    let mut visited = FxHashMap::default();
+    let mut entry_indices = FxHashMap::default();
+    let seed_key = (seed_caller, RequiredPred::Any);
+    visited.insert(seed_key, vec![0usize]);
+    if !entries.is_empty() {
+        entry_indices.insert(seed_key, (0, true));
+    }
 
-    while let Some(((node, required), guards, conditional)) = queue.pop_front() {
-        let Some(preds) = reverse.get(node.index()) else {
-            continue;
+    let mut cursor = 0;
+    while cursor < states.len() {
+        let current = cursor;
+        cursor += 1;
+        let WalkState { node, required, .. } = states[current];
+        // A materialized callback already identifies its binding call. Scanning
+        // all callers for each binding would be quadratic in the fan-in.
+        let preds = match required {
+            RequiredPred::Edge(ref idx) => {
+                let Some(edge) = facts.edges.get(*idx) else {
+                    continue;
+                };
+                if edge.is_offload_wrapper || edge.callee != CalleeRef::Project(node) {
+                    continue;
+                }
+                std::slice::from_ref(idx)
+            }
+            _ => &reverse[node.index()],
         };
         for &edge_idx in preds {
             let edge = &facts.edges[edge_idx];
-            match required {
-                RequiredPred::Any => {}
-                RequiredPred::Edge(req_ei) => {
-                    if edge_idx != req_ei {
-                        continue;
-                    }
-                }
-                RequiredPred::Caller(req_caller) => {
-                    if edge.caller != req_caller {
-                        continue;
-                    }
-                }
+            if let RequiredPred::Caller(caller) = required
+                && edge.caller != caller
+            {
+                continue;
             }
             let pred = edge.caller;
             let next_req = edge
@@ -320,52 +365,73 @@ pub(super) fn shortest_paths_to_async_entries(
                 .map(RequiredPred::Edge)
                 .or_else(|| edge.context_from_caller.map(RequiredPred::Caller))
                 .unwrap_or(RequiredPred::Any);
-            let pred_state: State = (pred, next_req);
-            let Some((mut forwarded, conditional)) = bind_guards(
-                &guards,
-                edge,
-                &facts.function(node).param_names,
-                conditional,
-            ) else {
-                continue;
-            };
-            if !visited.insert(pred_state) {
-                continue;
-            }
-            via.insert(pred_state, ((node, required), edge_idx));
             let pred_fn = facts.function(pred);
+            let installed = pred_fn.is_installed_third_party();
             // Never treat installed third-party async as an entry, and do not walk
             // *through* it toward first-party callers (stops FPs via awaited
             // library internals). Outside-editable follow-only async may be
             // traversed so scan-root callers still surface.
-            if pred_fn.is_installed_third_party() && pred_fn.is_async {
+            if installed && pred_fn.is_async {
                 continue;
             }
+            let Some((guards, conditional)) = bind_guards(
+                &states[current].guards,
+                edge,
+                &facts.function(node).param_names,
+                states[current].conditional,
+                installed,
+            ) else {
+                continue;
+            };
+            let key = (pred, next_req);
             if pred_fn.is_async && !pred_fn.is_sync_route {
-                let mut edges = Vec::new();
-                let mut cur = pred_state;
-                while cur.0 != seed_caller {
-                    let Some(&(child, eidx)) = via.get(&cur) else {
-                        break;
-                    };
-                    edges.push(eidx);
-                    cur = child;
-                }
-                // The entry's own guards are external input, not callee flags.
-                entries.push(PathToEntry {
-                    entry: pred,
-                    edges,
-                    conditional: conditional || forwarded.iter().any(|g| g.demote_unknown),
+                // BFS finds the shortest witness first at each confidence level.
+                // Only a proven path can replace a conditional one.
+                let uncertain = conditional || guards.iter().any(|g| g.demote_unknown);
+                let path = || {
+                    let mut edges = vec![edge_idx];
+                    let mut cur = current;
+                    while let Some((child, eidx)) = states[cur].via {
+                        edges.push(eidx);
+                        cur = child;
+                    }
+                    PathToEntry {
+                        entry: pred,
+                        edges,
+                        conditional: uncertain,
+                    }
+                };
+                let (slot, walk_up) = *entry_indices.entry(key).or_insert_with(|| {
+                    entries.push(path());
+                    (
+                        entries.len() - 1,
+                        is_non_production_entry_path(&pred_fn.file),
+                    )
                 });
-                if !is_non_production_entry_path(&pred_fn.file) {
+                if entries[slot].conditional && !uncertain {
+                    entries[slot] = path();
+                }
+                if !walk_up {
                     continue;
                 }
             }
-            forwarded.extend(edge.param_guards.iter().map(|&guard| PendingGuard {
-                guard,
-                demote_unknown: pred_fn.is_installed_third_party(),
-            }));
-            queue.push_back((pred_state, forwarded, conditional));
+            // A shorter path covers this one only if every binding that can
+            // satisfy this path also satisfies it with at least as much proof.
+            let prior = visited.entry(key).or_default();
+            if prior.iter().any(|&i| {
+                let seen = &states[i];
+                (!seen.conditional || conditional) && seen.guards.iter().all(|g| guards.contains(g))
+            }) {
+                continue;
+            }
+            prior.push(states.len());
+            states.push(WalkState {
+                node: pred,
+                required: next_req,
+                guards,
+                conditional,
+                via: Some((current, edge_idx)),
+            });
         }
     }
 

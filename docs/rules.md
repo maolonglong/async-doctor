@@ -23,11 +23,12 @@ where it creates a callable or deferred object.
 - An inferred offload wrapper still runs its own pre/postamble on the loop;
   only its worker target is cut. Offload-decorated function bodies stay cut.
   A cut does not prove that cancelling an await stops a running worker.
-- A parameter guard can exclude a call path when a literal `True`, `False`,
-  or `None` contradicts the branch. This includes omitted flags on directly
-  resolved, undecorated project functions without argument unpacking or
-  variadic positional parameters. An omitted `stream=False` does not rule
-  out another call to the same function with `stream=True`.
+- Guards check each forwarded `True`, `False`, or `None` separately, including
+  defaults on directly resolved, undecorated project functions without `*args`
+  or argument unpacking. Prefer the shortest proven path over any unknown path.
+- After `loop = probe()` and `if loop is not None: return`, skip the fallback
+  if the same-file, undecorated sync probe directly returns
+  `asyncio.get_running_loop()` inside a `try` without `finally`.
 - For sync generators, unambiguous local assignments, aliases, and inline
   `await to_thread(sync_gen, ...)` expressions are followed at sync
   loop/comprehension, `yield from`, or proven builtin (`list`, `tuple`, `set`,
