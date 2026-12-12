@@ -571,3 +571,92 @@ async def ok_fake_base(engine):
     );
     let _ = fs::remove_dir_all(dir);
 }
+
+#[test]
+fn overloaded_async_generator_is_not_flagged_as_unawaited_coroutine() {
+    let dir = temp_project(&[(
+        "stream_fn.py",
+        r#"
+from collections.abc import AsyncGenerator
+import typing
+from typing import TypeVar
+
+T = TypeVar("T")
+
+class Function:
+    @typing.overload
+    async def astream(self, value: int) -> AsyncGenerator[int]:
+        ...
+
+    @typing.overload
+    async def astream(self, value: int, to_type: type[T]) -> AsyncGenerator[T]:
+        ...
+
+    @typing.final
+    async def astream(self, value: int, to_type: type | None = None):
+        yield value
+
+    @typing.overload
+    async def ainvoke(self, value: int) -> int:
+        ...
+
+    @typing.overload
+    async def ainvoke(self, value: str) -> str:
+        ...
+
+    @typing.final
+    async def ainvoke(self, value: int | str) -> int | str:
+        return value
+
+    async def ok_stream_call(self) -> list[int]:
+        out = []
+        async for x in self.astream(1):
+            out.append(x)
+        return out
+
+    async def bad_sync_for_stream(self) -> list[int]:
+        out = []
+        for x in self.astream(1):
+            out.append(x)
+        return out
+
+    async def bad_unawaited_overloaded_coro(self) -> None:
+        if self.ainvoke(1):
+            pass
+
+    async def bad_async_for_overloaded_coro(self) -> None:
+        async for _ in self.ainvoke(1):
+            pass
+"#,
+    )]);
+    let report = scan_path(&dir).unwrap();
+    let unawaited: Vec<&str> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule == "unawaited-coroutine")
+        .map(|f| f.entry.name.as_str())
+        .collect();
+    assert!(
+        !unawaited.contains(&"Function.ok_stream_call"),
+        "overloaded async generator in async for must not fire unawaited-coroutine: {unawaited:?}"
+    );
+    assert!(
+        unawaited.contains(&"Function.bad_unawaited_overloaded_coro"),
+        "overloaded coroutine in bool test must still fire unawaited-coroutine: {unawaited:?}"
+    );
+    assert!(
+        unawaited.contains(&"Function.bad_async_for_overloaded_coro"),
+        "overloaded coroutine in async for must still fire unawaited-coroutine: {unawaited:?}"
+    );
+    let sync_for: Vec<&str> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule == "sync-for-async-iterable")
+        .map(|f| f.entry.name.as_str())
+        .collect();
+    assert!(
+        sync_for.contains(&"Function.bad_sync_for_stream"),
+        "sync for over overloaded async generator must still fire sync-for-async-iterable: {sync_for:?}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}

@@ -139,17 +139,19 @@ Context-managed `with threading.Lock()` / `RLock()` acquisitions (`short-lock`) 
         kind: RuleKind::Blocking,
         actionability: Actionability::GuidedTradeoff,
         title: "Blocking database / cache driver",
-        summary: "Sync SQL, document, and KV database drivers (`sqlite3`, `psycopg`, `pymysql`, `pymongo`, sync `redis` / `RedisCluster`, sync `valkey`, sync `sqlalchemy` / `sqlmodel`) block on queries.",
+        summary: "Sync SQL, document, and KV database drivers (`sqlite3`, `psycopg`, `pymysql`, `pymongo`, sync `redis` / `RedisCluster`, sync `valkey`, sync `sqlalchemy` / `sqlmodel` queries and DDL) block the loop.",
         body: "\
 Sync SQL, MongoDB, and Redis/Valkey drivers perform wire or disk IO on the calling\n\
-thread. When reached on the event-loop thread, that work prevents other tasks\n\
-from running for its duration. Stateful sessions and connections also carry\n\
-transaction state and thread or task ownership constraints; the blocking\n\
-diagnosis does not establish a safe driver, ownership, or transaction change.",
+thread (including sync SQLAlchemy DDL such as `MetaData.create_all` / `drop_all` /\n\
+`reflect` and `Table.create` / `drop`). When reached on the event-loop thread, that\n\
+work prevents other tasks from running for its duration. Stateful sessions and\n\
+connections also carry transaction state and thread or task ownership constraints;\n\
+the blocking diagnosis does not establish a safe driver, ownership, or transaction change.",
         fix: "",
         check: "\
 - The session / connection path from creation through commit or rollback and close.\n\
 - Transaction scope, thread or task affinity, and every caller that shares the handle.\n\
+- For sync SQLAlchemy DDL (`MetaData.create_all` / `drop_all` / `reflect`, `Table.create` / `drop`), whether the app uses a sync engine (worker offload during lifecycle/startup) or an async engine (`await conn.run_sync(...)`).\n\
 - In FastAPI/Starlette, whether a pure-sync `async def` route should simply become a plain `def` route (run in AnyIO's threadpool).\n\
 - What the installed driver version documents about cross-thread use and its async API.",
         guardrails: "\
@@ -265,9 +267,10 @@ A coroutine object is not a context manager; those sites report\n\
 `unawaited-coroutine`, not this async-only protocol rule.",
         fix: "\
 - Where async syntax is already legal, use `async with ...:` on the same object\n\
-  to invoke its supported async context protocol. This addresses only the\n\
-  protocol mismatch; it does not authorize converting the containing API or\n\
-  establish the surrounding resource lifetime or control flow.",
+  to invoke its supported async context protocol. If it appears inside a compound\n\
+  `with a, b:`, split it so synchronous context managers stay in `with` and only\n\
+  the async-only item uses `async with`. This addresses only the protocol mismatch;\n\
+  it does not authorize converting the containing API or establish control flow.",
         check: "\
 - The object at the `with` is the async-only type named in the chain.\n\
 - The containing function is already `async def`; otherwise the local correction does not apply.",

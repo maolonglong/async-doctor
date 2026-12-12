@@ -7,6 +7,7 @@
 //!   high-density plain text with the score and environment up front and one
 //!   batched `Next:` footer.
 
+mod env;
 mod grouped;
 pub mod style;
 
@@ -14,12 +15,11 @@ use std::collections::BTreeSet;
 use std::io::Write;
 use std::time::Duration;
 
-use async_doctor_core::{
-    Advice, Candidate, EntryLabel, EnvironmentKind, Finding, Report, ScanEnvironment,
-};
+use async_doctor_core::{Advice, Candidate, EntryLabel, Finding, Report};
 
 use crate::args::ColorWhen;
-use crate::paths::display_fs_path;
+pub(crate) use env::format_compact_env;
+use env::format_verbose_env;
 use style::Palette;
 
 /// Default number of advice items shown before `--expand`.
@@ -302,6 +302,9 @@ fn write_header(
                 out,
                 "  {sc}{score:>3}{sc:#}{dim} / 100{dim:#}  {sc}{label}{sc:#}  {bar}"
             )?;
+            if let Some(scope_label) = format_changed_scope_label(report) {
+                writeln!(out, "  {dim}Scope: {scope_label}{dim:#}")?;
+            }
         }
     } else {
         if report.message.is_none() {
@@ -325,6 +328,9 @@ fn write_header(
         } else {
             writeln!(out, "async-doctor v{ver}")?;
         }
+        if let Some(scope_label) = format_changed_scope_label(report) {
+            writeln!(out, "Scope: {scope_label}")?;
+        }
         if !is_skipped {
             let env_str = if opts.verbose {
                 format_verbose_env(&report.environment)
@@ -335,6 +341,18 @@ fn write_header(
         }
     }
     Ok(())
+}
+
+fn format_changed_scope_label(report: &Report) -> Option<String> {
+    if report.scope.mode != async_doctor_core::ScopeMode::Changed
+        || report.scope.status != async_doctor_core::ScopeStatus::Analyzed
+    {
+        return None;
+    }
+    match report.scope.base.as_deref() {
+        Some(base) if !base.is_empty() => Some(format!("changed scope (base: {base})")),
+        _ => Some("changed scope".to_string()),
+    }
 }
 
 fn write_clean_status(
@@ -363,6 +381,10 @@ fn write_clean_status(
     } else {
         format!(" ({})", suppressed.join(", "))
     };
+    let scope_suffix = match format_changed_scope_label(report) {
+        Some(label) => format!(" in {label}"),
+        None => String::new(),
+    };
 
     if pal.rich {
         let files = report.file_count;
@@ -375,10 +397,10 @@ fn write_clean_status(
         };
         writeln!(
             out,
-            "  {ok}✔ No findings{ok:#}{sup_suffix} {dim}· {files} file{file_s} · {entries} async entr{entry_s}{elapsed_s}{dim:#}"
+            "  {ok}✔ No findings{scope_suffix}{ok:#}{sup_suffix} {dim}· {files} file{file_s} · {entries} async entr{entry_s}{elapsed_s}{dim:#}"
         )?;
     } else {
-        writeln!(out, "No findings.{sup_suffix}")?;
+        writeln!(out, "No findings{scope_suffix}.{sup_suffix}")?;
     }
     Ok(())
 }
@@ -444,89 +466,6 @@ fn write_scan_footer(
         }
     }
     Ok(())
-}
-
-/// Concise single-line environment summary (no long filesystem paths).
-pub(crate) fn format_compact_env(env: &ScanEnvironment) -> String {
-    match env.kind {
-        EnvironmentKind::None => "none (no interpreter/venv found)".to_string(),
-        EnvironmentKind::Venv | EnvironmentKind::System => {
-            let mut parts = vec![format!("{} ({})", env.kind.as_str(), env.origin)];
-            if let Some(py_ver) = extract_python_version(env) {
-                parts.push(format!("Python {py_ver}"));
-            }
-            if !env.frameworks.is_empty() {
-                let shown: Vec<&str> = env.frameworks.iter().take(4).map(String::as_str).collect();
-                let extra = env.frameworks.len().saturating_sub(shown.len());
-                if extra > 0 {
-                    parts.push(format!("{} (+{extra} more)", shown.join(", ")));
-                } else {
-                    parts.push(shown.join(", "));
-                }
-            }
-            parts.join(" · ")
-        }
-    }
-}
-
-/// Full environment paths for `--verbose`.
-fn format_verbose_env(env: &ScanEnvironment) -> String {
-    match env.kind {
-        EnvironmentKind::None => "none (no interpreter/venv found)".to_string(),
-        EnvironmentKind::Venv | EnvironmentKind::System => {
-            let mut parts = vec![format!("{} ({})", env.kind.as_str(), env.origin)];
-            if let Some(prefix) = &env.prefix {
-                parts.push(format!("prefix {}", display_fs_path(prefix)));
-            }
-            if let Some(interp) = &env.interpreter {
-                parts.push(format!("interpreter {}", display_fs_path(interp)));
-            }
-            if let Some(sp) = env.site_packages.first() {
-                let extra = env.site_packages.len().saturating_sub(1);
-                if extra > 0 {
-                    parts.push(format!(
-                        "site-packages {} (+{extra} more)",
-                        display_fs_path(sp)
-                    ));
-                } else {
-                    parts.push(format!("site-packages {}", display_fs_path(sp)));
-                }
-            }
-            if !env.frameworks.is_empty() {
-                parts.push(format!("frameworks {}", env.frameworks.join(", ")));
-            }
-            parts.join(" · ")
-        }
-    }
-}
-
-/// Extract `3.X` version string from `site_packages` or `interpreter` path when present.
-fn extract_python_version(env: &ScanEnvironment) -> Option<String> {
-    let candidates = env
-        .site_packages
-        .iter()
-        .map(String::as_str)
-        .chain(env.interpreter.as_deref());
-    for raw in candidates {
-        for seg in raw.split(['/', '\\']) {
-            let lower = seg.to_ascii_lowercase();
-            let Some(rest) = lower.strip_prefix("python") else {
-                continue;
-            };
-            let trimmed = rest.trim_end_matches(".exe");
-            let mut parts = trimmed.split('.');
-            if let (Some(maj), Some(min)) = (parts.next(), parts.next())
-                && maj.chars().all(|c| c.is_ascii_digit())
-                && !maj.is_empty()
-                && min.chars().all(|c| c.is_ascii_digit())
-                && !min.is_empty()
-                && parts.next().is_none()
-            {
-                return Some(format!("{maj}.{min}"));
-            }
-        }
-    }
-    None
 }
 
 /// Extract the canonical qualname from a sink/protocol step's `resolution`.

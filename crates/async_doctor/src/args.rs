@@ -133,9 +133,9 @@ pub struct Cli {
 
     /// Report only findings whose call chain touches lines changed vs GIT_REF (or whole untracked/new files).
     ///
-    /// Use `--changed` for the merge-base with the default branch plus
-    /// uncommitted changes, or `--changed=GIT_REF` for an explicit ref.
-    /// (`=` is required so the project path is not swallowed.) Analysis still
+    /// Use `--changed` (or `--diff`) for the merge-base with the default branch plus
+    /// uncommitted changes, or `--changed=GIT_REF` / `--diff=GIT_REF` for an explicit
+    /// ref (`=` is required so `GIT_REF` is not parsed as `PATH`). Analysis still
     /// covers the whole project; only reporting is filtered to entries/hops
     /// overlapping changed hunks (untouched functions in a modified file are
     /// omitted; run without `--changed` for a full-file check).

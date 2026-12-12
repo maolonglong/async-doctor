@@ -68,7 +68,17 @@ fn write_markdown_to(
     )?;
 
     if report.findings.is_empty() && report.omitted_findings == 0 {
-        write!(out, "**No findings.**")?;
+        let scope_suffix = if report.scope.mode == async_doctor_core::ScopeMode::Changed
+            && report.scope.status == async_doctor_core::ScopeStatus::Analyzed
+        {
+            match report.scope.base.as_deref() {
+                Some(base) if !base.is_empty() => format!(" in changed scope (base: `{base}`)"),
+                _ => " in changed scope".to_string(),
+            }
+        } else {
+            String::new()
+        };
+        write!(out, "**No findings{scope_suffix}.**")?;
         let mut parts = Vec::new();
         if opts.suppressed_by_baseline > 0 {
             parts.push(format!(

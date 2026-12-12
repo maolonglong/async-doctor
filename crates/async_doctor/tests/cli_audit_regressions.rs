@@ -227,6 +227,32 @@ fn changed_and_diff_filter_untouched_unused_suppressions_and_withstand_git_diff_
         assert_eq!(v["unusedSuppressions"].as_array().unwrap().len(), 0);
     }
 
+    // Clean `--diff` text and markdown output must explicitly state changed scope
+    // so zero findings is not misread as a clean full-repository audit.
+    let clean_text = bin()
+        .args(["--diff"])
+        .arg(root)
+        .output()
+        .expect("run diff text");
+    assert_eq!(clean_text.status.code(), Some(0));
+    let clean_text_str = String::from_utf8_lossy(&clean_text.stdout);
+    assert!(
+        clean_text_str.contains("Scope: changed scope")
+            && clean_text_str.contains("No findings in changed scope"),
+        "clean --diff text must indicate changed scope:\n{clean_text_str}"
+    );
+    let clean_md = bin()
+        .args(["--format", "markdown", "--diff"])
+        .arg(root)
+        .output()
+        .expect("run diff markdown");
+    assert_eq!(clean_md.status.code(), Some(0));
+    let clean_md_str = String::from_utf8_lossy(&clean_md.stdout);
+    assert!(
+        clean_md_str.contains("**No findings in changed scope"),
+        "clean --diff markdown must indicate changed scope:\n{clean_md_str}"
+    );
+
     // Now introduce a blocking call in feature.py; `--diff` must catch it even with
     // `diff.mnemonicPrefix=true` and `diff.noprefix=true`.
     fs::write(

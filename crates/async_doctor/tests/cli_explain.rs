@@ -737,4 +737,27 @@ fn round3_cli_explain_reasons_why_fixes_and_grouped_text_clarity() {
     let docs_txt = String::from_utf8_lossy(&exp_docs.stdout);
     assert!(docs_txt.contains("select.select") && docs_txt.contains("imaplib"));
     assert!(docs_txt.contains("asyncio.to_thread") && docs_txt.contains("ProcessPoolExecutor"));
+
+    // Display badges with square brackets (`[blocking-db]`, `[short-lock]`, etc.) resolve cleanly.
+    let exp_badges = bin()
+        .args([
+            "explain",
+            "[blocking-db]",
+            "[candidate:blocking-cpu]",
+            "[advice:dangling-task]",
+            "[short-lock]",
+            "sync-with-async-cm",
+        ])
+        .output()
+        .expect("explain bracketed badges");
+    assert_eq!(
+        exp_badges.status.code(),
+        Some(0),
+        "bracketed badges must resolve: stderr={}",
+        String::from_utf8_lossy(&exp_badges.stderr)
+    );
+    let badge_txt = String::from_utf8_lossy(&exp_badges.stdout);
+    assert!(badge_txt.contains("MetaData.create_all") && badge_txt.contains("run_sync"));
+    assert!(badge_txt.contains("compound") && badge_txt.contains("`with a, b:`"));
+    assert!(badge_txt.contains("short-lock"));
 }

@@ -186,9 +186,14 @@ impl RuleDoc {
 }
 
 /// Look up a rule by id (`blocking-sleep`), docs anchor (`#blocking-sleep`),
-/// or display badge (`candidate:blocking-cpu`, `advice:dangling-task`).
+/// or display badge (`[blocking-sleep]`, `candidate:blocking-cpu`, `[advice:dangling-task]`).
 pub fn rule_doc(id_or_anchor: &str) -> Option<&'static RuleDoc> {
-    let trimmed = id_or_anchor.strip_prefix('#').unwrap_or(id_or_anchor);
+    let unbracketed = id_or_anchor
+        .trim()
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(id_or_anchor.trim());
+    let trimmed = unbracketed.strip_prefix('#').unwrap_or(unbracketed);
     let id = trimmed
         .strip_prefix("candidate:")
         .or_else(|| trimmed.strip_prefix("advice:"))
@@ -305,9 +310,14 @@ pub static CANDIDATE_REASON_DOCS: &[CandidateReasonDoc] = &[
 ];
 
 /// Look up a candidate reason by name (`import-cold-load`, `short-lock`, etc.),
-/// docs anchor (`#short-lock`), or display prefix (`candidate:metadata`).
+/// docs anchor (`#short-lock`), or display badge (`[short-lock]`, `candidate:metadata`).
 pub fn candidate_reason_doc(reason: &str) -> Option<&'static CandidateReasonDoc> {
-    let trimmed = reason.strip_prefix('#').unwrap_or(reason);
+    let unbracketed = reason
+        .trim()
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(reason.trim());
+    let trimmed = unbracketed.strip_prefix('#').unwrap_or(unbracketed);
     let key = trimmed.strip_prefix("candidate:").unwrap_or(trimmed);
     CANDIDATE_REASON_DOCS.iter().find(|r| r.reason == key)
 }

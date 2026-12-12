@@ -17,13 +17,51 @@ use crate::extract::constants::body_has_yield;
 
 impl<'a, 'db> CallCollector<'a, 'db> {
     pub(super) fn expr_is_proven_coroutine(&self, expr: &Expr) -> bool {
-        if let Expr::Call(call) = expr
-            && self.call_returns_proven_coroutine(call)
-        {
-            return true;
+        if let Expr::Call(call) = expr {
+            if self.call_returns_proven_coroutine(call) {
+                return true;
+            }
+            // Do not let ty's `Coroutine[..., AsyncGenerator[...]]` inference on
+            // `@overload async def ... -> AsyncGenerator[...]: ...` stubs or
+            // async-generator implementations override AST evidence.
+            if self.call_resolves_to_async_generator(call) {
+                return false;
+            }
         }
         self.inferred_type_cached(expr)
             .is_some_and(|ty| self.type_is_proven_coroutine(ty))
+    }
+
+    fn call_resolves_to_async_generator(&self, call: &ast::ExprCall) -> bool {
+        let defs = match self.resolve_callee_function_defs(&call.func) {
+            Some(defs) if !defs.is_empty() => defs,
+            _ => match call.func.as_ref() {
+                Expr::Attribute(attr) => {
+                    let Some(defs) = self.resolve_unknown_base_annotated_self_method_defs(attr)
+                    else {
+                        return false;
+                    };
+                    defs
+                }
+                _ => return false,
+            },
+        };
+        let db = self.model.db();
+        for def in defs {
+            let DefinitionKind::Function(fdef) = def.kind(db) else {
+                continue;
+            };
+            let parsed = parsed_module(db, def.python_file(db)).load(db);
+            let node = fdef.node(&parsed);
+            if body_has_yield(&node.body) {
+                return true;
+            }
+            let src = source_text(db, def.file(db));
+            if return_annotation_mentions_async_iter(src.as_str(), node) {
+                return true;
+            }
+        }
+        false
     }
 
     fn type_is_proven_coroutine(&self, ty: Type<'db>) -> bool {

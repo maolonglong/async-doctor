@@ -343,7 +343,8 @@ manager with sync `with` raises `TypeError` at runtime. Sync anyio timeouts
 `with` is correct.
 
 **Local correction:** where async syntax is legal, `async with ...:` selects
-the supported context protocol on the same object. This is not permission to
+the supported context protocol on the same object (split compound `with a, b:`
+statements so sync context managers stay in `with`). This is not permission to
 change a containing function's API.
 
 ## sync-for-async-iterable

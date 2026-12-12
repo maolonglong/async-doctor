@@ -10,6 +10,7 @@ mod protocol_mro;
 use async_doctor_core::{AntiPatternSite, CallKind, CalleeRef, FunctionId};
 use protocol_mro::AsyncProtocolKind;
 use ruff_db::parsed::parsed_module;
+use ruff_db::source::source_text;
 use ruff_python_ast::{self as ast, Expr};
 use ruff_text_size::Ranged;
 use ty_python_core::definition::DefinitionKind;
@@ -179,11 +180,11 @@ pub(super) fn decorator_preserves_coroutine(expr: &Expr) -> bool {
     match expr {
         Expr::Name(n) => matches!(
             n.id.as_str(),
-            "staticmethod" | "classmethod" | "overload" | "abstractmethod" | "override"
+            "staticmethod" | "classmethod" | "overload" | "abstractmethod" | "override" | "final"
         ),
         Expr::Attribute(attr) => matches!(
             attr.attr.as_str(),
-            "overload" | "abstractmethod" | "override"
+            "overload" | "abstractmethod" | "override" | "final"
         ),
         _ => false,
     }
@@ -456,7 +457,8 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         let Some(defs) = self.resolve_callee_function_defs(func) else {
             return false;
         };
-        !defs.is_empty()
+        let mut saw_concrete_generator = false;
+        let all_match = !defs.is_empty()
             && defs.iter().all(|def| {
                 let DefinitionKind::Function(fdef) = def.kind(self.model.db()) else {
                     return false;
@@ -464,13 +466,33 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 let parsed = parsed_module(self.model.db(), def.python_file(self.model.db()))
                     .load(self.model.db());
                 let node = fdef.node(&parsed);
-                node.is_async
-                    && (!generator_only || body_has_yield(&node.body))
-                    && node
+                if !node.is_async
+                    || !node
                         .decorator_list
                         .iter()
                         .all(|d| decorator_preserves_coroutine(&d.expression))
-            })
+                {
+                    return false;
+                }
+                if !generator_only {
+                    return true;
+                }
+                if body_has_yield(&node.body) {
+                    saw_concrete_generator = true;
+                    return true;
+                }
+                let is_overload = node.decorator_list.iter().any(|d| match &d.expression {
+                    Expr::Name(n) => n.id.as_str() == "overload",
+                    Expr::Attribute(a) => a.attr.as_str() == "overload",
+                    _ => false,
+                });
+                if is_overload {
+                    let src = source_text(self.model.db(), def.file(self.model.db()));
+                    return return_annotation_mentions_async_iter(src.as_str(), node);
+                }
+                false
+            });
+        all_match && (!generator_only || saw_concrete_generator)
     }
 }
 

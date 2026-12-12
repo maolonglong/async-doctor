@@ -112,7 +112,9 @@ use serde::{Deserialize, Serialize};
 /// v44: resolve inherited `sync-with-async-cm` / `sync-for-async-iterable`
 /// protocols across class MRO and resolve SQLAlchemy `declarative_base().metadata`
 /// sync DDL calls (`create_all` / `drop_all` / `reflect`).
-pub const CACHE_SCHEMA_VERSION: u32 = 44;
+/// v45: prevent `@overload` async-generator stubs from falling back to `ty`'s
+/// `Coroutine[..., AsyncGenerator[...]]` inference as `unawaited-coroutine`.
+pub const CACHE_SCHEMA_VERSION: u32 = 45;
 
 /// Tool version embedded in the cache path (from this crate's Cargo.toml).
 pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");

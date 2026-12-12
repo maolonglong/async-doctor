@@ -31,8 +31,7 @@ pub(super) fn special_anti_pattern_hit(
             rule: RuleId::SyncWithAsyncCm.as_str(),
             sink_qualname: RuleId::SyncWithAsyncCm.as_str(),
             fix_hint: if caller.is_async {
-                "Use `async with ...:` instead of sync `with ...:` — \
-                 this context manager only implements the async context protocol (`__aenter__` / `__aexit__`)."
+                "Use `async with ...:` for this async-only context manager (split compound `with` statements so sync context managers stay in `with`)."
             } else {
                 ""
             },
