@@ -68,12 +68,7 @@ pub(super) fn write_grouped(
     let finding_s = if total_findings == 1 { "" } else { "s" };
     let group_s = if total_groups == 1 { "" } else { "s" };
 
-    if pal.rich {
-        writeln!(
-            out,
-            "  {err}✖{err:#} {b}Found {unique_sites} sink site{site_s} · {total_findings} finding{finding_s} · {total_entries} entr{entry_s} · {total_groups} diagnostic group{group_s}{b:#}"
-        )?;
-    } else {
+    if !pal.rich {
         writeln!(
             out,
             "Found {unique_sites} sink site{site_s} · {total_findings} finding{finding_s} · {total_entries} entr{entry_s} · {total_groups} diagnostic group{group_s}"
@@ -90,7 +85,7 @@ pub(super) fn write_grouped(
     } else if let Some(top) = top_site {
         write_top_site_callout(out, top, pal)?;
     }
-    if total_groups > 1 && total_entries < total_findings {
+    if !pal.rich && total_groups > 1 && total_entries < total_findings {
         let computed_entries;
         let entry_summaries: &[EntrySummary] = if !report.entry_summaries.is_empty() {
             &report.entry_summaries
@@ -184,7 +179,12 @@ pub(super) fn write_grouped(
 
         let f_s = if group.len() == 1 { "" } else { "s" };
         let e_s = if group_entries.len() == 1 { "y" } else { "ies" };
-        if group_sites.len() > 1 {
+        if pal.rich && (single_site_single_finding || report.omitted_findings > 0) {
+            writeln!(
+                out,
+                "{prefix}{r}{badge}{r:#}{label_part}{dim}{single_sync_note}{dim:#}"
+            )?;
+        } else if group_sites.len() > 1 {
             writeln!(
                 out,
                 "{prefix}{r}{badge}{r:#}{label_part} {dim}— {} finding{f_s}, {} entr{e_s}, {} sink sites{dim:#}",
@@ -230,14 +230,13 @@ pub(super) fn write_grouped(
             top_why = Some(example.why.clone());
         }
 
-        if group_sites.len() > 1 {
+        if !pal.rich && group_sites.len() > 1 {
             write_top_sink_clusters(out, &group_sites, pal)?;
             writeln!(out, "  {dim}example:{dim:#}")?;
             write_finding_indented(out, example, "    ", pal)?;
         } else {
-            // Single sink site: emit the chain directly without duplicating it in a 1-item `sites:` list.
-            if !single_site_single_finding
-                && let Some(site) = group_sites.first()
+            if group.len() > 1
+                && let [site] = group_sites.as_slice()
                 && site.sync_caller_count > 0
             {
                 let note = format_sync_callers_note(site);
@@ -250,6 +249,12 @@ pub(super) fn write_grouped(
             write_finding_indented(out, example, "  ", pal)?;
         }
 
+        if pal.rich && idx == 0 && !example.why.is_empty() {
+            writeln!(out, "  {dim}why:{dim:#} {}", example.why)?;
+        }
+        if pal.rich && group_sites.len() > 1 && report.omitted_findings == 0 {
+            write_top_sink_clusters(out, &group_sites, pal)?;
+        }
         if group.len() > 1 {
             collapsed = true;
             writeln!(
@@ -367,12 +372,13 @@ fn write_top_site_callout(
     };
     let entry_s = if top.entry_count == 1 { "y" } else { "ies" };
     let sync_note = format_sync_callers_note(top);
+    let detail = if pal.rich { "\n    " } else { "  " };
     if top.choke_point_finding_count > 1 && !top.choke_point_file.is_empty() {
         let choke_call = truncate_call(&top.choke_point_text, 48);
         if top.choke_point_finding_count == top.finding_count {
             writeln!(
                 out,
-                "{prefix}{ck}Top site:{ck:#} {}:{}  {choke_call} → {}:{}  {dim}(reached by {} findings across {} entr{entry_s}{sync_note}){dim:#}",
+                "{prefix}{ck}Top site:{ck:#} {}:{}  {choke_call} → {}:{}{detail}{dim}(reached by {} findings across {} entr{entry_s}{sync_note}){dim:#}",
                 top.choke_point_file,
                 top.choke_point_line,
                 top.file,
@@ -383,7 +389,7 @@ fn write_top_site_callout(
         } else {
             writeln!(
                 out,
-                "{prefix}{ck}Top site:{ck:#} {}:{}  {}  {dim}(reached by {} findings across {} entr{entry_s}; choke {}:{} in {}{sync_note}){dim:#}",
+                "{prefix}{ck}Top site:{ck:#} {}:{}  {}{detail}{dim}(reached by {} findings across {} entr{entry_s}; choke {}:{} in {}{sync_note}){dim:#}",
                 top.file,
                 top.line,
                 truncate_call(&top.text, 48),
@@ -398,7 +404,7 @@ fn write_top_site_callout(
         let call = truncate_call(&top.text, 56);
         writeln!(
             out,
-            "{prefix}{ck}Top site:{ck:#} {}:{}  {call}  {dim}(reached by {} findings across {} entr{entry_s}{sync_note}){dim:#}",
+            "{prefix}{ck}Top site:{ck:#} {}:{}  {call}{detail}{dim}(reached by {} findings across {} entr{entry_s}{sync_note}){dim:#}",
             top.file, top.line, top.finding_count, top.entry_count,
         )?;
     }
@@ -544,9 +550,10 @@ fn write_candidate_compact(
     } else {
         "  ".to_string()
     };
+    let entry = if pal.rich { "\n    " } else { "  " };
     writeln!(
         out,
-        "{prefix}{r}{badge}{r:#} {dim}({}){dim:#}  async def {}  {}:{}",
+        "{prefix}{r}{badge}{r:#} {dim}({}){dim:#}{entry}async def {}  {}:{}",
         candidate.reason, candidate.entry.name, candidate.entry.file, candidate.entry.line
     )?;
     if expand {

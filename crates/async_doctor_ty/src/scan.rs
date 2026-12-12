@@ -17,6 +17,24 @@ use crate::extract::{
 use crate::scan_cache::{load_scan_report, save_scan_report, scan_input_fingerprint_with_python};
 use crate::timing::PhaseTiming;
 
+/// Work actually performed by a scan. A whole-scan cache hit stops at `CheckingCache`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScanProgress {
+    DiscoveringFiles,
+    CheckingCache,
+    IndexingDefinitions,
+    ResolvingCalls {
+        total: usize,
+    },
+    /// One first-party file finished call resolution, including skipped attempts.
+    FileProcessed,
+    FollowingDependencies,
+    AnalyzingPaths,
+    Finalizing,
+}
+
+pub(crate) type Progress<'a> = &'a (dyn Fn(ScanProgress) + Sync);
+
 /// Runtime options for scanning a Python file or project directory.
 #[derive(Debug, Clone, Default)]
 pub struct ScanOptions {
@@ -49,12 +67,23 @@ impl ScanOptions {
 
 /// Scan a project directory or a single `.py` file with explicit [`ScanOptions`].
 pub fn scan(path: &Path, options: &ScanOptions) -> anyhow::Result<Report> {
+    scan_with_progress(path, options, |_| {})
+}
+
+/// Like [`scan`], notifying the caller of phase changes and file completions.
+/// File notifications may run concurrently on extraction workers.
+pub fn scan_with_progress(
+    path: &Path,
+    options: &ScanOptions,
+    progress: impl Fn(ScanProgress) + Sync,
+) -> anyhow::Result<Report> {
     scan_path_with_options_cache_budget(
         path,
         options.analyze,
         options.python.as_deref(),
         options.cache_dir.as_deref(),
         DEFAULT_FOLLOW_BUDGET,
+        &progress,
     )
 }
 
@@ -102,6 +131,7 @@ pub(crate) fn scan_path_with_cache_budget(
         None,
         cache_dir,
         follow_budget,
+        &|_| {},
     )
 }
 
@@ -118,6 +148,7 @@ pub(crate) fn scan_path_counting_fresh_empty(path: &Path) -> anyhow::Result<(Rep
             None,
             None,
             DEFAULT_FOLLOW_BUDGET,
+            &|_| {},
         )?;
         Ok((report, crate::db::AsyncDoctorDb::fresh_empty_count()))
     })
@@ -129,6 +160,7 @@ fn scan_path_with_options_cache_budget(
     python: Option<&Path>,
     cache_dir: Option<&Path>,
     follow_budget: usize,
+    progress: Progress<'_>,
 ) -> anyhow::Result<Report> {
     #[cfg(test)]
     {
@@ -139,12 +171,20 @@ fn scan_path_with_options_cache_budget(
                 python,
                 cache_dir,
                 follow_budget,
+                progress,
             )
         })
     }
     #[cfg(not(test))]
     {
-        scan_path_with_options_cache_budget_inner(path, options, python, cache_dir, follow_budget)
+        scan_path_with_options_cache_budget_inner(
+            path,
+            options,
+            python,
+            cache_dir,
+            follow_budget,
+            progress,
+        )
     }
 }
 
@@ -154,17 +194,21 @@ fn scan_path_with_options_cache_budget_inner(
     python: Option<&Path>,
     cache_dir: Option<&Path>,
     follow_budget: usize,
+    progress: Progress<'_>,
 ) -> anyhow::Result<Report> {
     let mut timing = PhaseTiming::from_env();
     let cache_root = effective_cache_root(cache_dir);
 
+    progress(ScanProgress::DiscoveringFiles);
     let t_disc = Instant::now();
     let abs = absolute_utf8(path)?;
     if abs.as_std_path().is_file() {
         timing.span("discovery", t_disc);
         let t_extract = Instant::now();
-        let facts = extract_path_with_cache_budget(path, python, cache_dir, follow_budget)?;
+        let facts =
+            extract_path_with_cache_budget(path, python, cache_dir, follow_budget, progress)?;
         timing.span("extract", t_extract);
+        progress(ScanProgress::AnalyzingPaths);
         let t_analyze = Instant::now();
         let report = analyze_owned(facts, &BuiltinSinkTable::new(), options);
         timing.span("analyze", t_analyze);
@@ -178,6 +222,7 @@ fn scan_path_with_options_cache_budget_inner(
     let fingerprint_files = discover_python_and_stub_files(&fingerprint_root)?;
     timing.span("discovery", t_disc);
 
+    progress(ScanProgress::CheckingCache);
     let t_fp = Instant::now();
     let fp = scan_input_fingerprint_with_python(
         &fingerprint_root,
@@ -206,14 +251,22 @@ fn scan_path_with_options_cache_budget_inner(
         .into_iter()
         .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("py"))
         .collect();
-    let (facts, drop_db) =
-        extract_discovered_files_with_drop(&abs, py_files, python, cache_dir, follow_budget)?;
+    let (facts, drop_db) = extract_discovered_files_with_drop(
+        &abs,
+        py_files,
+        python,
+        cache_dir,
+        follow_budget,
+        progress,
+    )?;
     timing.span("extract", t_extract);
 
+    progress(ScanProgress::AnalyzingPaths);
     let t_analyze = Instant::now();
     let mut report = analyze_owned(facts, &BuiltinSinkTable::new(), options);
     timing.span("analyze", t_analyze);
 
+    progress(ScanProgress::Finalizing);
     if report.complete {
         let t_save = Instant::now();
         let _ = save_scan_report(&cache_root, &fp.key, &report);

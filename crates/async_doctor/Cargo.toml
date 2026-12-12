@@ -22,6 +22,7 @@ async_doctor_rules = { workspace = true }
 async_doctor_ty = { workspace = true }
 clap = { workspace = true }
 dunce = { workspace = true }
+indicatif = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 

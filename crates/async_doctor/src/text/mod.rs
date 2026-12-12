@@ -1,8 +1,7 @@
 //! Human-readable and agent-friendly text report output.
 //!
 //! - Interactive TTY (`--color auto` on a terminal outside CI/agent envs, or
-//!   `--color always`): branded header, colored 0-100 score bar, crisp status
-//!   icons, clickable OSC-8 rule doc links, and a single batched `Next:` footer.
+//!   `--color always`): findings first, clickable rule links, score in the footer.
 //! - Piped / CI / coding-agent / `--no-color`: zero-ANSI, deterministic,
 //!   high-density plain text with the score and environment up front and one
 //!   batched `Next:` footer.
@@ -24,8 +23,6 @@ use style::Palette;
 
 /// Default number of advice items shown before `--expand`.
 pub(crate) const TOP_ADVICE_SHOWN: usize = 10;
-
-const SCORE_BAR_WIDTH: usize = 20;
 
 #[derive(Default)]
 pub struct TextOptions {
@@ -50,8 +47,17 @@ pub fn write_report(report: &Report, opts: TextOptions) -> anyhow::Result<()> {
 
     write_header(&mut out, report, &opts, &pal)?;
 
-    if let Some(gaps) = report.environment.coverage_gaps() {
-        writeln!(out, "Scan coverage: {gaps}")?;
+    let gaps = report.environment.coverage_gaps();
+    if let Some(gaps) = &gaps {
+        let warn = pal.warn;
+        if pal.rich
+            && gaps.len() > 65
+            && let Some((summary, modules)) = gaps.split_once(" (")
+        {
+            writeln!(out, "{warn}Scan coverage:{warn:#} {summary}\n  ({modules}")?;
+        } else {
+            writeln!(out, "{warn}Scan coverage:{warn:#} {gaps}")?;
+        }
     }
     if !report.complete {
         let warn = pal.rule_candidate;
@@ -75,7 +81,14 @@ pub fn write_report(report: &Report, opts: TextOptions) -> anyhow::Result<()> {
     let mut seen_rules: BTreeSet<String> = BTreeSet::new();
 
     if let Some(msg) = &report.message {
-        if pal.rich {
+        if pal.rich && report.scope.status == async_doctor_core::ScopeStatus::Skipped {
+            let warn = pal.warn;
+            let base = report.scope.base.as_deref().unwrap_or("the base");
+            writeln!(
+                out,
+                "{warn}Skipped:{warn:#} no Python or configuration changes ({base}). Nothing was analyzed."
+            )?;
+        } else if pal.rich {
             let dim = pal.dim;
             writeln!(out, "\n  {dim}•{dim:#} {msg}")?;
         } else {
@@ -83,19 +96,13 @@ pub fn write_report(report: &Report, opts: TextOptions) -> anyhow::Result<()> {
         }
     } else if report.findings.is_empty() {
         if report.omitted_findings == 0 {
-            write_clean_status(&mut out, report, &opts, &pal)?;
+            write_clean_status(&mut out, report, &opts, &pal, gaps.is_some())?;
         } else {
             writeln!(out, "All findings hidden. Rerun without --max-findings.")?;
         }
     } else if opts.expand {
-        let b = pal.bold;
-        let err = pal.crit;
         if pal.rich {
-            writeln!(
-                out,
-                "  {err}✖{err:#} {b}Found {} finding(s):{b:#}\n",
-                report.findings.len()
-            )?;
+            writeln!(out)?;
         } else {
             writeln!(out, "Found {} finding(s):\n", report.findings.len())?;
         }
@@ -247,7 +254,9 @@ pub fn write_report(report: &Report, opts: TextOptions) -> anyhow::Result<()> {
         write_next_steps(
             &mut out,
             &next_rules,
-            top_why.as_deref(),
+            top_why
+                .as_deref()
+                .filter(|_| !pal.rich || report.findings.is_empty()),
             collapsed && !opts.expand,
             &pal,
         )?;
@@ -288,19 +297,20 @@ fn write_header(
                 )?;
             }
         }
-        if report.message.is_none() {
-            let score = report.score;
-            let label = report.score_label();
-            let sc = pal.score_style(score);
-            let bar = pal.score_bar(score, SCORE_BAR_WIDTH);
-            writeln!(out)?;
+        if let Some(scope_label) = format_changed_scope_label(report) {
+            writeln!(out, "{dim}Scope: {scope_label}{dim:#}")?;
+        }
+        let count = report.findings.len() + report.omitted_findings as usize;
+        if count > 0 {
+            let sites = report.sink_sites.len();
+            let err = pal.crit;
+            let b = pal.bold;
+            let finding_s = if count == 1 { "" } else { "s" };
+            let site_s = if sites == 1 { "" } else { "s" };
             writeln!(
                 out,
-                "  {sc}{score:>3}{sc:#}{dim} / 100{dim:#}  {sc}{label}{sc:#}  {bar}"
+                "{err}✖{err:#} {b}{count} finding{finding_s} at {sites} sink site{site_s}{b:#}"
             )?;
-            if let Some(scope_label) = format_changed_scope_label(report) {
-                writeln!(out, "  {dim}Scope: {scope_label}{dim:#}")?;
-            }
         }
     } else {
         if report.message.is_none() {
@@ -356,9 +366,8 @@ fn write_clean_status(
     report: &Report,
     opts: &TextOptions,
     pal: &Palette,
+    has_gaps: bool,
 ) -> anyhow::Result<()> {
-    let ok = pal.ok;
-    let dim = pal.dim;
     let mut suppressed = Vec::new();
     if opts.suppressed_by_baseline > 0 {
         suppressed.push(format!(
@@ -377,25 +386,24 @@ fn write_clean_status(
     } else {
         format!(" ({})", suppressed.join(", "))
     };
-    let scope_suffix = match format_changed_scope_label(report) {
-        Some(label) => format!(" in {label}"),
-        None => String::new(),
-    };
-
     if pal.rich {
-        let files = report.file_count;
-        let entries = report.async_entry_count;
-        let file_s = if files == 1 { "" } else { "s" };
-        let entry_s = if entries == 1 { "y" } else { "ies" };
-        let elapsed_s = match opts.elapsed {
-            Some(d) => format!(" in {}ms", d.as_millis()),
+        if !report.complete || has_gaps {
+            let warn = pal.warn;
+            writeln!(
+                out,
+                "{warn}⚠ No findings in the analyzed code{warn:#}{sup_suffix}"
+            )?;
+        } else if !report.unused_suppressions.is_empty() {
+            writeln!(out, "No findings{sup_suffix}")?;
+        } else {
+            let ok = pal.ok;
+            writeln!(out, "{ok}✔ No findings{ok:#}{sup_suffix}")?;
+        }
+    } else {
+        let scope_suffix = match format_changed_scope_label(report) {
+            Some(label) => format!(" in {label}"),
             None => String::new(),
         };
-        writeln!(
-            out,
-            "  {ok}✔ No findings{scope_suffix}{ok:#}{sup_suffix} {dim}· {files} file{file_s} · {entries} async entr{entry_s}{elapsed_s}{dim:#}"
-        )?;
-    } else {
         writeln!(out, "No findings{scope_suffix}.{sup_suffix}")?;
     }
     Ok(())
@@ -444,22 +452,19 @@ fn write_scan_footer(
             report.omitted_findings, report.omitted_candidates, report.omitted_advice
         )?;
     }
-    if pal.rich && !report.findings.is_empty() {
+    if pal.rich {
         let files = report.file_count;
         let entries = report.async_entry_count;
         let file_s = if files == 1 { "" } else { "s" };
         let entry_s = if entries == 1 { "y" } else { "ies" };
-        match elapsed {
-            Some(d) => writeln!(
-                out,
-                "\n{dim}Scanned {files} file{file_s} · {entries} async entr{entry_s} in {}ms{dim:#}",
-                d.as_millis()
-            )?,
-            None => writeln!(
-                out,
-                "\n{dim}Scanned {files} file{file_s} · {entries} async entr{entry_s}{dim:#}"
-            )?,
-        }
+        let duration = elapsed
+            .map(|d| format!(" in {}ms", d.as_millis()))
+            .unwrap_or_default();
+        let score = report.score;
+        writeln!(
+            out,
+            "\n{dim}Scanned {files} file{file_s} · {entries} async entr{entry_s}{duration} · Score {score}/100{dim:#}"
+        )?;
     }
     Ok(())
 }

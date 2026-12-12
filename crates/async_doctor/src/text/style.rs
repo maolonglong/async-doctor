@@ -1,4 +1,4 @@
-//! TTY-aware ANSI styling, CI/agent detection, score bars, and OSC-8 links.
+//! TTY-aware ANSI styling, CI/agent detection, and OSC-8 links.
 //!
 //! When color is disabled (piped stdout, CI/coding-agent environments under
 //! `--color auto`, `NO_COLOR`, or `--no-color` / `--color never`), every
@@ -15,16 +15,19 @@ use crate::args::ColorWhen;
 const CI_OR_AGENT_ENV_VARS: &[&str] = &[
     "CI",
     "GITHUB_ACTIONS",
+    "AI_AGENT",
     "CLAUDECODE",
     "CODEX_CI",
+    "CODEX_THREAD_ID",
     "CURSOR_AGENT",
     "OPENCODE",
     "AMP_THREAD_ID",
+    "AMP_CURRENT_THREAD_ID",
 ];
 
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
-    /// True when ANSI styling, Unicode badges/bars, and OSC-8 links are enabled.
+    /// True when ANSI styling, Unicode badges, and OSC-8 links are enabled.
     pub rich: bool,
     pub brand: Style,
     pub bold: Style,
@@ -120,16 +123,6 @@ impl Palette {
         }
     }
 
-    pub fn score_style(&self, score: u32) -> Style {
-        if score >= 85 {
-            self.ok
-        } else if score >= 60 {
-            self.warn
-        } else {
-            self.crit
-        }
-    }
-
     /// Wrap `label` in an OSC-8 terminal hyperlink when rich output is enabled.
     pub fn link(&self, url: &str, label: &str) -> String {
         if self.rich && !url.is_empty() {
@@ -138,29 +131,13 @@ impl Palette {
             label.to_string()
         }
     }
-
-    /// Render a colored 0-100 score progress bar (only intended for rich TTY).
-    pub fn score_bar(&self, score: u32, width: usize) -> String {
-        let filled = ((score.min(100) as usize * width) + 50) / 100;
-        let empty = width.saturating_sub(filled);
-        let sc = self.score_style(score);
-        let dim = self.dim;
-        let mut out = String::new();
-        if filled > 0 {
-            out.push_str(&format!("{sc}{}{sc:#}", "█".repeat(filled)));
-        }
-        if empty > 0 {
-            out.push_str(&format!("{dim}{}{dim:#}", "░".repeat(empty)));
-        }
-        out
-    }
 }
 
 fn env_is_truthy(name: &str) -> bool {
     std::env::var(name).is_ok_and(|v| !v.is_empty() && v != "0" && v != "false")
 }
 
-fn is_ci_or_agent_env() -> bool {
+pub(crate) fn is_ci_or_agent_env() -> bool {
     if std::env::var("TERM").is_ok_and(|t| t == "dumb") {
         return true;
     }

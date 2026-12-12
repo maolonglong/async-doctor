@@ -8,6 +8,56 @@ use super::helpers::temp_project;
 use crate::{scan_path, scan_path_with_options};
 
 #[test]
+fn scan_progress_counts_only_first_party_python_work_on_cache_misses() {
+    use crate::{ScanOptions, ScanProgress, scan_with_progress};
+    use std::sync::Mutex;
+
+    let dir = temp_project(&[
+        (
+            "app.py",
+            "from helpers import wait\nasync def entry(): wait()\n",
+        ),
+        ("helpers.py", "import time\ndef wait(): time.sleep(1)\n"),
+        ("__init__.py", ""),
+        ("external.pyi", "def fetch() -> None: ...\n"),
+    ]);
+    let cache = super::helpers::fresh_cache_dir("scan-progress");
+    let options = ScanOptions::default().with_cache_dir(&cache);
+    let events = Mutex::new(Vec::new());
+    let observe = |event| events.lock().unwrap().push(event);
+    let cold = scan_with_progress(&dir, &options, observe).unwrap();
+    assert_eq!(cold.findings.len(), 1);
+    assert_eq!(cold.file_count, 3);
+    assert_eq!(
+        events.lock().unwrap().as_slice(),
+        &[
+            ScanProgress::DiscoveringFiles,
+            ScanProgress::CheckingCache,
+            ScanProgress::IndexingDefinitions,
+            ScanProgress::ResolvingCalls { total: 3 },
+            ScanProgress::FileProcessed,
+            ScanProgress::FileProcessed,
+            ScanProgress::FileProcessed,
+            ScanProgress::FollowingDependencies,
+            ScanProgress::AnalyzingPaths,
+            ScanProgress::Finalizing,
+        ]
+    );
+    events.lock().unwrap().clear();
+    let warm = scan_with_progress(&dir, &options, observe).unwrap();
+    assert_eq!(
+        events.into_inner().unwrap(),
+        [ScanProgress::DiscoveringFiles, ScanProgress::CheckingCache]
+    );
+    assert_eq!(
+        serde_json::to_vec(&cold).unwrap(),
+        serde_json::to_vec(&warm).unwrap()
+    );
+    let _ = fs::remove_dir_all(dir);
+    let _ = fs::remove_dir_all(cache);
+}
+
+#[test]
 fn reports_direct_time_sleep_in_async_def() {
     let dir = temp_project(&[(
         "pos.py",

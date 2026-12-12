@@ -19,7 +19,7 @@ pub enum ColorWhen {
     /// Use rich colored output on interactive terminals; plain text when piped or in CI/agents.
     #[default]
     Auto,
-    /// Always emit ANSI colors, score bar, and hyperlinks.
+    /// Always emit ANSI colors and hyperlinks. Progress still requires a terminal.
     Always,
     /// Disable ANSI styling and decorations.
     Never,

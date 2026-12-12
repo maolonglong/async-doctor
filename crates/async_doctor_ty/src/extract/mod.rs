@@ -19,7 +19,8 @@ use std::path::Path;
 use async_doctor_core::ProjectFacts;
 use ruff_db::system::{SystemPath, SystemPathBuf};
 
-use files::{extract_files, extract_files_with_drop};
+use crate::scan::{Progress, ScanProgress};
+use files::extract_files_with_drop;
 
 pub(crate) use ctx::DefKey;
 pub use path::discover_python_files;
@@ -42,7 +43,7 @@ pub fn extract_path_with_cache(
     path: &Path,
     cache_dir: Option<&Path>,
 ) -> anyhow::Result<ProjectFacts> {
-    extract_path_with_cache_budget(path, None, cache_dir, DEFAULT_FOLLOW_BUDGET)
+    extract_path_with_cache_budget(path, None, cache_dir, DEFAULT_FOLLOW_BUDGET, &|_| {})
 }
 
 /// Like [`extract_path_with_cache`], but with an injectable third-party follow
@@ -52,9 +53,10 @@ pub(crate) fn extract_path_with_cache_budget(
     python: Option<&Path>,
     cache_dir: Option<&Path>,
     follow_budget: usize,
+    progress: Progress<'_>,
 ) -> anyhow::Result<ProjectFacts> {
     let path = absolute_utf8(path)?;
-    if path.as_std_path().is_file() {
+    let (root, files) = if path.as_std_path().is_file() {
         if path.extension() != Some("py") {
             anyhow::bail!("`{path}` is not a Python (`.py`) file");
         }
@@ -62,19 +64,24 @@ pub(crate) fn extract_path_with_cache_budget(
             .parent()
             .map(SystemPath::to_path_buf)
             .unwrap_or_else(|| SystemPathBuf::from("."));
-        return extract_files(
-            &parent,
-            vec![path.as_std_path().to_path_buf()],
-            python,
-            cache_dir,
-            follow_budget,
-        );
+        (parent, vec![path.as_std_path().to_path_buf()])
+    } else {
+        // Outside editable roots are followed like site-packages when called.
+        let files = discover_python_files(path.as_std_path())?;
+        (path, files)
+    };
+    let (facts, drop_db) = extract_discovered_files_with_drop(
+        &root,
+        files,
+        python,
+        cache_dir,
+        follow_budget,
+        progress,
+    )?;
+    if let Some(h) = drop_db {
+        let _ = h.join();
     }
-
-    // Only walk the scan root for first-party entries. Outside editable roots
-    // stay on the search path and are followed like site-packages when called.
-    let files = discover_python_files(path.as_std_path())?;
-    extract_discovered_files(&path, files, python, cache_dir, follow_budget)
+    Ok(facts)
 }
 
 pub(crate) fn extract_discovered_files_with_drop(
@@ -83,7 +90,9 @@ pub(crate) fn extract_discovered_files_with_drop(
     python: Option<&Path>,
     cache_dir: Option<&Path>,
     follow_budget: usize,
+    progress: Progress<'_>,
 ) -> anyhow::Result<(ProjectFacts, Option<std::thread::JoinHandle<()>>)> {
+    progress(ScanProgress::IndexingDefinitions);
     if files.is_empty() {
         let sys_python = python
             .map(crate::env_discovery::absolute_python_path)
@@ -102,20 +111,5 @@ pub(crate) fn extract_discovered_files_with_drop(
             None,
         ));
     }
-    extract_files_with_drop(path, files, python, cache_dir, follow_budget)
-}
-
-pub(crate) fn extract_discovered_files(
-    path: &SystemPath,
-    files: Vec<std::path::PathBuf>,
-    python: Option<&Path>,
-    cache_dir: Option<&Path>,
-    follow_budget: usize,
-) -> anyhow::Result<ProjectFacts> {
-    let (facts, drop_db) =
-        extract_discovered_files_with_drop(path, files, python, cache_dir, follow_budget)?;
-    if let Some(h) = drop_db {
-        let _ = h.join();
-    }
-    Ok(facts)
+    extract_files_with_drop(path, files, python, cache_dir, follow_budget, progress)
 }

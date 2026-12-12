@@ -237,12 +237,14 @@ pub(crate) fn run_pass2_parallel_merging(
     package_meta: &PackageMetaMemo,
     follow_targets: &mut HashMap<String, FollowTarget>,
     task_targets: &mut TaskTargets,
+    progress: crate::scan::Progress<'_>,
 ) {
     if files.is_empty() {
         *base_db = base_db.fresh_empty();
         crate::memory::release_freed_memory();
         return;
     }
+    progress(crate::ScanProgress::ResolvingCalls { total: files.len() });
     let nthreads = pass_thread_count(files.len());
 
     // The catalog is in path order. Bound largest-first scheduling to a wave-sized
@@ -322,6 +324,7 @@ pub(crate) fn run_pass2_parallel_merging(
                                 }
                             };
                             out.push((file_idx, result));
+                            progress(crate::ScanProgress::FileProcessed);
                             let done = completed_ref.fetch_add(1, Ordering::Relaxed) + 1;
                             if done.is_multiple_of(PASS2_WAVE_AST_CLEAR_INTERVAL) {
                                 worker_db.clear_parsed_modules_only();

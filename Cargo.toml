@@ -56,6 +56,7 @@ anstyle = "1.0"
 clap = { version = "4", features = ["derive"] }
 dunce = "1"
 ignore = "0.4"
+indicatif = { version = "0.18", default-features = false, features = ["unicode-width"] }
 memchr = "2"
 rustc-hash = "2"
 serde = { version = "1", features = ["derive"] }

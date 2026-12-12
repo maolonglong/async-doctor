@@ -76,7 +76,7 @@ fn color_always_and_no_color_control_rich_tty_chrome_and_osc8_links() {
     )
     .unwrap();
 
-    // Rich mode via --color always emits ANSI escapes, score bar, icons, OSC-8 links,
+    // Rich mode via --color always emits ANSI escapes, icons, OSC-8 links,
     // and never duplicates `[sync-with-async-cm] sync-with-async-cm`.
     let rich = bin()
         .args(["--color", "always"])
@@ -90,9 +90,20 @@ fn color_always_and_no_color_control_rich_tty_chrome_and_osc8_links() {
         rich_out.contains("\x1b]8;;https://github.com/maolonglong/async-doctor/blob/main/docs/rules.md#blocking-sleep\x1b\\"),
         "expected OSC-8 hyperlink for rule docs:\n{rich_out}"
     );
+    assert!(!rich_out.contains(['█', '░']), "{rich_out}");
     assert!(
-        rich_out.contains('█') || rich_out.contains('░'),
-        "expected score bar:\n{rich_out}"
+        rich_out.contains("2 findings at 2 sink sites"),
+        "{rich_out}"
+    );
+    assert_eq!(
+        rich_out.matches("async-doctor why ").count(),
+        1,
+        "{rich_out}"
+    );
+    assert!(rich_out.find("async-doctor why ").unwrap() < rich_out.find("Next:").unwrap());
+    assert!(
+        rich_out.lines().last().unwrap().contains("Score "),
+        "{rich_out}"
     );
     assert!(rich_out.contains('✖'), "expected error icon:\n{rich_out}");
     assert!(
@@ -149,7 +160,7 @@ fn color_always_and_no_color_control_rich_tty_chrome_and_osc8_links() {
 }
 
 #[test]
-fn clean_rich_output_shows_checkmark_and_full_score_bar() {
+fn clean_rich_output_shows_checkmark_and_numeric_score_in_footer() {
     let tmp = TempDir::new().unwrap();
     fs::write(
         tmp.path().join("clean.py"),
@@ -164,8 +175,13 @@ fn clean_rich_output_shows_checkmark_and_full_score_bar() {
         .expect("run clean --color always");
     assert_eq!(rich.status.code(), Some(0));
     let out = String::from_utf8_lossy(&rich.stdout);
-    assert!(out.contains("100") && out.contains("Great"), "{out}");
-    assert!(out.contains("████████████████████"), "{out}");
+    let footer = out.lines().last().unwrap();
+    assert!(
+        footer.contains("Scanned 1 file · 1 async entry in "),
+        "{out}"
+    );
+    assert!(footer.contains("Score 100/100"), "{out}");
+    assert!(!out.contains(['█', '░']), "{out}");
     assert!(out.contains("✔ No findings"), "{out}");
 }
 

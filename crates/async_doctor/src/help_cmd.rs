@@ -180,7 +180,9 @@ pub fn run_why(
         python: resolved_python,
         cache_dir: None,
     };
-    let mut report = async_doctor_ty::scan(&abs_path, &scan_opts)
+    let show_progress =
+        format == WhyFormat::Text && crate::progress::enabled(crate::args::ColorWhen::Auto);
+    let mut report = crate::progress::scan(&abs_path, &scan_opts, show_progress)
         .with_context(|| format!("failed to scan `{}`", abs_path.display()))?;
     // Same rewrite and inline-suppression pass the default scan applies.
     crate::rewrite_why_commands(&mut report, path, python, include_non_production);
@@ -221,7 +223,9 @@ pub fn run_why(
             python: python.map(resolve_cli_path),
             cache_dir: None,
         };
-        if let Ok(mut fallback_report) = async_doctor_ty::scan(&abs_path, &fallback_opts) {
+        if let Ok(mut fallback_report) =
+            crate::progress::scan(&abs_path, &fallback_opts, show_progress)
+        {
             crate::rewrite_why_commands(&mut fallback_report, path, python, include_non_production);
             if let Ok(suppressed) =
                 crate::suppress::apply_scoped(fallback_report, &scan_root, single_file)

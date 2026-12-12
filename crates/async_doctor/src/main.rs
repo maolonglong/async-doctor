@@ -19,6 +19,7 @@ mod help_cmd;
 mod markdown;
 mod multi;
 mod paths;
+mod progress;
 mod sarif;
 mod skill_cmd;
 mod suppress;
@@ -141,6 +142,7 @@ fn run_scan(cli: Cli) -> anyhow::Result<ExitCode> {
     let format = cli.effective_format();
     let wants_sarif = matches!(format, Format::Sarif) && !cli.score;
     let color = cli.effective_color();
+    let interactive_text = format == Format::Text && !cli.score && progress::enabled(color);
     let raw_paths = cli.effective_paths();
     let diff_filtered = cli.changed.is_some() || cli.staged;
 
@@ -183,6 +185,7 @@ fn run_scan(cli: Cli) -> anyhow::Result<ExitCode> {
             cli.changed.as_deref(),
             cli.staged,
             wants_sarif,
+            interactive_text,
             None,
         )?
     } else {
@@ -195,6 +198,7 @@ fn run_scan(cli: Cli) -> anyhow::Result<ExitCode> {
                 cli.changed.as_deref(),
                 cli.staged,
                 wants_sarif,
+                interactive_text,
                 Some(&targets),
             )?,
             MultiScanPlan::Separate(targets) => {
@@ -214,6 +218,7 @@ fn run_scan(cli: Cli) -> anyhow::Result<ExitCode> {
                         cli.changed.as_deref(),
                         cli.staged,
                         false,
+                        interactive_text,
                         None,
                     )?;
                     total_suppressed = total_suppressed.saturating_add(sub.suppressed_by_ignore);
@@ -324,6 +329,7 @@ fn scan_single_target(
     changed_ref: Option<&str>,
     staged: bool,
     wants_sarif: bool,
+    interactive_text: bool,
     target_filters: Option<&[PathBuf]>,
 ) -> anyhow::Result<ScannedRun> {
     let scan_root = if abs_path.is_file() {
@@ -388,7 +394,7 @@ fn scan_single_target(
             ));
             (report, 0u32, false)
         } else {
-            let mut report = async_doctor_ty::scan(abs_path, scan_opts)
+            let mut report = progress::scan(abs_path, scan_opts, interactive_text)
                 .with_context(|| format!("failed to scan `{}`", abs_path.display()))?;
 
             rewrite_why_commands(
@@ -402,7 +408,9 @@ fn scan_single_target(
                 for skipped in &report.skipped {
                     eprintln!("warning: skipped {skipped}");
                 }
-                eprintln!("warning: analysis incomplete (complete=false)");
+                if !interactive_text {
+                    eprintln!("warning: analysis incomplete (complete=false)");
+                }
             }
 
             let suppress_out = suppress::apply_scoped(report, &scan_root, single_file)?;

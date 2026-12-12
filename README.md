@@ -27,6 +27,12 @@ imports resolve. `async-doctor` reports the interpreter it used and flags
 coverage gaps even when the scan finds no problems. JSON scans and `why`
 print this summary on stderr so filtering stdout keeps it visible.
 
+In an interactive terminal, text scans and `why` show a temporary status line
+on stderr after 200 ms. File counts track call resolution only. The final
+text report puts the first `why` command next to its finding and the numeric
+score in the footer. `--no-color` disables progress and styling. Pipes, CI,
+recognized coding agents, `--score` and structured formats never show progress.
+
 ## Quick start
 
 ```bash

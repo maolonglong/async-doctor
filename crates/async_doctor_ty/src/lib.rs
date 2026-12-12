@@ -21,7 +21,7 @@ pub use db::AsyncDoctorDb;
 pub use env_info::{discover_scan_environment, discover_scan_environment_with_python};
 pub use extract::{discover_python_files, extract_path, extract_path_with_cache};
 pub use memory::register_memory_purge_hook;
-pub use scan::{ScanOptions, scan, scan_path};
+pub use scan::{ScanOptions, ScanProgress, scan, scan_path, scan_with_progress};
 #[cfg(test)]
 pub(crate) use scan::{scan_path_with_cache, scan_path_with_options};
 

@@ -14,6 +14,7 @@ use async_doctor_core::{CalleeRef, EntryLabel, FunctionId, ProjectFacts};
 use ruff_db::system::{SystemPath, SystemPathBuf};
 
 use crate::db::AsyncDoctorDb;
+use crate::scan::{Progress, ScanProgress};
 use crate::sitepkgs::{FollowTarget, PackageMetaMemo};
 
 use super::ctx::{DefKey, TaskTargets};
@@ -64,6 +65,7 @@ pub(crate) fn extract_files_with_drop(
     python: Option<&Path>,
     cache_dir: Option<&Path>,
     follow_budget: usize,
+    progress: Progress<'_>,
 ) -> anyhow::Result<(ProjectFacts, Option<std::thread::JoinHandle<()>>)> {
     let mut facts = ProjectFacts {
         complete: true,
@@ -179,6 +181,7 @@ pub(crate) fn extract_files_with_drop(
                 &package_meta,
                 &mut follow_targets,
                 &mut task_targets,
+                progress,
             );
         } else {
             db = db.fresh_empty();
@@ -244,10 +247,12 @@ pub(crate) fn extract_files_with_drop(
             &mut follow_targets,
             &mut package_meta,
             &followable_extra_roots,
+            progress,
         );
         db = db.fresh_empty();
     }
 
+    progress(ScanProgress::FollowingDependencies);
     for &fid in &task_targets.0 {
         let f = &mut facts.functions[fid.index()];
         if f.label == EntryLabel::Other {
@@ -291,21 +296,6 @@ pub(crate) fn extract_files_with_drop(
     timing.span("extract.stabilize", t_stab);
     timing.finish("extract_detail");
     Ok((facts, Some(drop_db)))
-}
-
-pub(crate) fn extract_files(
-    project_root: &SystemPath,
-    files: Vec<PathBuf>,
-    python: Option<&Path>,
-    cache_dir: Option<&Path>,
-    follow_budget: usize,
-) -> anyhow::Result<ProjectFacts> {
-    let (facts, drop_db) =
-        extract_files_with_drop(project_root, files, python, cache_dir, follow_budget)?;
-    if let Some(h) = drop_db {
-        let _ = h.join();
-    }
-    Ok(facts)
 }
 
 fn build_first_party_heads(
@@ -414,10 +404,14 @@ fn run_pass2_batched(
     follow_targets: &mut HashMap<String, FollowTarget>,
     package_meta: &mut PackageMetaMemo,
     followable_extra_roots: &[PathBuf],
+    progress: Progress<'_>,
 ) {
     if entries.is_empty() {
         return;
     }
+    progress(ScanProgress::ResolvingCalls {
+        total: entries.len(),
+    });
     let chunks = pass2_chunks(entries, batch_mode);
     if matches!(
         batch_mode,
@@ -477,6 +471,7 @@ fn run_pass2_batched(
                     }
                 };
                 out.push(result);
+                progress(ScanProgress::FileProcessed);
                 if (in_chunk + 1).is_multiple_of(PASS2_WAVE_AST_CLEAR_INTERVAL) {
                     db.clear_parsed_modules_only();
                 }

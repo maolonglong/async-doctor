@@ -53,6 +53,24 @@ fn text_footer_prints_scanned_files_entries_and_elapsed_ms() {
 }
 
 #[test]
+fn incomplete_text_report_avoids_success_badge_even_when_it_exits_zero() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("app.py"), "async def ok(): return 1\n").unwrap();
+    fs::write(tmp.path().join("broken.py"), "def broken(:\n").unwrap();
+    let partial = bin()
+        .args(["--color", "always"])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    assert_eq!(partial.status.code(), Some(0));
+    let out = String::from_utf8_lossy(&partial.stdout);
+    assert!(out.contains("complete=false"), "{out}");
+    assert!(out.contains("No findings in the analyzed code"), "{out}");
+    assert!(out.contains("Scanned 1 file ·"), "{out}");
+    assert!(!out.contains('✔'), "{out}");
+}
+
+#[test]
 fn text_ansi_styling_respects_clicolor_force_and_no_color() {
     let dir = fixture("m1_multihop");
 
