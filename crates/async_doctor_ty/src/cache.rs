@@ -121,7 +121,8 @@ use serde::{Deserialize, Serialize};
 /// v48: recognize platform subprocess probes and skip disabled executable checks.
 /// v49: exclude fallbacks after a verified running-loop probe exits early.
 /// v50: restore third-party aliases by definition file and name offset.
-pub const CACHE_SCHEMA_VERSION: u32 = 50;
+/// v51: recognize context-managed `_thread.LockType` acquisitions before Python 3.13.
+pub const CACHE_SCHEMA_VERSION: u32 = 51;
 
 /// Tool version embedded in the cache path (from this crate's Cargo.toml).
 pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");

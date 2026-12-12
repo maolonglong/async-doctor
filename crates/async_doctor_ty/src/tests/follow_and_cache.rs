@@ -739,10 +739,7 @@ fn m2_venv_cold_warm_warm_byte_identical() {
             .collect::<Vec<_>>()
     );
     // agents.Agent.run holds a module-level `threading.Lock` via `_lock.acquire()`.
-    // StdlibSinkTable maps ty's `LockType.acquire` / `_thread.LockType.acquire`
-    // onto `threading.Lock.acquire` (acquire/release only — not `__enter__`,
-    // which would flood short-lock candidates). Independent of PASS2_BATCH;
-    // the finding entry is the first-party async caller `handler_agent`.
+    // The finding entry is the first-party async caller, independent of PASS2_BATCH.
     assert!(
         report
             .findings

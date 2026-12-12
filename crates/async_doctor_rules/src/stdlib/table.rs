@@ -38,6 +38,8 @@ impl StdlibSinkTable {
             ("_thread.lock.", "threading.Lock."),
             ("_thread.RLock.", "threading.RLock."),
             ("_thread.", "threading."),
+            // Before Python 3.13, typeshed calls `_thread.lock` `_thread.LockType`.
+            ("threading.LockType.", "threading.Lock."),
             ("pathlib._local.Path.", "pathlib.Path."),
             ("pathlib._local.", "pathlib."),
             ("pathlib.PosixPath.", "pathlib.Path."),
@@ -152,19 +154,6 @@ impl StdlibSinkTable {
         // `_thread.lock` is the runtime type behind `threading.Lock()`.
         if q.contains("_thread.lock.") {
             q = Cow::Owned(q.replace("_thread.lock.", "threading.Lock."));
-        }
-        // ty may surface `LockType.acquire` / `LockType.release` for
-        // `threading.Lock()` instances — map only those methods (not
-        // `__enter__`, which would flood short-lock candidates).
-        for (from, to) in [
-            ("_thread.LockType.acquire", "threading.Lock.acquire"),
-            ("_thread.LockType.release", "threading.Lock.release"),
-            ("threading.LockType.acquire", "threading.Lock.acquire"),
-            ("threading.LockType.release", "threading.Lock.release"),
-        ] {
-            if q == from {
-                return Cow::Borrowed(to);
-            }
         }
         q
     }

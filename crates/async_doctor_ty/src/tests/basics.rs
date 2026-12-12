@@ -380,6 +380,56 @@ fn threading_lock_acquire_sink() {
 }
 
 #[test]
+fn context_managed_thread_lock_is_a_candidate_across_python_versions() {
+    for version in ["3.11", "3.13"] {
+        let dir = temp_project(&[
+            (
+                ".venv/pyvenv.cfg",
+                &format!("home = /usr/bin\nversion = {version}.0\n"),
+            ),
+            (
+                &format!(".venv/lib/python{version}/site-packages/.keep"),
+                "",
+            ),
+            (
+                "locks.py",
+                r#"import asyncio
+import threading
+
+class Manager:
+    def __init__(self):
+        self.lock = threading.Lock()
+
+    async def refresh(self):
+        with self.lock:
+            await asyncio.sleep(0)
+
+async def safe(lock: asyncio.Lock):
+    async with lock:
+        await asyncio.sleep(0)
+"#,
+            ),
+        ]);
+        let report = scan_path(&dir).unwrap();
+        assert!(report.complete);
+        assert_eq!(report.exit_code(), 0);
+        assert_eq!(
+            report.candidates.len(),
+            1,
+            "Python {version}: {:?}",
+            report.candidates
+        );
+        let candidate = &report.candidates[0];
+        assert_eq!(candidate.entry.name, "Manager.refresh");
+        assert_eq!(candidate.rule, "blocking-lock");
+        assert_eq!(candidate.reason, "short-lock");
+        assert_eq!(candidate.chain[0].text, "self.lock");
+        assert!(candidate.fix.hint.is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
 fn sqlite3_connect_sink() {
     let dir = temp_project(&[(
         "db.py",
