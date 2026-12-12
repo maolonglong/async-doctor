@@ -194,6 +194,9 @@ locates one repair in each of 141 merged Python PRs. The separate
 [holdout](bench/holdout.md) adds 12 new repositories. Each PR runs 48 offline
 examples covering 11 rules, checking each entry and diagnostic tier. Weekly
 and manual CI runs replay all 153 pairs against a per-site baseline.
+The [agent triage checks](bench/agent-eval.md) separate skill selection,
+repair decisions and disclosure of scan limits. A mock HTTP probe distinguishes
+first-request platform detection from blocking between polls.
 
 ```sh
 cargo build --locked -p async_doctor
