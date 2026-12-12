@@ -34,8 +34,7 @@ impl<'a, 'db> Visitor<'a> for CallCollector<'a, 'db> {
                 self.locals.nonlocal_or_global_names = nonlocal_or_global_names(&func.body);
                 self.locals.loaded_names =
                     super::async_anti_patterns::collect_loaded_names(&func.body);
-                self.locals.disable_ty_inference = self.file_has_type_collection
-                    && crate::extract::timeout::body_has_loop_bitor_cycle(&func.body);
+                self.locals.disable_ty_inference = self.is_union_scope(&func.body);
                 // Parameters shadow module-level unbounded queue / boto bindings.
                 if self.inherited.shadow_params(&self.locals.param_names) {
                     ext_state_changed = true;
@@ -236,7 +235,7 @@ impl<'a, 'db> Visitor<'a> for CallCollector<'a, 'db> {
             Expr::BoolOp(b) => {
                 let truth = matches!(b.op, ast::BoolOp::And);
                 let mut exits = Vec::new();
-                for (idx, v) in b.values.iter().enumerate() {
+                for (idx, v) in self.evaluated_operands(b).iter().enumerate() {
                     if idx > 0 {
                         self.depths.branch += 1;
                     }

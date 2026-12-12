@@ -381,7 +381,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 }
             }
             Expr::BoolOp(b) => {
-                for (idx, v) in b.values.iter().enumerate() {
+                for (idx, v) in self.evaluated_operands(b).iter().enumerate() {
                     if idx > 0 {
                         self.depths.branch += 1;
                     }

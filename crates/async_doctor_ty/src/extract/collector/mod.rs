@@ -27,6 +27,7 @@ use std::collections::{HashMap, HashSet};
 use async_doctor_core::{FunctionId, ProjectFacts};
 use ruff_db::files::{File, FilePath};
 use ruff_python_ast::{self as ast, Expr};
+use ruff_text_size::{Ranged, TextSize};
 use rustc_hash::{FxHashMap, FxHashSet};
 use ty_python_semantic::SemanticModel;
 
@@ -97,9 +98,8 @@ pub(crate) struct CallCollector<'a, 'db> {
     fn_scopes: Vec<FnScope>,
     /// True if the current file's source mentions `boto` (fast pre-filter for boto synthesis).
     file_mentions_boto: bool,
-    /// True if the current file defines a container of ≥4 type/class-like literals
-    /// (pre-filter for the PEP 604 loop-`|` `ty` hang guard).
-    pub(crate) file_has_type_collection: bool,
+    /// First statement of each scope building a loop-carried PEP 604 union.
+    union_scopes: FxHashSet<TextSize>,
 }
 
 /// One enclosing `def` scope for nested-def offload-wrapper detection.
@@ -196,7 +196,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             fn_scopes: Vec::new(),
             file_mentions_boto: memchr::memmem::find(ctx.source.as_str().as_bytes(), b"boto")
                 .is_some(),
-            file_has_type_collection: false,
+            union_scopes: FxHashSet::default(),
         }
     }
 
@@ -221,8 +221,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             current_fn: Some(id),
             unmodified_params: visit::compute_unmodified_params(&param_names, body),
             param_names,
-            disable_ty_inference: self.file_has_type_collection
-                && crate::extract::timeout::body_has_loop_bitor_cycle(body),
+            disable_ty_inference: self.is_union_scope(body),
             ..FnLocalState::default()
         };
         self.depths = ControlDepths::default();
@@ -246,9 +245,17 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         self.memo.reset_per_function();
     }
 
-    #[inline]
-    pub(crate) fn disable_current_scope_ty_inference(&mut self) {
-        self.locals.disable_ty_inference = true;
+    pub(crate) fn guard_union_loops(&mut self, body: &[ast::Stmt]) -> bool {
+        if self.ctx.source.as_str().contains('|') {
+            self.union_scopes = crate::extract::timeout::loop_union_scopes(body);
+            self.locals.disable_ty_inference = self.is_union_scope(body);
+        }
+        !self.union_scopes.is_empty()
+    }
+
+    fn is_union_scope(&self, body: &[ast::Stmt]) -> bool {
+        body.first()
+            .is_some_and(|first| self.union_scopes.contains(&first.start()))
     }
 
     #[inline]

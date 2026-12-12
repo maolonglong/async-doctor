@@ -455,11 +455,9 @@ pub(crate) fn extract_one_file(
             package_meta: &mut package_meta,
         },
     );
-    visitor.file_has_type_collection = super::timeout::suite_has_type_collection(parsed.suite());
-    if visitor.file_has_type_collection && super::timeout::body_has_loop_bitor_cycle(parsed.suite())
-    {
-        visitor.disable_current_scope_ty_inference();
-    }
+    let limited_inference_file = visitor
+        .guard_union_loops(parsed.suite())
+        .then(|| spec.rel.clone());
     super::collector::loop_guards::collect_idle_loop_helpers(
         parsed.suite(),
         &mut visitor.idle_loop_helpers,
@@ -519,6 +517,7 @@ pub(crate) fn extract_one_file(
         resolved_third_party_modules: facts.resolved_third_party_modules,
         decorator_refs: facts.decorator_refs,
         offload_wrapper_refs: facts.offload_wrapper_refs,
+        limited_inference_file,
         skip_reason: None,
     }
 }

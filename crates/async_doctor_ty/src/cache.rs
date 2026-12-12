@@ -114,7 +114,10 @@ use serde::{Deserialize, Serialize};
 /// sync DDL calls (`create_all` / `drop_all` / `reflect`).
 /// v45: prevent `@overload` async-generator stubs from falling back to `ty`'s
 /// `Coroutine[..., AsyncGenerator[...]]` inference as `unawaited-coroutine`.
-pub const CACHE_SCHEMA_VERSION: u32 = 45;
+/// v46: narrow loop-union and cache-miss guards,
+/// short-circuit evaluation, deferred I/O, post-wait completion proofs, and
+/// literal defaults for guard-aware call path selection.
+pub const CACHE_SCHEMA_VERSION: u32 = 46;
 
 /// Tool version embedded in the cache path (from this crate's Cargo.toml).
 pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");

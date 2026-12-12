@@ -28,6 +28,7 @@ pub(crate) struct Pass2FileResult {
     pub unresolved_imports: Vec<UnresolvedImport>,
     pub unresolved_third_party_modules: Vec<String>,
     pub resolved_third_party_modules: Vec<String>,
+    pub limited_inference_file: Option<String>,
     /// When set, this file was skipped (panic / hard limit); merge marks incomplete.
     pub skip_reason: Option<String>,
 }
@@ -56,6 +57,7 @@ impl Pass2FileResult {
             unresolved_imports: Vec::new(),
             unresolved_third_party_modules: Vec::new(),
             resolved_third_party_modules: Vec::new(),
+            limited_inference_file: None,
             skip_reason: None,
         }
     }
@@ -83,6 +85,10 @@ pub(crate) fn merge_pass2_results(
             facts.skipped.push(reason);
             continue;
         }
+        facts
+            .environment
+            .limited_inference_files
+            .extend(result.limited_inference_file);
         let mut remap: HashMap<FunctionId, FunctionId> = HashMap::new();
         for (i, mut f) in result.new_functions.into_iter().enumerate() {
             let provisional = FunctionId((base_fn_len + i) as u32);

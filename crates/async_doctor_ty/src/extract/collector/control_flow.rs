@@ -5,6 +5,7 @@ mod loops_and_with;
 use std::collections::HashSet;
 
 use async_doctor_core::ConditionTag;
+use ruff_python_ast::comparable::ComparableExpr;
 use ruff_python_ast::visitor::Visitor;
 use ruff_python_ast::{self as ast, Expr, Stmt};
 use ty_python_core::definition::DefinitionKind;
@@ -45,11 +46,13 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         let mut after_no_loop = 0u32;
         let mut after_dead = 0u32;
         let saved_guard_len = self.locals.active_param_guards.len();
-        for stmt in body {
+        for (i, stmt) in body.iter().enumerate() {
+            let previous = body[..i].last();
             if let Stmt::If(if_stmt) = stmt {
                 self.visit_if(if_stmt);
                 if after_dead == 0 {
-                    if let Some(kind) = self.classify_early_exit(if_stmt) {
+                    if let Some(kind) = self.classify_early_exit(if_stmt, previous, &body[i + 1..])
+                    {
                         match kind {
                             EarlyExitKind::UnreachableRest => {
                                 after_dead += 1;
@@ -76,6 +79,9 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 }
             } else {
                 self.visit_stmt(stmt);
+                if let Some(wait) = self.locals.wait_call.take() {
+                    self.note_wait_completed_futures(wait, stmt, previous);
+                }
             }
         }
         self.locals.active_param_guards.truncate(saved_guard_len);
@@ -136,23 +142,27 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             return (guards, false);
         }
         let orig_len = guards.len();
-        guards.retain(|g| !self.param_in_test_is_non_flag_data(test, g.index));
+        guards.retain(|g| self.is_flag_parameter(test, g.index));
         let is_exact = exact && orig_len == 1 && guards.len() == 1;
         (guards, is_exact)
     }
 
-    fn param_in_test_is_non_flag_data(&self, test: &Expr, param_index: u32) -> bool {
+    fn is_flag_parameter(&self, test: &Expr, param_index: u32) -> bool {
         let Some(name) = self.locals.param_names.get(param_index as usize) else {
             return false;
         };
         let Some(name_expr) = find_param_name_expr_in_test(test, name) else {
             return false;
         };
-        let Some(ty) = self.inferred_type_cached(name_expr) else {
+        // A local rebind supersedes both caller literals and omitted defaults.
+        if self.call_arg_literal(name_expr).is_none() {
             return false;
+        }
+        let Some(ty) = self.inferred_type_cached(name_expr) else {
+            return true;
         };
         let env = self.model.program_environment();
-        self.type_is_non_flag_data(ty, &env)
+        !self.type_is_non_flag_data(ty, &env)
     }
 
     fn type_is_non_flag_data(
@@ -217,7 +227,12 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         )
     }
 
-    pub(crate) fn classify_early_exit(&self, if_stmt: &ast::StmtIf) -> Option<EarlyExitKind> {
+    fn classify_early_exit(
+        &self,
+        if_stmt: &ast::StmtIf,
+        previous: Option<&Stmt>,
+        rest: &[Stmt],
+    ) -> Option<EarlyExitKind> {
         if !body_always_exits(&if_stmt.body) {
             return None;
         }
@@ -252,32 +267,93 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         }
         // Loop-state early returns must not be mis-tagged as cache-miss
         // (`is_cache_hit_test` also matches `x is not None`).
-        let cache_miss = !no_running_loop && self.is_cache_hit_test_ctx(&if_stmt.test);
+        let cache_miss = !no_running_loop
+            && cache_hit_storage_operand(&if_stmt.test).is_some_and(|s| {
+                self.is_cache_storage_expr(s, &if_stmt.test, rest)
+                    || self.returns_cached_lookup(s, if_stmt, previous, rest)
+            });
         Some(EarlyExitKind::Conditional {
             cache_miss,
             no_running_loop,
         })
     }
 
-    fn is_cache_hit_test_ctx(&self, test: &Expr) -> bool {
-        cache_hit_storage_operand(test).is_some_and(|s| self.is_cache_storage_expr(s))
+    /// A local can hold a cache hit. Require the preceding lookup, return of
+    /// that value, and a matching write, possibly guarded by request success.
+    fn returns_cached_lookup(
+        &self,
+        storage: &Expr,
+        branch: &ast::StmtIf,
+        previous: Option<&Stmt>,
+        rest: &[Stmt],
+    ) -> bool {
+        let (Expr::Name(local), Some(Stmt::Assign(assign)), [Stmt::Return(ret)]) =
+            (storage, previous, branch.body.as_slice())
+        else {
+            return false;
+        };
+        if !matches!(branch.test.as_ref(), Expr::Compare(cmp) if cmp.ops[0] == ast::CmpOp::IsNot)
+            || !matches!(assign.targets.as_slice(), [Expr::Name(n)] if n.id == local.id)
+            || !matches!(ret.value.as_deref(), Some(Expr::Name(n)) if n.id == local.id)
+        {
+            return false;
+        }
+        fn slot<'a>(expr: &'a Expr, method: &str) -> Option<(&'a str, &'a Expr)> {
+            let call = expr.as_call_expr()?;
+            let attr = call.func.as_attribute_expr()?;
+            if attr.attr.as_str() != method {
+                return None;
+            }
+            let store = attr.value.as_name_expr()?.id.as_str();
+            let key = call.arguments.find_argument("key", 0)?.value();
+            Some((store, key))
+        }
+        let Some((store, key)) = slot(&assign.value, "get_cache") else {
+            return false;
+        };
+        if store == local.id.as_str() {
+            return false;
+        }
+        let mut names = vec![store.to_owned()];
+        match key {
+            Expr::Name(n) if n.id != local.id => names.push(n.id.to_string()),
+            Expr::StringLiteral(_) => {}
+            _ => return false,
+        }
+        if super::visit::compute_unmodified_params(&names, rest).len() != names.len() {
+            return false;
+        }
+        let is_fill = |stmt: &Stmt| {
+            stmt.as_expr_stmt()
+                .and_then(|e| slot(&e.value, "set_cache"))
+                .is_some_and(|(target, k)| {
+                    target == store && ComparableExpr::from(k) == ComparableExpr::from(key)
+                })
+        };
+        let before_exit = |s: &&Stmt| !matches!(s, Stmt::Return(_) | Stmt::Raise(_));
+        rest.iter().take_while(before_exit).any(|stmt| match stmt {
+            Stmt::If(i) if !self.is_dead_branch_test(&i.test) => {
+                i.body.iter().take_while(before_exit).any(is_fill)
+            }
+            _ => is_fill(stmt),
+        })
     }
 
-    fn is_cache_miss_test_ctx(&self, test: &Expr) -> bool {
-        cache_miss_storage_operand(test).is_some_and(|s| self.is_cache_storage_expr(s))
+    fn is_cache_miss_test_ctx(&self, test: &Expr, body: &[Stmt]) -> bool {
+        cache_miss_storage_operand(test).is_some_and(|s| self.is_cache_storage_expr(s, test, body))
     }
 
-    /// True when `storage` refers to persistent cache state (attribute, subscript,
-    /// `global`/`nonlocal` name, or module-scope variable) rather than a function
-    /// parameter or ordinary local variable.
-    fn is_cache_storage_expr(&self, storage: &Expr) -> bool {
-        match storage {
-            Expr::Attribute(_) | Expr::Subscript(_) => true,
-            Expr::Name(name_expr) => {
-                let name = name_expr.id.as_str();
-                if self.locals.param_names.iter().any(|p| p == name) {
-                    return false;
-                }
+    /// Request fields and dictionary lookups alone don't establish persistent
+    /// storage. Require a fill of the tested slot on the miss path, or a
+    /// lookup in a module/global/nonlocal binding.
+    fn is_cache_storage_expr(&self, storage: &Expr, test: &Expr, body: &[Stmt]) -> bool {
+        let root = match storage {
+            Expr::Subscript(s) => &*s.value,
+            _ => storage,
+        };
+        if let Expr::Name(name_expr) = root {
+            let name = name_expr.id.as_str();
+            if !self.locals.param_names.iter().any(|p| p == name) {
                 if self.locals.nonlocal_or_global_names.contains(name) {
                     return true;
                 }
@@ -287,14 +363,36 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                     name_expr.into(),
                     ImportAliasResolution::ResolveAliases,
                 );
-                !resolved.is_empty()
+                if !resolved.is_empty()
                     && resolved.iter().all(|r| {
                         r.definition()
                             .is_some_and(|def| def.file_scope(self.model.db()).is_global())
                     })
+                {
+                    return true;
+                }
             }
-            _ => false,
         }
+        if matches!(storage, Expr::Name(_)) {
+            return false;
+        }
+        let fills_slot = |target: &Expr| {
+            if let Expr::Compare(cmp) = test
+                && matches!(cmp.ops[0], ast::CmpOp::In | ast::CmpOp::NotIn)
+            {
+                matches!(target, Expr::Subscript(s) if ComparableExpr::from(&s.value) == ComparableExpr::from(storage)
+                    && ComparableExpr::from(&s.slice) == ComparableExpr::from(&cmp.operands[0]))
+            } else {
+                ComparableExpr::from(target) == ComparableExpr::from(storage)
+            }
+        };
+        body.iter()
+            .take_while(|stmt| !matches!(stmt, Stmt::Return(_) | Stmt::Raise(_)))
+            .any(|stmt| match stmt {
+                Stmt::Assign(a) => a.targets.iter().any(fills_slot),
+                Stmt::AnnAssign(a) => a.value.is_some() && fills_slot(&a.target),
+                _ => false,
+            })
     }
 
     /// Confirm `name` binds to a once-assigned module-level constant via ty.
@@ -354,11 +452,23 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         match test {
             Expr::BooleanLiteral(b) => b.value,
             Expr::Name(n) => matches!(self.binds_to_module_const(n), Some(ModuleConst::True)),
+            Expr::BoolOp(b) => match b.op {
+                ast::BoolOp::And => b.values.iter().all(|v| self.is_always_truthy(v)),
+                ast::BoolOp::Or => b.values.iter().any(|v| self.is_always_truthy(v)),
+            },
             Expr::UnaryOp(u) if matches!(u.op, ast::UnaryOp::Not) => {
                 self.is_dead_branch_test(&u.operand)
             }
             _ => false,
         }
+    }
+
+    pub(super) fn evaluated_operands<'b>(&self, op: &'b ast::ExprBoolOp) -> &'b [Expr] {
+        let stop = op.values.iter().position(|v| match op.op {
+            ast::BoolOp::And => self.is_dead_branch_test(v),
+            ast::BoolOp::Or => self.is_always_truthy(v),
+        });
+        &op.values[..stop.map_or(op.values.len(), |i| i + 1)]
     }
 
     pub(crate) fn visit_if(&mut self, if_stmt: &'a ast::StmtIf) {
@@ -369,7 +479,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
 
         let dead = self.is_dead_branch_test(&if_stmt.test);
         let always = self.is_always_truthy(&if_stmt.test);
-        let cache_miss = !dead && self.is_cache_miss_test_ctx(&if_stmt.test);
+        let cache_miss = !dead && self.is_cache_miss_test_ctx(&if_stmt.test, &if_stmt.body);
         let no_loop = !dead
             && (self.is_no_running_loop_test_ctx(&if_stmt.test)
                 || self.is_idle_loop_local_guard(&if_stmt.test));
@@ -388,11 +498,11 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             self.active_param_guards_from_test(&if_stmt.test)
         };
 
+        // Even a provably false test can evaluate a prefix with side effects.
+        self.maybe_record_unawaited_coroutine_in_bool_test(&if_stmt.test);
+        self.visit_expr(&if_stmt.test);
         if dead {
             self.depths.dead += 1;
-        } else {
-            self.maybe_record_unawaited_coroutine_in_bool_test(&if_stmt.test);
-            self.visit_expr(&if_stmt.test);
         }
         let after_test_proofs = self.locals.future_done_receivers.clone();
         let mut remaining_future_proofs = after_test_proofs.clone();
@@ -445,6 +555,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             live_fallthrough_guards.push(self.local_guards());
         }
 
+        let mut taken = always;
         for clause in &if_stmt.elif_else_clauses {
             self.locals
                 .future_done_receivers
@@ -454,19 +565,15 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             if is_else {
                 has_else = true;
             }
-            let elif_dead = if is_else {
-                // else of a provably-true if is unreachable.
-                always
-            } else {
-                clause
+            let elif_dead = taken
+                || clause
                     .test
                     .as_ref()
-                    .is_some_and(|t| self.is_dead_branch_test(t))
-            };
+                    .is_some_and(|t| self.is_dead_branch_test(t));
             let elif_cache = clause
                 .test
                 .as_ref()
-                .is_some_and(|t| !elif_dead && self.is_cache_miss_test_ctx(t));
+                .is_some_and(|t| !elif_dead && self.is_cache_miss_test_ctx(t, &clause.body));
             let elif_no_loop = if elif_dead {
                 false
             } else if is_else {
@@ -508,13 +615,15 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 Some(t) if !elif_dead => self.active_param_guards_from_test(t),
                 _ => (Vec::new(), false),
             };
-            if elif_dead {
-                self.depths.dead += 1;
-            } else if let Some(test) = &clause.test {
+            if !taken && let Some(test) = &clause.test {
+                taken = self.is_always_truthy(test);
                 self.maybe_record_unawaited_coroutine_in_bool_test(test);
                 self.visit_expr(test);
                 remaining_future_proofs = self.locals.future_done_receivers.clone();
                 remaining_future_proofs.extend(self.futures_proven_done_in_test(test, false));
+            }
+            if elif_dead {
+                self.depths.dead += 1;
             }
             self.locals.future_done_receivers.extend(elif_done);
             // else / elif always counts as a branch when live — never unconditional.

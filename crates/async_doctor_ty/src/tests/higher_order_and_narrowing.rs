@@ -166,6 +166,25 @@ async def futures_nonblocking_shutdown_clean() -> None:
     pool.shutdown(wait=False)
 
 
+async def rebound(f: concurrent.futures.Future, other: concurrent.futures.Future):
+    fs = [f]
+    f = other
+    concurrent.futures.wait(fs)
+    return f.result()
+
+
+async def removed(f: concurrent.futures.Future, other: concurrent.futures.Future):
+    fs = [f, other]
+    fs.remove(f)
+    concurrent.futures.wait(fs)
+    return f.result()
+
+
+async def skipped_wait(f: concurrent.futures.Future, flag: bool):
+    flag and concurrent.futures.wait([f])
+    return f.result()
+
+
 async def imap_smtp_and_short_circuit_branch(flag: bool) -> bool:
     def _imap() -> bool:
         with imaplib.IMAP4("127.0.0.1", 143) as c:
@@ -291,6 +310,13 @@ async def in_memory_readers_clean() -> tuple[object, object, list[list[str]], li
             .any(|s| s.contains("concurrent.futures.Future.result")),
         "post-wait / post-as_completed Future.result must not fire: {fut_sinks:?}"
     );
+    for entry in ["rebound", "removed", "skipped_wait"] {
+        assert!(
+            sinks_for(entry).iter().any(|s| s.contains("Future.result")),
+            "{entry}: {:?}",
+            sinks_for(entry)
+        );
+    }
     assert!(
         sinks_for("futures_nonblocking_shutdown_clean").is_empty(),
         "shutdown(wait=False) must stay clean: {:?}",
@@ -529,6 +555,13 @@ async def bad_and_not_rhs(flag: bool) -> None:
         pass
 
 
+async def evaluated_prefix() -> None:
+    if is_ready() and False:
+        pass
+    elif is_ready() and False:
+        pass
+
+
 async def bad_while() -> None:
     while is_ready():
         break
@@ -560,6 +593,10 @@ async def bad_membership() -> bool:
 
 
 async def clean_controls(flag: bool, fallback: Any) -> Any:
+    if True or is_ready():
+        pass
+    if False and not is_ready():
+        pass
     if await is_ready():
         pass
     if "ALL" not in await get_tags():
@@ -603,6 +640,7 @@ async def clean_controls(flag: bool, fallback: Any) -> Any:
         ("bad_membership", 1),
         ("bad_ternary", 1),
         ("bad_while", 1),
+        ("evaluated_prefix", 2),
     ]
     .into_iter()
     .collect();

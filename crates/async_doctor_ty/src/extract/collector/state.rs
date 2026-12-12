@@ -226,6 +226,7 @@ pub(super) struct FnLocalState<'a> {
     pub(super) async_with_receivers: FxHashMap<String, String>,
     pub(super) narrowed_locals: FxHashMap<String, NarrowFact>,
     pub(super) future_done_receivers: FxHashSet<String>,
+    pub(super) wait_call: Option<&'a ast::ExprCall>,
     pub(super) ephemeral_clients: FxHashMap<String, (&'static str, TextRange, bool)>,
     pub(super) nonlocal_or_global_names: HashSet<String>,
     pub(super) stateful_sessions: FxHashSet<String>,

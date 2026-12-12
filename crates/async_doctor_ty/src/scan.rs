@@ -251,6 +251,7 @@ fn refresh_environment_on_cache_hit(
     live.resolved_third_party = report.environment.resolved_third_party;
     live.unresolved_third_party_modules = report.environment.unresolved_third_party_modules.clone();
     live.follow_budget_skipped = report.environment.follow_budget_skipped;
+    live.limited_inference_files = std::mem::take(&mut report.environment.limited_inference_files);
     live.refresh_note();
     report.environment = live;
     Ok(())

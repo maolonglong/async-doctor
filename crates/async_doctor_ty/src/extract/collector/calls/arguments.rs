@@ -1,11 +1,12 @@
 //! Argument resolution, property access, imperative routes, and task spawns.
 
 use async_doctor_core::{CallKind, CalleeRef, FunctionId, LiteralArg};
+use ruff_db::parsed::parsed_module;
 use ruff_python_ast::{self as ast, Expr};
 use ruff_text_size::Ranged;
 use ty_python_core::definition::DefinitionKind;
 
-use super::CallCollector;
+use super::{CallCollector, CallEdgeDraft};
 use crate::extract::helpers::{
     is_partial_call, is_task_spawn_callee, route_handler_arg, twin_relevant_client_root,
 };
@@ -59,6 +60,42 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 ))
             })
             .collect()
+    }
+
+    /// Bind omitted flags by name so ordinary and forwarded guards see the
+    /// same literal as an explicit argument. Unpacking can override defaults.
+    pub(super) fn bind_literal_defaults(&self, call: &ast::ExprCall, draft: &mut CallEdgeDraft) {
+        let args = &call.arguments;
+        if args.keywords.iter().any(|kw| kw.arg.is_none())
+            || args.args.iter().any(|arg| matches!(arg, Expr::Starred(_)))
+        {
+            return;
+        }
+        let defs = self.resolved_defs_cached(&call.func);
+        let [Some(def)] = defs.as_slice() else { return };
+        let db = self.model.db();
+        let DefinitionKind::Function(f) = def.kind(db) else {
+            return;
+        };
+        let parsed = parsed_module(db, def.python_file(db)).load(db);
+        let node = f.node(&parsed);
+        if !node.decorator_list.is_empty() || node.parameters.vararg.is_some() {
+            return;
+        }
+        let supplied = args.args.len() + usize::from(draft.is_bound_call);
+        for param in node.parameters.iter_non_variadic_params().skip(supplied) {
+            let Some(value @ (Expr::BooleanLiteral(_) | Expr::NoneLiteral(_))) =
+                param.default.as_deref()
+            else {
+                continue;
+            };
+            let name = param.parameter.name.as_str();
+            if args.find_keyword(name).is_none() {
+                draft
+                    .keyword_literals
+                    .push((name.to_owned(), self.call_arg_literal(value)));
+            }
+        }
     }
 
     pub(crate) fn note_context_binding(&mut self, name: &str, value: &'a Expr) {

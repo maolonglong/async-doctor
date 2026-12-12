@@ -2,10 +2,9 @@
 
 use std::collections::HashSet;
 
-use ruff_db::parsed::parsed_module;
+use ruff_python_ast::helpers::any_over_expr;
 use ruff_python_ast::visitor::{Visitor, walk_expr, walk_pattern, walk_stmt};
 use ruff_python_ast::{self as ast, Expr, Pattern, Stmt};
-use ty_python_core::definition::DefinitionKind;
 
 use super::CallCollector;
 use super::thread_guards::expr_attr_path;
@@ -179,12 +178,16 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     pub(super) fn note_wait_completed_futures(
         &mut self,
         call: &ast::ExprCall,
-        func_ext_qual: Option<&str>,
+        stmt: &Stmt,
+        previous: Option<&Stmt>,
     ) {
-        if !matches!(
-            func_ext_qual,
-            Some("concurrent.futures.wait" | "concurrent.futures._base.wait")
-        ) {
+        // Nested calls can be short-circuited or followed by further mutations.
+        let value = match stmt {
+            Stmt::Expr(s) => &*s.value,
+            Stmt::Assign(s) => &*s.value,
+            _ => return,
+        };
+        if !matches!(value, Expr::Call(c) if std::ptr::eq(c, call)) {
             return;
         }
         if call.arguments.keywords.iter().any(|kw| kw.arg.is_none()) {
@@ -227,11 +230,40 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         }) else {
             return;
         };
-        let done_paths = self.collect_waited_future_paths(fs_arg, 4);
-        self.locals.future_done_receivers.extend(done_paths);
+        // A reaching definition alone cannot rule out `fs.remove(f)` or
+        // `f = other` between collection construction and the wait.
+        let items = if let Expr::Name(name) = fs_arg {
+            let (target, value) = match previous {
+                Some(Stmt::Assign(a)) if a.targets.len() == 1 => (&a.targets[0], &*a.value),
+                Some(Stmt::AnnAssign(a)) => {
+                    let Some(value) = a.value.as_deref() else {
+                        return;
+                    };
+                    (&*a.target, value)
+                }
+                _ => return,
+            };
+            if !matches!(target, Expr::Name(n) if n.id == name.id) {
+                return;
+            }
+            value
+        } else {
+            fs_arg
+        };
+        if any_over_expr(items, |e| matches!(e, Expr::Named(_))) {
+            return;
+        }
+        self.locals
+            .future_done_receivers
+            .extend(Self::collect_waited_future_paths(items, 4));
+        if let Stmt::Assign(a) = stmt {
+            for target in &a.targets {
+                self.invalidate_future_writes_in_expr(target);
+            }
+        }
     }
 
-    fn collect_waited_future_paths(&self, expr: &Expr, depth: u8) -> HashSet<String> {
+    fn collect_waited_future_paths(expr: &Expr, depth: u8) -> HashSet<String> {
         if depth == 0 {
             return HashSet::new();
         }
@@ -240,8 +272,8 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             Expr::Tuple(t) => t.elts.iter().filter_map(expr_attr_path).collect(),
             Expr::Set(s) => s.elts.iter().filter_map(expr_attr_path).collect(),
             Expr::If(ifexp) => {
-                let body_set = self.collect_waited_future_paths(&ifexp.body, depth - 1);
-                let else_set = self.collect_waited_future_paths(&ifexp.orelse, depth - 1);
+                let body_set = Self::collect_waited_future_paths(&ifexp.body, depth - 1);
+                let else_set = Self::collect_waited_future_paths(&ifexp.orelse, depth - 1);
                 let mut out: HashSet<String> = body_set.intersection(&else_set).cloned().collect();
                 // `[fut_a, fut_b] if fut_b is not None else [fut_a]`: when `fut_b`
                 // is non-None it was waited; when None it cannot be awaited/resulted.
@@ -252,22 +284,6 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                     }
                 }
                 out
-            }
-            Expr::Name(name) => {
-                let Some(def) = self.local_definition_at_use(name) else {
-                    return HashSet::new();
-                };
-                let db = self.model.db();
-                let parsed = parsed_module(db, def.python_file(db)).load(db);
-                let value = match def.kind(db) {
-                    DefinitionKind::Assignment(a) if a.unpack().is_none() => a.value(&parsed),
-                    DefinitionKind::AnnotatedAssignment(a) => match a.value(&parsed) {
-                        Some(v) => v,
-                        None => return HashSet::new(),
-                    },
-                    _ => return HashSet::new(),
-                };
-                self.collect_waited_future_paths(value, depth - 1)
             }
             _ => HashSet::new(),
         }

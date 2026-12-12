@@ -309,6 +309,9 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 CallKind::Call
             };
             draft.is_bound_call = self.expr_is_bound_method_call(&call.func, fid);
+            if f.param_names.len() > call.arguments.len() + usize::from(draft.is_bound_call) {
+                self.bind_literal_defaults(call, &mut draft);
+            }
             draft.callee_is_coroutine = Some(is_async);
             self.push_edge(caller, CalleeRef::Project(fid), call.range(), kind, draft);
             if !is_async {
@@ -562,14 +565,15 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 self.memo.last_non_coro_call_ptr = Some(call_ptr);
             }
             draft.callee_is_coroutine = is_coro;
-            let wait_qual = match &callee {
-                CalleeRef::External { qualname } => Some(qualname.clone()),
-                _ => None,
-            };
-            self.push_edge(caller, callee, call.range(), kind, draft);
-            if let Some(q) = wait_qual {
-                self.note_wait_completed_futures(call, Some(q.as_str()));
+            if let CalleeRef::External { qualname } = &callee
+                && matches!(
+                    qualname.as_str(),
+                    "concurrent.futures.wait" | "concurrent.futures._base.wait"
+                )
+            {
+                self.locals.wait_call = Some(call);
             }
+            self.push_edge(caller, callee, call.range(), kind, draft);
         }
         CallWalkHint::NotOffload
     }

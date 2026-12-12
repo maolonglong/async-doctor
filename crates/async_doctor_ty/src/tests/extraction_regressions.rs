@@ -410,6 +410,52 @@ async def subscript_cache_hit(k: str) -> int:
         return val or 1
     time.sleep(1)
     return 1
+
+async def request_attribute(request):
+    if request.cutoff is None:
+        time.sleep(1)
+        request.other = 1
+
+async def request_subscript(event: dict):
+    if event['id'] is not None:
+        return
+    time.sleep(1)
+
+async def request_membership(request: dict, key: str):
+    if key not in request['headers']:
+        time.sleep(1)
+        request['headers']['other'] = 1
+
+async def fill_missing(self, key: str):
+    if key not in self.entries:
+        time.sleep(1)
+        self.entries[key] = 1
+
+async def read_through(store, key, ok):
+    value = store.get_cache(key=key)
+    if value is not None:
+        return value
+    time.sleep(1)
+    if ok:
+        value = 1
+        store.set_cache(key=key, value=value)
+        return value
+
+async def different_slot(store, other, key, alt):
+    value = store.get_cache(key)
+    if value is not None:
+        return value
+    time.sleep(1)
+    store.set_cache(alt, 1)
+    other.set_cache(key, 1)
+
+async def changed_key(store, key):
+    value = store.get_cache(key)
+    if value is not None:
+        return value
+    time.sleep(1)
+    key = 'other'
+    store.set_cache(key, 1)
 "#,
     )]);
     let report = scan_path(&dir).unwrap();
@@ -434,7 +480,25 @@ async def subscript_cache_hit(k: str) -> int:
         param_finding.conditions
     );
 
+    for entry in [
+        "request_attribute",
+        "request_subscript",
+        "request_membership",
+        "different_slot",
+        "changed_key",
+    ] {
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.entry.name == entry && f.conditions.iter().any(|c| c == "async-branch")),
+            "missing ordinary branch {entry}: {:?}",
+            report.findings
+        );
+    }
     for cache_entry in [
+        "fill_missing",
+        "read_through",
         "Holder.attr_cache_hit",
         "global_cache_hit",
         "subscript_cache_hit",

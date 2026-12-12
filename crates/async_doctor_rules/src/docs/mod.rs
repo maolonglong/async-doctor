@@ -278,15 +278,15 @@ pub static CANDIDATE_REASON_DOCS: &[CandidateReasonDoc] = &[
     },
     CandidateReasonDoc {
         reason: "cache-miss-dependent",
-        title: "Blocking IO behind `@functools.lru_cache` / `@functools.cache`",
+        title: "Blocking IO on a cache miss",
         rules: &[
             "blocking-file",
             "blocking-http",
             "blocking-db",
             "blocking-socket",
         ],
-        summary: "Blocking work runs only on cache misses; warm hits return immediately in memory.",
-        body: "Reported as a candidate (omitted from exit status) because wrapping every call in `asyncio.to_thread` adds threadpool overhead to nanosecond cache hits. Preload at startup or offload only the miss path when cold misses stall requests.",
+        summary: "A cache decorator or a storage check guards the blocking operation.",
+        body: "Check whether the value survives across requests. The scanner recognizes `functools.cache`, `functools.lru_cache`, shared bindings and a missing slot filled on the miss path. Cold misses can still stall the loop. Consider preloading or offloading the miss path when that happens.",
     },
     CandidateReasonDoc {
         reason: "conditional",

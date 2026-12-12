@@ -355,6 +355,7 @@ async def sibling_handler():
     let start = std::time::Instant::now();
     let report = scan_path(&dir).expect("scan must complete");
     let elapsed = start.elapsed();
+    let warm = scan_path(&dir).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 
     assert!(
@@ -362,6 +363,8 @@ async def sibling_handler():
         "PEP 604 loop-`|` file must not hang ty (took {elapsed:?})"
     );
     assert!(report.complete, "skipped={:?}", report.skipped);
+    assert_eq!(report.environment.limited_inference_files, ["mod.py"]);
+    assert_eq!(report.environment, warm.environment);
     assert!(
         report
             .findings
@@ -377,14 +380,31 @@ fn non_type_loop_bitor_retains_ty_inference() {
     // Bitwise `|` loops on ints/dicts must NOT disable `ty` inference in the same function.
     let dir = temp_project(&[(
         "mod.py",
-        r#"class Worker:
+        r#"import time
+from pathlib import Path
+
+def unrelated():
+    return (str, int, bytes, bool)
+
+class Worker:
     async def ping(self) -> None:
         pass
 
+async def mask(items: list[int], path: Path):
+    flags = 0
+    for item in items:
+        flags |= item
+    path.read_text()
+    time.sleep(1)
+    return flags
+
 async def handler(items: list[str]):
+    supported = (str, int, bool, bytes)
+    flags_map = supported
     flags_map = {'a': 1, 'b': 2, 'c': 4, 'd': 8, 'e': 16}
     flags = 0
     for item in items:
+        flags |= isinstance(item, supported)
         flags = flags | flags_map.get(item, 0)
     w = Worker()
     w.ping()
@@ -395,6 +415,17 @@ async def handler(items: list[str]):
     let _ = std::fs::remove_dir_all(&dir);
 
     assert!(report.complete, "skipped={:?}", report.skipped);
+    assert!(report.environment.limited_inference_files.is_empty());
+    for rule in ["blocking-file", "blocking-sleep"] {
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.entry.name == "mask" && f.rule == rule),
+            "missing {rule}: {:?}",
+            report.findings
+        );
+    }
     assert!(
         report
             .findings

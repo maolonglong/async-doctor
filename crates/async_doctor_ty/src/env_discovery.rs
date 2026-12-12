@@ -61,6 +61,7 @@ impl DiscoveredEnvironment {
                 unresolved_third_party_modules: Vec::new(),
                 note: String::new(),
                 follow_budget_skipped: 0,
+                limited_inference_files: Vec::new(),
             }
         };
         out.refresh_note();

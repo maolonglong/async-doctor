@@ -8,6 +8,76 @@ use super::helpers::{fresh_cache_dir, report_json_with_cache, temp_project};
 use crate::scan_path;
 
 #[test]
+fn omitted_flags_prune_only_when_the_default_reaches_the_guard() {
+    let dir = temp_project(&[(
+        "app.py",
+        r#"
+import time
+
+def read_stream():
+    time.sleep(1)
+
+class Client:
+    def get(self, url, *, stream: bool = False):
+        if stream:
+            read_stream()
+
+def delegated(stream: bool = False):
+    Client().get('url', stream=stream)
+
+def rebound(stream: bool = False):
+    stream = True
+    if stream:
+        read_stream()
+
+async def ordinary(client: Client):
+    client.get('url')
+    delegated()
+
+async def streaming(client: Client):
+    client.get('url', stream=True)
+
+async def mixed(client: Client):
+    client.get('url')
+    client.get('url', stream=True)
+
+async def forwarded():
+    delegated()
+    delegated(True)
+
+async def dynamic(client: Client, options):
+    client.get('url', **options)
+
+async def overridden():
+    rebound()
+"#,
+    )]);
+    let report = scan_path(&dir).unwrap();
+    let entries: BTreeSet<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule == "blocking-sleep")
+        .map(|f| f.entry.name.as_str())
+        .collect();
+    assert_eq!(
+        entries,
+        BTreeSet::from(["dynamic", "forwarded", "mixed", "overridden", "streaming"])
+    );
+    for f in &report.findings {
+        if matches!(f.entry.name.as_str(), "mixed" | "forwarded") {
+            assert!(f.chain[0].text.contains("True"), "{:?}", f.chain);
+        }
+    }
+    assert!(
+        !report
+            .candidates
+            .iter()
+            .any(|c| c.entry.name == "ordinary" && c.rule == "blocking-sleep")
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn opposite_guards_on_one_helper_choose_different_calls() {
     let dir = temp_project(&[(
         "app.py",
@@ -21,7 +91,7 @@ def choose(flag=None):
         time.sleep(2)
 
 async def both():
-    choose(None)
+    choose()
     choose(True)
 "#,
     )]);
@@ -34,7 +104,7 @@ async def both():
     assert_eq!(
         calls,
         BTreeSet::from([
-            ("choose(None)", "time.sleep(2)"),
+            ("choose()", "time.sleep(2)"),
             ("choose(True)", "time.sleep(1)")
         ])
     );

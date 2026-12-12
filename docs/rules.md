@@ -23,6 +23,11 @@ where it creates a callable or deferred object.
 - An inferred offload wrapper still runs its own pre/postamble on the loop;
   only its worker target is cut. Offload-decorated function bodies stay cut.
   A cut does not prove that cancelling an await stops a running worker.
+- A parameter guard can exclude a call path when a literal `True`, `False`,
+  or `None` contradicts the branch. This includes omitted flags on directly
+  resolved, undecorated project functions without argument unpacking or
+  variadic positional parameters. An omitted `stream=False` does not rule
+  out another call to the same function with `stream=True`.
 - For sync generators, unambiguous local assignments, aliases, and inline
   `await to_thread(sync_gen, ...)` expressions are followed at sync
   loop/comprehension, `yield from`, or proven builtin (`list`, `tuple`, `set`,
@@ -151,6 +156,12 @@ blocking `input()` on the loop.
   carry `cache_miss_dependent` (the body runs only on a cache miss); blocking
   paths with `cache_miss_dependent` route to candidates
   (`reason: "cache-miss-dependent"`) rather than exit-1 findings.
+  An attribute or subscript check alone does not imply caching. Outside
+  module/global/nonlocal storage, the miss path must fill the same slot,
+  including the tested key for membership checks. For a local assigned
+  from `store.get_cache(key)`, an immediate `if value is not None: return value`
+  counts as a hit check when the miss path calls `store.set_cache` on the same
+  store and key. The write can be guarded by a successful fetch.
 - Project class instantiation (`Cls(...)`, `@dataclass` `__post_init__`,
   `__new__`, inherited `__init__`, `super().__init__`, and `@classmethod`
   `cls(...)` factories), `@property` / `@functools.cached_property` getters,
@@ -188,8 +199,11 @@ Threading locks, `queue.Queue`, `threading.Thread.join` (and `Thread.start` as a
 `Connection.{send*,recv*,poll(timeout>0)}`, `Queue`/`SimpleQueue`/`JoinableQueue`,
 `Pool.{apply,map,starmap,join,__exit__}`), blocking `concurrent.futures.Future.result` /
 `exception`, `Executor.{map,shutdown(wait=True),__exit__}`, `as_completed`, and
-`concurrent.futures.wait` on the loop (post-`wait`/`as_completed` `.result()`
-calls are recognized as already completed).
+`concurrent.futures.wait` on the loop. After an unconditional `wait` with no
+timeout and `ALL_COMPLETED`, the scanner recognizes futures in literal
+collections passed directly or assigned in the immediately preceding statement.
+Intervening code can remove a future or rebind its name. Futures yielded by
+`as_completed` are also complete.
 
 **Notes:**
 

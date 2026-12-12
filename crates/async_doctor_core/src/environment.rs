@@ -61,6 +61,9 @@ pub struct ScanEnvironment {
     /// Third-party callees skipped because the follow budget was reached.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub follow_budget_skipped: u32,
+    /// First-party files with scopes protected from exponential PEP 604 inference.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub limited_inference_files: Vec<String>,
 }
 
 fn is_zero(v: &u32) -> bool {
@@ -88,6 +91,7 @@ impl ScanEnvironment {
             unresolved_third_party_modules: Vec::new(),
             note: String::new(),
             follow_budget_skipped: 0,
+            limited_inference_files: Vec::new(),
         }
     }
 
@@ -217,6 +221,7 @@ mod tests {
             unresolved_third_party_modules: Vec::new(),
             note: String::new(),
             follow_budget_skipped: 0,
+            limited_inference_files: Vec::new(),
         };
         env.refresh_note();
         assert!(
@@ -245,6 +250,7 @@ mod tests {
             unresolved_third_party_modules: Vec::new(),
             note: String::new(),
             follow_budget_skipped: 0,
+            limited_inference_files: Vec::new(),
         };
         env.refresh_note();
         assert!(

@@ -13,7 +13,11 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ruff_python_ast as ast;
+use ruff_python_ast::helpers::any_over_expr;
+use ruff_python_ast::visitor::{Visitor, walk_stmt};
 use ruff_python_ast::{Expr, Stmt};
+use ruff_text_size::{Ranged, TextSize};
+use rustc_hash::FxHashSet;
 use salsa::{CancellationToken, Database as _};
 
 use crate::db::AsyncDoctorDb;
@@ -202,186 +206,115 @@ fn exprs_form_type_collection<'a>(exprs: impl Iterator<Item = &'a Expr>) -> bool
     false
 }
 
-fn expr_has_type_collection(expr: &Expr) -> bool {
-    match expr {
-        Expr::Dict(d) => {
-            if exprs_form_type_collection(d.items.iter().map(|i| &i.value)) {
-                return true;
+/// Follow type collections through local lookups and closure captures without
+/// asking ty to infer the very union that can exhaust its fixpoint budget.
+#[derive(Default)]
+struct UnionLoops<'a> {
+    sources: FxHashSet<&'a str>,
+    in_loop: bool,
+    limited: bool,
+    scopes: FxHashSet<TextSize>,
+}
+
+impl<'a> UnionLoops<'a> {
+    fn carries_types(&self, value: &Expr) -> bool {
+        match value {
+            Expr::Name(n) => self.sources.contains(n.id.as_str()),
+            Expr::Subscript(s) => self.carries_types(&s.value),
+            Expr::Call(c) => matches!(c.func.as_ref(), Expr::Attribute(a)
+                if matches!(a.attr.as_str(), "get" | "values" | "pop") && self.carries_types(&a.value)),
+            Expr::If(i) => self.carries_types(&i.body) || self.carries_types(&i.orelse),
+            Expr::BinOp(b) if b.op == ast::Operator::BitOr => {
+                self.carries_types(&b.left) || self.carries_types(&b.right)
             }
-            d.items.iter().any(|i| {
-                i.key.as_ref().is_some_and(expr_has_type_collection)
-                    || expr_has_type_collection(&i.value)
+            Expr::Dict(d) => exprs_form_type_collection(d.items.iter().map(|i| &i.value)),
+            Expr::List(l) => exprs_form_type_collection(l.elts.iter()),
+            Expr::Tuple(t) => exprs_form_type_collection(t.elts.iter()),
+            Expr::Set(s) => exprs_form_type_collection(s.elts.iter()),
+            _ => false,
+        }
+    }
+
+    fn assign(&mut self, target: &'a Expr, value: &Expr) {
+        let Expr::Name(name) = target else { return };
+        if !self.carries_types(value) {
+            self.sources.remove(name.id.as_str());
+            return;
+        }
+        if self.in_loop
+            && any_over_expr(value, |e| {
+                matches!(e, Expr::BinOp(b) if b.op == ast::Operator::BitOr
+                && any_over_expr(e, |item| matches!(item, Expr::Name(n) if n.id == name.id))
+                && self.carries_types(e))
             })
+        {
+            self.limited = true;
         }
-        Expr::List(l) => {
-            exprs_form_type_collection(l.elts.iter()) || l.elts.iter().any(expr_has_type_collection)
+        self.sources.insert(name.id.as_str());
+    }
+
+    fn scope(&mut self, body: &'a [Stmt]) {
+        self.visit_body(body);
+        if self.limited
+            && let Some(first) = body.first()
+        {
+            self.scopes.insert(first.start());
         }
-        Expr::Tuple(t) => {
-            exprs_form_type_collection(t.elts.iter()) || t.elts.iter().any(expr_has_type_collection)
-        }
-        Expr::Set(s) => {
-            exprs_form_type_collection(s.elts.iter()) || s.elts.iter().any(expr_has_type_collection)
-        }
-        Expr::Call(c) => {
-            c.arguments.args.iter().any(expr_has_type_collection)
-                || c.arguments
-                    .keywords
-                    .iter()
-                    .any(|kw| expr_has_type_collection(&kw.value))
-        }
-        Expr::If(i) => expr_has_type_collection(&i.body) || expr_has_type_collection(&i.orelse),
-        _ => false,
     }
 }
 
-/// Fast pure-AST check: does `stmts` define a dict/list/tuple/set literal with
-/// at least [`TYPE_COLLECTION_THRESHOLD`] distinct type/class-like elements?
-pub(crate) fn suite_has_type_collection(stmts: &[Stmt]) -> bool {
-    for stmt in stmts {
-        let hit = match stmt {
-            Stmt::Assign(a) => expr_has_type_collection(&a.value),
-            Stmt::AnnAssign(a) => a
-                .value
-                .as_ref()
-                .is_some_and(|v| expr_has_type_collection(v)),
-            Stmt::Return(r) => r
-                .value
-                .as_ref()
-                .is_some_and(|v| expr_has_type_collection(v)),
-            Stmt::Expr(e) => expr_has_type_collection(&e.value),
-            Stmt::FunctionDef(f) => suite_has_type_collection(&f.body),
-            Stmt::ClassDef(c) => suite_has_type_collection(&c.body),
-            Stmt::If(i) => {
-                suite_has_type_collection(&i.body)
-                    || i.elif_else_clauses
-                        .iter()
-                        .any(|c| suite_has_type_collection(&c.body))
-            }
-            Stmt::For(f) => {
-                suite_has_type_collection(&f.body) || suite_has_type_collection(&f.orelse)
-            }
-            Stmt::While(w) => {
-                suite_has_type_collection(&w.body) || suite_has_type_collection(&w.orelse)
-            }
-            Stmt::With(w) => suite_has_type_collection(&w.body),
-            Stmt::Try(t) => {
-                suite_has_type_collection(&t.body)
-                    || t.handlers.iter().any(|h| {
-                        let ast::ExceptHandler::ExceptHandler(h) = h;
-                        suite_has_type_collection(&h.body)
-                    })
-                    || suite_has_type_collection(&t.orelse)
-                    || suite_has_type_collection(&t.finalbody)
-            }
-            Stmt::Match(m) => m.cases.iter().any(|c| suite_has_type_collection(&c.body)),
-            _ => false,
-        };
-        if hit {
-            return true;
-        }
-    }
-    false
-}
+impl<'a> Visitor<'a> for UnionLoops<'a> {
+    fn visit_expr(&mut self, _: &'a Expr) {}
 
-fn expr_mentions_name(expr: &Expr, name: &str) -> bool {
-    match expr {
-        Expr::Name(n) => n.id.as_str() == name,
-        Expr::BinOp(b) => expr_mentions_name(&b.left, name) || expr_mentions_name(&b.right, name),
-        Expr::If(i) => {
-            expr_mentions_name(&i.test, name)
-                || expr_mentions_name(&i.body, name)
-                || expr_mentions_name(&i.orelse, name)
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        match stmt {
+            Stmt::FunctionDef(f) => {
+                let outer = self.sources.clone();
+                for p in f.parameters.iter() {
+                    self.sources.remove(p.name().as_str());
+                }
+                let in_loop = std::mem::take(&mut self.in_loop);
+                let limited = std::mem::take(&mut self.limited);
+                self.scope(&f.body);
+                // Inferring an unannotated helper's return type can enter its body.
+                self.limited = limited || (self.limited && f.returns.is_none());
+                self.in_loop = in_loop;
+                self.sources = outer;
+            }
+            Stmt::ClassDef(c) => {
+                let outer = self.sources.clone();
+                self.visit_body(&c.body);
+                self.sources = outer;
+            }
+            Stmt::For(_) | Stmt::While(_) => {
+                if let Stmt::For(f) = stmt {
+                    self.assign(&f.target, &f.iter);
+                }
+                let outer = std::mem::replace(&mut self.in_loop, true);
+                walk_stmt(self, stmt);
+                self.in_loop = outer;
+            }
+            Stmt::Assign(a) => {
+                for target in &a.targets {
+                    self.assign(target, &a.value);
+                }
+            }
+            Stmt::AnnAssign(a) => {
+                if let Some(value) = &a.value {
+                    self.assign(&a.target, value);
+                }
+            }
+            Stmt::AugAssign(a) if self.in_loop && a.op == ast::Operator::BitOr => {
+                self.limited |=
+                    matches!(a.target.as_ref(), Expr::Name(_)) && self.carries_types(&a.value);
+            }
+            _ => walk_stmt(self, stmt),
         }
-        Expr::UnaryOp(u) => expr_mentions_name(&u.operand, name),
-        Expr::BoolOp(b) => b.values.iter().any(|v| expr_mentions_name(v, name)),
-        Expr::Call(c) => {
-            expr_mentions_name(&c.func, name)
-                || c.arguments.args.iter().any(|a| expr_mentions_name(a, name))
-                || c.arguments
-                    .keywords
-                    .iter()
-                    .any(|kw| expr_mentions_name(&kw.value, name))
-        }
-        Expr::Subscript(s) => {
-            expr_mentions_name(&s.value, name) || expr_mentions_name(&s.slice, name)
-        }
-        _ => false,
     }
 }
 
-fn expr_has_bitor_on_name(expr: &Expr, name: &str) -> bool {
-    match expr {
-        Expr::BinOp(b) => {
-            (b.op == ast::Operator::BitOr
-                && (expr_mentions_name(&b.left, name) || expr_mentions_name(&b.right, name)))
-                || expr_has_bitor_on_name(&b.left, name)
-                || expr_has_bitor_on_name(&b.right, name)
-        }
-        Expr::If(i) => {
-            expr_has_bitor_on_name(&i.body, name) || expr_has_bitor_on_name(&i.orelse, name)
-        }
-        Expr::Named(n) => expr_has_bitor_on_name(&n.value, name),
-        _ => false,
-    }
-}
-
-fn stmts_have_loop_bitor_cycle(stmts: &[Stmt], in_loop: bool) -> bool {
-    for stmt in stmts {
-        let hit = match stmt {
-            Stmt::For(f) => {
-                stmts_have_loop_bitor_cycle(&f.body, true)
-                    || stmts_have_loop_bitor_cycle(&f.orelse, in_loop)
-            }
-            Stmt::While(w) => {
-                stmts_have_loop_bitor_cycle(&w.body, true)
-                    || stmts_have_loop_bitor_cycle(&w.orelse, in_loop)
-            }
-            Stmt::AugAssign(a) if in_loop => {
-                a.op == ast::Operator::BitOr && matches!(a.target.as_ref(), Expr::Name(_))
-            }
-            Stmt::Assign(a) if in_loop => a.targets.iter().any(
-                |t| matches!(t, Expr::Name(n) if expr_has_bitor_on_name(&a.value, n.id.as_str())),
-            ),
-            Stmt::AnnAssign(a) if in_loop => matches!(
-                (a.target.as_ref(), a.value.as_ref()),
-                (Expr::Name(n), Some(v)) if expr_has_bitor_on_name(v, n.id.as_str())
-            ),
-            Stmt::If(i) => {
-                stmts_have_loop_bitor_cycle(&i.body, in_loop)
-                    || i.elif_else_clauses
-                        .iter()
-                        .any(|c| stmts_have_loop_bitor_cycle(&c.body, in_loop))
-            }
-            Stmt::With(w) => stmts_have_loop_bitor_cycle(&w.body, in_loop),
-            Stmt::Try(t) => {
-                stmts_have_loop_bitor_cycle(&t.body, in_loop)
-                    || t.handlers.iter().any(|h| {
-                        let ast::ExceptHandler::ExceptHandler(h) = h;
-                        stmts_have_loop_bitor_cycle(&h.body, in_loop)
-                    })
-                    || stmts_have_loop_bitor_cycle(&t.orelse, in_loop)
-                    || stmts_have_loop_bitor_cycle(&t.finalbody, in_loop)
-            }
-            Stmt::Match(m) => m
-                .cases
-                .iter()
-                .any(|c| stmts_have_loop_bitor_cycle(&c.body, in_loop)),
-            // An unannotated nested function called by this scope would have its
-            // body inferred by `ReturnTypeInference::Always`, so propagate upward.
-            Stmt::FunctionDef(f) => f.returns.is_none() && body_has_loop_bitor_cycle(&f.body),
-            Stmt::ClassDef(_) => false,
-            _ => false,
-        };
-        if hit {
-            return true;
-        }
-    }
-    false
-}
-
-/// Fast pure-AST check: does a scope contain a loop (`for`/`while`) that
-/// updates a local variable via `|` (`x = ... x | ...` or `x |= ...`), or an
-/// unannotated nested helper with the same pattern?
-pub(crate) fn body_has_loop_bitor_cycle(stmts: &[Stmt]) -> bool {
-    stmts_have_loop_bitor_cycle(stmts, false)
+pub(crate) fn loop_union_scopes(body: &[Stmt]) -> FxHashSet<TextSize> {
+    let mut loops = UnionLoops::default();
+    loops.scope(body);
+    loops.scopes
 }
