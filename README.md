@@ -190,9 +190,14 @@ with `./bench/run.sh` (set `BENCH_STRICT=1` to enforce complete reports and
 cold/warm JSON parity).
 
 For detection rather than timing, the [paired PR corpus](bench/async-prs.md)
-locates one repaired async call in each of 132 merged Python PRs. Replay the
-same scanner on the pinned parent and fix; compare the annotated site, not the
-repository's total findings.
+locates one repair in each of 141 merged Python PRs. The separate
+[holdout](bench/holdout.md) adds 12 new repositories. Each PR runs 48 offline
+examples covering 11 rules, checking each entry and diagnostic tier.
+
+```sh
+cargo build --locked -p async_doctor
+python3 scripts/pr_corpus.py --check-fixtures --binary target/debug/async-doctor
+```
 
 ## Agent integrations
 

@@ -22,6 +22,7 @@ from audit_compare import IncompleteReport, TIERS, load_report
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "bench/async-prs.jsonl"
 HOLDOUT = ROOT / "bench/async-prs-holdout.jsonl"
+SELECTION = ROOT / "bench/async-prs-fixtures.csv"
 FIXTURES = ROOT / "fixtures/paired_repairs"
 EXPECTED = {'finding': ['findings'], 'candidate': ['candidates'], 'advice': ['advice'], 'negative': []}
 RULES = set(re.findall(r"^## ([a-z-]+)$", (ROOT / "docs/rules.md").read_text(), re.M))
@@ -97,8 +98,19 @@ def read_holdout(development):
     return cases
 
 
-def read_fixtures(holdout):
+def read_fixtures(development, holdout):
     cases = holdout.copy()
+    with SELECTION.open(encoding='utf-8', newline='') as file:
+        for row in csv.DictReader(file):
+            key = row['pr'].lower()
+            if key not in development or key in cases:
+                raise ValueError(f'{key}: expected a unique development PR')
+            original = development[key]
+            if row['tier'] not in EXPECTED or row['rule'] not in RULES:
+                raise ValueError(f'{key}: invalid fixture tier or rule')
+            if original['tier'] != 'review' and any(row[k] != original[k] for k in ('tier', 'rule')):
+                raise ValueError(f'{key}: fixture must retain the original label')
+            cases[key] = row
     families = {row['family'] for row in cases.values()}
     if len(families) != len(cases) or families != {path.stem for path in FIXTURES.glob('*.py')}:
         raise ValueError('expected one paired repair file per distinct family')
@@ -353,7 +365,7 @@ def main():
     args = parser.parse_args()
     cases = read_cases()
     holdout = read_holdout(cases)
-    fixtures = read_fixtures(holdout)
+    fixtures = read_fixtures(cases, holdout)
     row = (cases | holdout).get((args.pr or '').lower())
     if args.verify:
         if not row:
