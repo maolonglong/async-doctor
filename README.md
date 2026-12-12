@@ -23,8 +23,9 @@ cargo install --git https://github.com/maolonglong/async-doctor async_doctor
 ```
 
 Activate the project venv (or set `VIRTUAL_ENV`) before scanning so third-party
-imports resolve. Without a project environment, results silently degrade —
-`async-doctor` reports the interpreter/venv it used and prints a short note.
+imports resolve. `async-doctor` reports the interpreter it used and flags
+coverage gaps even when the scan finds no problems. JSON scans and `why`
+print this summary on stderr so filtering stdout keeps it visible.
 
 ## Quick start
 

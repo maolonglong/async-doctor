@@ -153,19 +153,8 @@ impl ScanEnvironment {
         kind: EnvironmentKind,
         modules: &[String],
     ) -> String {
-        const MAX_SHOWN: usize = 5;
         let noun = if n == 1 { "module" } else { "modules" };
-        let mod_suffix = if modules.is_empty() {
-            String::new()
-        } else {
-            let shown: Vec<&str> = modules.iter().take(MAX_SHOWN).map(String::as_str).collect();
-            let extra = (n as usize).saturating_sub(shown.len());
-            if extra > 0 {
-                format!(" ({}, +{extra} more)", shown.join(", "))
-            } else {
-                format!(" ({})", shown.join(", "))
-            }
-        };
+        let mod_suffix = Self::module_suffix(n, modules);
         match kind {
             EnvironmentKind::Venv => format!(
                 "{n} third-party {noun} not installed in the active venv{mod_suffix}; \
@@ -174,6 +163,43 @@ impl ScanEnvironment {
             EnvironmentKind::System | EnvironmentKind::None => {
                 format!("{n} third-party {noun} not installed{mod_suffix}; run in the project venv")
             }
+        }
+    }
+
+    /// Scan-wide limits, independent of whether enough imports failed to recommend setup changes.
+    pub fn coverage_gaps(&self) -> Option<String> {
+        let mut gaps = Vec::new();
+        let n = self.unresolved_third_party;
+        if n > 0 {
+            let noun = if n == 1 { "module" } else { "modules" };
+            let names = Self::module_suffix(n, &self.unresolved_third_party_modules);
+            gaps.push(format!("{n} unresolved third-party {noun}{names}"));
+        }
+        if !self.limited_inference_files.is_empty() {
+            gaps.push(format!(
+                "files with limited inference: {}",
+                self.limited_inference_files.len()
+            ));
+        }
+        if self.follow_budget_skipped > 0 {
+            gaps.push(format!(
+                "third-party callees skipped by follow budget: {}",
+                self.follow_budget_skipped
+            ));
+        }
+        (!gaps.is_empty()).then(|| format!("{}; calls may be missed", gaps.join("; ")))
+    }
+
+    fn module_suffix(n: u32, modules: &[String]) -> String {
+        const MAX_SHOWN: usize = 5;
+        let shown = &modules[..modules.len().min(MAX_SHOWN)];
+        let extra = (n as usize).saturating_sub(shown.len());
+        if shown.is_empty() {
+            String::new()
+        } else if extra > 0 {
+            format!(" ({}, +{extra} more)", shown.join(", "))
+        } else {
+            format!(" ({})", shown.join(", "))
         }
     }
 }

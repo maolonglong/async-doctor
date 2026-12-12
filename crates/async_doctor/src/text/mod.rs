@@ -50,6 +50,9 @@ pub fn write_report(report: &Report, opts: TextOptions) -> anyhow::Result<()> {
 
     write_header(&mut out, report, &opts, &pal)?;
 
+    if let Some(gaps) = report.environment.coverage_gaps() {
+        writeln!(out, "Scan coverage: {gaps}")?;
+    }
     if !report.complete {
         let warn = pal.rule_candidate;
         if report.skipped.is_empty() {
@@ -196,13 +199,12 @@ pub fn write_report(report: &Report, opts: TextOptions) -> anyhow::Result<()> {
         }
     }
 
-    // Location-less unresolved-import aggregates are covered by `environment.note`
-    // when present; avoid printing the same message twice in text.
+    // The coverage line already names unresolved modules, even without a setup note.
     let note = &report.environment.note;
     let extras: Vec<_> = report
         .location_less_candidates
         .iter()
-        .filter(|c| !(c.rule == "unresolved-import" && !note.is_empty()))
+        .filter(|c| c.rule != "unresolved-import" || report.environment.unresolved_third_party == 0)
         .collect();
     if !extras.is_empty() {
         writeln!(out)?;
@@ -232,22 +234,12 @@ pub fn write_report(report: &Report, opts: TextOptions) -> anyhow::Result<()> {
 
     if !note.is_empty() {
         let warn = pal.warn;
-        if report.environment.unresolved_third_party_modules.is_empty() {
-            writeln!(out, "\n{warn}note:{warn:#} {note}")?;
-        } else {
-            writeln!(
-                out,
-                "\n{warn}note:{warn:#} {note} (missing: {})",
-                report.environment.unresolved_third_party_modules.join(", ")
-            )?;
-        }
+        writeln!(out, "\n{warn}note:{warn:#} {note}")?;
     }
-    let skipped = report.environment.follow_budget_skipped;
-    if skipped > 0 {
+    for file in &report.environment.limited_inference_files {
         writeln!(
             out,
-            "note: third-party follow budget reached ({skipped} callees not followed); \
-             deep library call chains may be missed"
+            "note: limited type inference for loop-built unions in {file}; calls may be missed"
         )?;
     }
 

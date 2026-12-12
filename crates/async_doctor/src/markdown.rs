@@ -36,6 +36,9 @@ fn write_markdown_to(
 ) -> anyhow::Result<()> {
     writeln!(out, "# async-doctor\n")?;
     write_env_line(out, report)?;
+    if let Some(gaps) = report.environment.coverage_gaps() {
+        writeln!(out, "> **Scan coverage:** {gaps}.\n")?;
+    }
     if !report.complete {
         if report.skipped.is_empty() {
             writeln!(

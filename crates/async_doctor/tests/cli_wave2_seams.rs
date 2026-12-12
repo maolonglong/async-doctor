@@ -74,6 +74,7 @@ fn cli_python_flag_resolves_external_venv_and_twins_cold_and_warm() {
     let v_cold: serde_json::Value = serde_json::from_slice(&cold.stdout).unwrap();
     assert_eq!(v_cold["environment"]["origin"], "--python");
     assert_eq!(v_cold["environment"]["unresolvedThirdParty"], 0);
+    assert!(cold.stderr.is_empty(), "{:?}", cold.stderr);
     assert!(
         v_cold["environment"]
             .get("unresolvedThirdPartyModules")
@@ -141,6 +142,58 @@ fn cli_python_flag_resolves_external_venv_and_twins_cold_and_warm() {
 }
 
 #[test]
+fn cli_reports_coverage_even_below_the_venv_warning_threshold() {
+    let tmp = tempfile::tempdir().unwrap();
+    let proj = tmp.path().join("proj");
+    fs::create_dir(&proj).unwrap();
+    fs::write(
+        proj.join("app.py"),
+        "import httpx, requests, redis, openai, missing_extra\nasync def handle():\n    return 1\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let out = bin()
+            .env("XDG_CACHE_HOME", tmp.path().join("cache"))
+            .args(args)
+            .arg(&proj)
+            .arg("--python")
+            .arg(shared_advice_venv())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        out
+    };
+    let scan = run(&["--json"]);
+    let report: serde_json::Value = serde_json::from_slice(&scan.stdout).unwrap();
+    assert_eq!(report["complete"], true);
+    assert_eq!(report["environment"]["unresolvedThirdParty"], 1);
+    assert!(report["environment"].get("note").is_none());
+    let why = run(&["why", "app.py:3", "--json", "--path"]);
+    let evidence: serde_json::Value = serde_json::from_slice(&why.stdout).unwrap();
+    assert_eq!(evidence["environment"], report["environment"]);
+    assert!(evidence["findings"].as_array().unwrap().is_empty());
+    let text = run(&[]);
+    let markdown = run(&["--format", "markdown"]);
+    let why_text = run(&["why", "app.py:3", "--path"]);
+    for stream in [
+        scan.stderr,
+        why.stderr,
+        why_text.stderr,
+        text.stdout,
+        markdown.stdout,
+    ] {
+        let s = String::from_utf8_lossy(&stream);
+        assert_eq!(
+            s.matches("1 unresolved third-party module (missing_extra)")
+                .count(),
+            1,
+            "{s}"
+        );
+        assert!(!s.contains("install the project's deps"), "{s}");
+    }
+}
+
+#[test]
 fn cli_unresolved_third_party_modules_sorted_and_capped_at_ten() {
     let tmp = tempfile::tempdir().unwrap();
     let proj = tmp.path().join("proj");
@@ -165,6 +218,13 @@ fn cli_unresolved_third_party_modules_sorted_and_capped_at_ten() {
             .output()
             .expect("scan");
         assert_eq!(out.status.code(), Some(0));
+        let note = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            note.contains(
+                "12 unresolved third-party modules (a_pkg, b_pkg, c_pkg, d_pkg, e_pkg, +7 more)"
+            ),
+            "{note}"
+        );
         serde_json::from_slice(&out.stdout).unwrap()
     };
 

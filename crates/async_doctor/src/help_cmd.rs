@@ -196,6 +196,15 @@ pub fn run_why(
     let single_file = abs_path.is_file().then_some(abs_path.as_path());
     let mut report = crate::suppress::apply_scoped(report, &scan_root, single_file)?.report;
     report.refresh_sink_sites();
+    if !report.complete {
+        eprintln!(
+            "warning: analysis incomplete (complete=false); skipped: {}",
+            report.skipped.join(", ")
+        );
+    }
+    if let Some(gaps) = report.environment.coverage_gaps() {
+        eprintln!("note: scan coverage: {gaps}");
+    }
 
     let mut matches = findings_at(&report, &file, line);
     let mut surfaced_from_hidden_unresolved = false;
@@ -264,6 +273,8 @@ pub fn run_why(
         let mut doc = json!({
             "schemaVersion": SCHEMA_VERSION,
             "complete": report.complete,
+            "skipped": report.skipped,
+            "environment": report.environment,
             "scope": report.scope,
             "location": {
                 "file": file,

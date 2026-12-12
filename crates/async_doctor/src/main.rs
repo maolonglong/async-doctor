@@ -290,7 +290,12 @@ fn run_scan(cli: Cli) -> anyhow::Result<ExitCode> {
                     elapsed: Some(elapsed),
                 },
             )?,
-            Format::Json => write_json_stdout(&run.report)?,
+            Format::Json => {
+                if let Some(gaps) = run.report.environment.coverage_gaps() {
+                    eprintln!("note: scan coverage: {gaps}");
+                }
+                write_json_stdout(&run.report)?;
+            }
             Format::Sarif => {
                 let src_root = run
                     .repo_root_for_sarif

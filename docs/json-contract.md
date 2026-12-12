@@ -24,7 +24,13 @@ TTYs; compact single-line JSON when stdout is piped or redirected). See
 | `chain[]` | shortest evidence chain (`file`, `line`, `text`) |
 | `conditions[]` | prove-only tags (see below) |
 | `fix` | always-present object with string `hint` and stable `fixGroupId`; `hint: ""` means no recommended edit; grouping remains available even without a recommendation |
-| `why` | runnable `async-doctor why file:line --path <cwd-relative>` (locations with spaces are quoted); empty on location-less entries. Running `async-doctor why <file:line> --format json` emits `{ schemaVersion, location: { file, line }, findings, candidates, advice, rules }` after applying inline suppressions (and automatically surfaces matching hidden unresolved dynamic calls with `surfacedFromHiddenUnresolved: true`) and exits `0` on valid queries (`2` on tool errors); each `rules[]` entry carries `id`, `kind` (`blocking` / `protocol` / `advice` / `candidate`), `actionability` (`local-fix` / `guided-tradeoff` / `report-only`), `title`, `summary`, `body`, `evidenceBoundary`, `check`, `guardrails`, `fix`, `docsAnchor`, `docsUrl` |
+| `why` | runnable `async-doctor why file:line --path <cwd-relative>` (locations with spaces are quoted); empty on location-less entries. Running `async-doctor why <file:line> --format json` emits `{ schemaVersion, complete, skipped, environment, scope, location: { file, line }, findings, candidates, advice, rules }` after applying inline suppressions (and automatically surfaces matching hidden unresolved dynamic calls with `surfacedFromHiddenUnresolved: true`) and exits `0` on valid queries (`2` on tool errors); each `rules[]` entry carries `id`, `kind` (`blocking` / `protocol` / `advice` / `candidate`), `actionability` (`local-fix` / `guided-tradeoff` / `report-only`), `title`, `summary`, `body`, `evidenceBoundary`, `check`, `guardrails`, `fix`, `docsAnchor`, `docsUrl` |
+
+JSON scans and `why` also summarize unresolved third-party modules (up to five
+names), limited inference and the follow budget on **stderr** when any apply.
+These limits describe the scan, not necessarily the selected location. They
+can apply even with `complete=true`, no `environment.note` and exit `0`.
+Read stdout alone as JSON. Text and Markdown scans show the summary up front.
 
 ## Diagnosis and repair hints
 
@@ -101,7 +107,7 @@ queries regardless of whether findings matched, and exits `2` on tool errors.
 
 **Environment note policy:** no project venv and zero unresolved third-party →
 silent. No project venv with unresolved third-party → activate/`VIRTUAL_ENV`
-note. Active venv with unresolved/resolved third-party ratio ≥ 25% → “install
+note. Active venv with ≥ 25% of third-party modules unresolved → “install
 project deps/extras” note (does not tell the user to set `VIRTUAL_ENV` again).
 
 ## Health score
