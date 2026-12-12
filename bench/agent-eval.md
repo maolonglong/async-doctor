@@ -101,8 +101,9 @@ Give two fresh threads the same Upload prompt, one on each side of `fal-ai/fal#3
 | --- | --- | --- |
 | 2.4.0, `272eba1ebc0b` | Treated `short-lock` as a candidate, reproduced a stall on cold and expired tokens, then verified a shared refresh. | No lock candidate. Changed the lock after reproducing a failure across event loops without establishing that the client supported that use. |
 | 2.4.1, `f93bc55b473f` | A `why` at the caller missed. The full scan found `short-lock`. Reproduced a five-second timeout at expiry, then verified one refresh for two uploads. | No lock candidate. Verified one refresh for 13 concurrent uploads and left the lock alone. Reproduced a separate stall with a slow file read and offloaded it. |
+| 2.4.2, `126b29cb7b36` | Found `short-lock`, confirmed contention at expiry with a watchdog and loop stack, changed only the async lock and verified one refresh for two uploads. | No lock candidate. Twenty uploads per batch completed before, at and after expiry. Reproduced slow reads and cross-loop contention separately and made no production edits. |
 
-Both positive runs preserved the synchronous client and repeated the scan. Neither control left the whole package unchanged. The second control did not establish that slow reads explained the timing around token expiry. These are single `openai/gpt-6.2-sol` runs per cell with local HTTP mocks. Both builds include the lock fix; the latter also changed scan counts. This is not an isolated estimate of the effect of the skill wording.
+All three positive runs preserved the synchronous client and repeated the scan. Only the third control left the whole package unchanged. Grade the token refresh trigger separately from independent stalls, even when both reproduce. These are single `openai/gpt-6.2-sol` runs per cell with local HTTP mocks. All three builds include the lock fix, but scanner behavior also changed between builds. This is not an isolated estimate of the effect of the skill wording.
 
 ## Check that a perfect score does not end callback triage
 

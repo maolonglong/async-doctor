@@ -5,14 +5,14 @@ description: >-
   with async-doctor. Use for async audits, slow FastAPI or asyncio requests,
   hangs under concurrency, never-awaited warnings, or after editing async Python.
   Skip sync-only code and general lint or type checks.
-version: "2.4.1"
+version: "2.4.2"
 ---
 
 # async-doctor
 
 A finding proves a static path, not the cause of a stall. For a review, report evidence without editing.
 
-For a symptom fix, reproduce the reported behavior under the project's normal usage first. If failure requires an extra assumption about concurrency or resource lifetime, verify that usage against the user's report or the project's contract before editing. Otherwise report it separately and leave the code unchanged.
+For a symptom fix, reproduce the reported behavior under normal usage. Change only a cause that explains the reported trigger and timing. If the trigger works and a stall requires a different condition, report that separately without editing, even if you reproduced it. Verify assumptions about concurrency and resource lifetime against the user's report or the project's contract.
 
 ## Choose the first query
 
