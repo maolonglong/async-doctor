@@ -6,6 +6,7 @@ mod basics;
 mod boto;
 mod budget;
 mod cache_regressions;
+mod callbacks;
 mod conditions;
 mod constants;
 mod corpus_gaps;
