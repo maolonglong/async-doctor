@@ -397,6 +397,102 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         );
     }
 
+    /// Record `unawaited-coroutine` when a direct call to a proven coroutine
+    /// function is evaluated for its boolean truthiness (`if coro():`,
+    /// `while coro():`, `not coro()`, `bool(coro())`, `a if coro() else b`,
+    /// `assert coro()`, comprehension `if coro()`, or boolean `and`/`or` inside
+    /// those tests). A coroutine object is always truthy and never executes.
+    ///
+    /// Stops at `UnaryOp(Not)` because `visit_expr` handles `not <operand>` in
+    /// one place, avoiding duplicate diagnostics. Never flags variables,
+    /// walrus bindings (`if (c := coro()):`), or `is None` comparisons.
+    pub(crate) fn maybe_record_unawaited_coroutine_in_bool_test(&mut self, expr: &Expr) {
+        let Some(caller) = self.locals.current_fn else {
+            return;
+        };
+        if self.depths.dead > 0
+            || self.in_lambda
+            || self.depths.off_loop_thread > 0
+            || self.function(caller).is_installed_third_party()
+        {
+            return;
+        }
+        match expr {
+            Expr::Call(call) => {
+                if self.call_returns_proven_coroutine(call) {
+                    self.push_async_protocol_edge(
+                        caller,
+                        expr,
+                        CallKind::Call,
+                        AntiPatternSite::UnawaitedCoroutine,
+                    );
+                }
+            }
+            Expr::BoolOp(b) => {
+                for (idx, v) in b.values.iter().enumerate() {
+                    if idx > 0 {
+                        self.depths.branch += 1;
+                    }
+                    self.maybe_record_unawaited_coroutine_in_bool_test(v);
+                    if idx > 0 {
+                        self.depths.branch -= 1;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Record `unawaited-coroutine` when `bool(coro())` converts a direct
+    /// proven coroutine call to a boolean.
+    pub(crate) fn maybe_record_unawaited_coroutine_in_bool_call(&mut self, call: &ast::ExprCall) {
+        let Some(caller) = self.locals.current_fn else {
+            return;
+        };
+        if self.depths.dead > 0
+            || self.in_lambda
+            || self.depths.off_loop_thread > 0
+            || self.function(caller).is_installed_third_party()
+        {
+            return;
+        }
+        if call.arguments.args.len() == 1
+            && call.arguments.keywords.is_empty()
+            && self.external_qualname(&call.func).as_deref() == Some("builtins.bool")
+        {
+            self.maybe_record_unawaited_coroutine_in_bool_test(&call.arguments.args[0]);
+        }
+    }
+
+    /// Record `unawaited-coroutine` for `x in coro()` / `x not in coro()`
+    /// membership tests on a direct proven coroutine call (raises `TypeError`
+    /// at runtime because coroutine objects are not iterable).
+    pub(crate) fn maybe_record_unawaited_coroutine_in_compare(&mut self, cmp: &ast::ExprCompare) {
+        let Some(caller) = self.locals.current_fn else {
+            return;
+        };
+        if self.depths.dead > 0
+            || self.in_lambda
+            || self.depths.off_loop_thread > 0
+            || self.function(caller).is_installed_third_party()
+        {
+            return;
+        }
+        for (op, rhs) in cmp.ops.iter().zip(cmp.comparators().iter()) {
+            if matches!(op, ast::CmpOp::In | ast::CmpOp::NotIn)
+                && let Expr::Call(call) = rhs
+                && self.call_returns_proven_coroutine(call)
+            {
+                self.push_async_protocol_edge(
+                    caller,
+                    rhs,
+                    CallKind::Call,
+                    AntiPatternSite::UnawaitedCoroutine,
+                );
+            }
+        }
+    }
+
     /// Unwrapped `async def`s; iteration additionally requires generator bodies.
     pub(in crate::extract::collector) fn callee_is_unwrapped_async_def(
         &self,

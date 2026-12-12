@@ -394,6 +394,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             self.consuming_generator = false;
             self.visit_expr(&comp.target);
             for test in &comp.ifs {
+                self.maybe_record_unawaited_coroutine_in_bool_test(test);
                 self.visit_expr(test);
             }
         }

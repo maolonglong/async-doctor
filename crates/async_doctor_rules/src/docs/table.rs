@@ -320,15 +320,17 @@ event loop and then passes its non-callable return value to the worker, raising\
         kind: RuleKind::Protocol,
         actionability: Actionability::ReportOnly,
         title: "Unawaited coroutine object",
-        summary: "A coroutine is discarded or used directly as an iteration/context protocol without awaiting its result.",
+        summary: "A coroutine is discarded, tested for truthiness, or used as an iteration/membership/context protocol without awaiting it.",
         body: "\
-Calling an `async def` coroutine function as a standalone statement only constructs\n\
-a coroutine object and immediately drops it. The body never executes, and Python\n\
-emits `RuntimeWarning: coroutine '...' was never awaited` when garbage-collected.\n\
-Using that object directly in a loop, comprehension, or `with` raises `TypeError`.\n\
-`async for` / `async with` do not implicitly await a coroutine to obtain an\n\
-iterable or context manager. The diagnostic does not establish the intended\n\
-scheduling or resource lifetime.",
+Calling an `async def` coroutine function as a standalone statement, inside a\n\
+boolean test (`if coro():`, `while coro():`, `not coro()`, `bool(coro())`,\n\
+`assert coro()`), or as the container of `in`/`not in`, a loop, comprehension,\n\
+or `with` statement constructs a coroutine without awaiting it. Bare calls and\n\
+truthiness checks never execute the body (coroutine objects are always truthy\n\
+and emit `RuntimeWarning: coroutine '...' was never awaited`); membership and\n\
+iteration/context protocol uses raise `TypeError`. `async for` / `async with`\n\
+do not implicitly await a coroutine to obtain an iterable or context manager.\n\
+The diagnostic does not establish the intended scheduling or resource lifetime.",
         fix: "",
         check: "\
 - The discarded object is the coroutine from the resolved `async def`.\n\

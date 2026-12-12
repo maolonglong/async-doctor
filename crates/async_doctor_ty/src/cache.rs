@@ -103,7 +103,10 @@ use serde::{Deserialize, Serialize};
 /// branch findings instead of conditional candidates; `unawaited-coroutine`
 /// strips only `DynamicType::Unknown` from explicitly-annotated `self.<attr>`
 /// unions on classes with unresolved external bases.
-pub const CACHE_SCHEMA_VERSION: u32 = 41;
+/// v42: `unawaited-coroutine` also catches direct coroutine calls used in
+/// boolean truthiness checks (`if`/`while`/`not`/`bool()`/`assert`/ternary/
+/// comprehension filter) and `in`/`not in` membership tests.
+pub const CACHE_SCHEMA_VERSION: u32 = 42;
 
 /// Tool version embedded in the cache path (from this crate's Cargo.toml).
 pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");

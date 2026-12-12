@@ -475,3 +475,137 @@ class Events(AsyncEventHandler):
         report.findings
     );
 }
+
+#[test]
+fn unawaited_coroutine_in_bool_tests_and_membership_respects_guards() {
+    let dir = temp_project(&[(
+        "app.py",
+        r#"from typing import Any
+
+
+async def is_ready() -> bool:
+    return True
+
+
+async def get_tags() -> list[str]:
+    return ["a"]
+
+
+def sync_check() -> bool:
+    return True
+
+
+async def bad_if() -> None:
+    if is_ready():
+        pass
+
+
+async def bad_if_not() -> None:
+    if not is_ready():
+        pass
+
+
+async def bad_and_rhs(flag: bool) -> None:
+    if flag and is_ready():
+        pass
+
+
+async def bad_and_not_rhs(flag: bool) -> None:
+    if flag and not is_ready():
+        pass
+
+
+async def bad_while() -> None:
+    while is_ready():
+        break
+
+
+async def bad_assert() -> None:
+    assert is_ready()
+
+
+async def bad_bool_call() -> bool:
+    return bool(is_ready())
+
+
+async def bad_if_bool_call() -> None:
+    if bool(is_ready()):
+        pass
+
+
+async def bad_ternary() -> int:
+    return 1 if is_ready() else 0
+
+
+async def bad_comp_filter(xs: list[int]) -> list[int]:
+    return [x for x in xs if is_ready()]
+
+
+async def bad_membership() -> bool:
+    return "ALL" not in get_tags()
+
+
+async def clean_controls(flag: bool, fallback: Any) -> Any:
+    if await is_ready():
+        pass
+    if "ALL" not in await get_tags():
+        pass
+    if sync_check():
+        pass
+    if is_ready() is not None:
+        pass
+    if (c := is_ready()):
+        await c
+    pending = is_ready()
+    if pending:
+        await pending
+    chosen = fallback or is_ready()
+    await chosen
+    if False:
+        if is_ready():
+            pass
+    return True
+"#,
+    )]);
+
+    let report = scan_path(&dir).unwrap();
+    let _ = fs::remove_dir_all(&dir);
+
+    let mut counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for f in &report.findings {
+        if f.rule == "unawaited-coroutine" {
+            *counts.entry(f.entry.name.as_str()).or_insert(0) += 1;
+        }
+    }
+    let expected: std::collections::BTreeMap<&str, usize> = [
+        ("bad_and_not_rhs", 1),
+        ("bad_and_rhs", 1),
+        ("bad_assert", 1),
+        ("bad_bool_call", 1),
+        ("bad_comp_filter", 1),
+        ("bad_if", 1),
+        ("bad_if_bool_call", 1),
+        ("bad_if_not", 1),
+        ("bad_membership", 1),
+        ("bad_ternary", 1),
+        ("bad_while", 1),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(
+        counts, expected,
+        "each boolean/membership coroutine test must emit exactly 1 finding and controls must stay clean: {:?}",
+        report.findings
+    );
+    // Verify `if flag and is_ready():` marks RHS as async-branch.
+    let and_rhs = report
+        .findings
+        .iter()
+        .find(|f| f.entry.name == "bad_and_rhs")
+        .unwrap();
+    assert!(
+        and_rhs.conditions.iter().any(|c| c == "async-branch"),
+        "short-circuit RHS coroutine test should be async-branch: {:?}",
+        and_rhs.conditions
+    );
+}

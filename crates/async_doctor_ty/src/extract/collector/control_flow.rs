@@ -391,6 +391,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         if dead {
             self.depths.dead += 1;
         } else {
+            self.maybe_record_unawaited_coroutine_in_bool_test(&if_stmt.test);
             self.visit_expr(&if_stmt.test);
         }
         let after_test_proofs = self.locals.future_done_receivers.clone();
@@ -510,6 +511,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             if elif_dead {
                 self.depths.dead += 1;
             } else if let Some(test) = &clause.test {
+                self.maybe_record_unawaited_coroutine_in_bool_test(test);
                 self.visit_expr(test);
                 remaining_future_proofs = self.locals.future_done_receivers.clone();
                 remaining_future_proofs.extend(self.futures_proven_done_in_test(test, false));

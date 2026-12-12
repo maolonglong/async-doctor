@@ -373,13 +373,16 @@ it causes both an event-loop stall and a runtime `TypeError`.
 
 ## unawaited-coroutine
 
-A proven coroutine object is discarded by a bare call statement, or used
-directly as the iterable/context manager of a sync or async loop,
-comprehension, or `with` statement. Discarding it leaves the body unexecuted
-(`RuntimeWarning: coroutine '...' was never awaited`); protocol use raises
-`TypeError`. `async for` and `async with` do not implicitly await a coroutine
-to obtain its result. Excludes async generators (`yield`),
-`@asynccontextmanager`, and custom decorators that may alter call semantics.
+A proven coroutine object is discarded by a bare call statement, tested for
+boolean truthiness (`if`/`elif`/`while`/`not`/`bool()`/`assert`/ternary/filter),
+or used directly in `in`/`not in` membership or as the iterable/context manager
+of a sync or async loop, comprehension, or `with` statement. Bare calls and
+truthiness checks never execute the body (coroutines are always truthy and emit
+`RuntimeWarning: coroutine '...' was never awaited`); membership and protocol
+uses raise `TypeError`. `async for` and `async with` do not implicitly await a
+coroutine to obtain its result. Excludes variables, walrus bindings, `is None`
+checks, async generators (`yield`), `@asynccontextmanager`, and custom
+decorators that may alter call semantics.
 
 ## dangling-task
 

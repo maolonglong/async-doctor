@@ -133,6 +133,7 @@ impl<'a, 'db> Visitor<'a> for CallCollector<'a, 'db> {
                 self.invalidate_future_writes_in_body(&while_stmt.body);
                 self.invalidate_local_guard_writes_in_body(&while_stmt.body);
                 self.depths.loop_ += 1;
+                self.maybe_record_unawaited_coroutine_in_bool_test(&while_stmt.test);
                 self.visit_expr(&while_stmt.test);
                 self.visit_body_seq(&while_stmt.body);
                 self.depths.loop_ -= 1;
@@ -172,6 +173,10 @@ impl<'a, 'db> Visitor<'a> for CallCollector<'a, 'db> {
                     self.maybe_record_unawaited_coroutine(expr_stmt);
                 }
             }
+            Stmt::Assert(assert_stmt) => {
+                self.maybe_record_unawaited_coroutine_in_bool_test(&assert_stmt.test);
+                walk_stmt(self, stmt);
+            }
             other => walk_stmt(self, other),
         }
     }
@@ -210,8 +215,17 @@ impl<'a, 'db> Visitor<'a> for CallCollector<'a, 'db> {
                 }
             }
             Expr::Call(call) => {
+                self.maybe_record_unawaited_coroutine_in_bool_call(call);
                 let hint = self.handle_call(call, false);
                 self.walk_call_children(call, hint);
+            }
+            Expr::UnaryOp(u) if matches!(u.op, ast::UnaryOp::Not) => {
+                self.maybe_record_unawaited_coroutine_in_bool_test(&u.operand);
+                walk_expr(self, expr);
+            }
+            Expr::Compare(cmp) => {
+                self.maybe_record_unawaited_coroutine_in_compare(cmp);
+                walk_expr(self, expr);
             }
             // Continue `and` on true and `or` on false; every short-circuit
             // exit participates in the join so receiver writes cannot disappear.
@@ -247,6 +261,7 @@ impl<'a, 'db> Visitor<'a> for CallCollector<'a, 'db> {
             Expr::If(ifexp) => {
                 let dead = self.is_dead_branch_test(&ifexp.test);
                 let always = self.is_always_truthy(&ifexp.test);
+                self.maybe_record_unawaited_coroutine_in_bool_test(&ifexp.test);
                 self.visit_expr(&ifexp.test);
                 let before = self.locals.future_done_receivers.clone();
                 let before_guards = self.local_guards();
