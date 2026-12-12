@@ -29,7 +29,8 @@ env:
 jobs:
   test:
     name: Test & docs gate
-    runs-on: ubuntu-latest
+    # setup-python has no CPython 3.9 build for Ubuntu 26.04.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
         with:
@@ -42,8 +43,6 @@ jobs:
         with:
           shared-key: release-test
           save-if: false
-      - name: Run workspace tests (includes repo invariants)
-        run: cargo test --workspace
       - uses: actions/setup-python@v6
         with:
           python-version: |
@@ -53,6 +52,8 @@ jobs:
             3.12
             3.13
             3.14
+      - name: Run workspace tests (includes repo invariants)
+        run: cargo test --workspace
       - name: Check offline repairs and runtime callbacks across supported Python versions
         run: |
           for py in python3.{9..14}; do

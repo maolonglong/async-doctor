@@ -139,7 +139,8 @@ jobs:
   pr-replay:
     name: Replay pinned Python repairs
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    # CPython 3.13.5 is pinned to the baseline and unavailable on Ubuntu 26.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
       contents: read
