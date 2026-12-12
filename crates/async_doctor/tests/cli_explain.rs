@@ -708,6 +708,9 @@ fn round3_cli_explain_reasons_why_fixes_and_grouped_text_clarity() {
             "#short-lock",
             "candidate:metadata",
             "advice:dangling-task",
+            "unresolved-import",
+            "dynamic-callable",
+            "dynamic-callback",
             "--format",
             "json",
         ])
@@ -727,6 +730,8 @@ fn round3_cli_explain_reasons_why_fixes_and_grouped_text_clarity() {
         .filter_map(|r| r["reason"].as_str())
         .collect();
     assert!(reason_ids.contains(&"short-lock") && reason_ids.contains(&"metadata"));
+    assert!(reason_ids.contains(&"dynamic-callable") && reason_ids.contains(&"dynamic-callback"));
+    assert_eq!(combo_json["rules"][1]["id"], "unresolved-import");
 
     // Updated docs mention select.select / imaplib (blocking-socket) and to_thread vs ProcessPoolExecutor (slow-kdf).
     let exp_docs = bin()

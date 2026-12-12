@@ -19,6 +19,7 @@ TTYs; compact single-line JSON when stdout is piped or redirected). See
 | `hiddenUnresolvedCandidates` / `omittedNonProductionEntries` / `fileCount` / `asyncEntryCount` / `omittedFindings` / `omittedCandidates` / `omittedAdvice` | always emitted, including `0` — the `omitted*` trio counts entries cut by `--max-findings` (0 without the flag) |
 | `id` | stable sha256 (16-byte hex) of **rule + entry qualname + sink qualname + chain qualnames + occurrence**; **not** file/line/column |
 | `rule` | e.g. `blocking-sleep`, `blocking-http` |
+| `reason` | candidates only. `async-doctor explain` lists accepted IDs, including `dynamic-callable` and `dynamic-callback`. For `unresolved-import`, the reason is descriptive text; pass only the rule ID. |
 | `category` | advice only; `performance` or `correctness`, informational and unchanged by the presence or absence of a repair hint |
 | `entry` | async def location + label (`route` / `lifecycle` / `task` / `async_def`) |
 | `chain[]` | shortest evidence chain (`file`, `line`, `text`) |

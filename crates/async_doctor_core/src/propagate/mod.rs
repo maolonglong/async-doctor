@@ -234,8 +234,8 @@ fn analyze_materialized(
                 fix_group_id: fix_group_id(unresolved_import_rule, &sink_key),
             },
             why: format!("async-doctor why {}:{}", imp.file, imp.line),
-            docs_anchor: "#unresolved-call".into(),
-            docs_url: "https://github.com/maolonglong/async-doctor/blob/main/docs/rules.md#unresolved-call".into(),
+            docs_anchor: "#unresolved-import".into(),
+            docs_url: "https://github.com/maolonglong/async-doctor/blob/main/docs/rules.md#unresolved-import".into(),
         });
     }
 
@@ -287,8 +287,8 @@ fn analyze_materialized(
                     fix_group_id: fix_group_id(unresolved_import_rule, sink_key),
                 },
                 why: String::new(),
-                docs_anchor: "#unresolved-call".into(),
-                docs_url: "https://github.com/maolonglong/async-doctor/blob/main/docs/rules.md#unresolved-call".into(),
+                docs_anchor: "#unresolved-import".into(),
+                docs_url: "https://github.com/maolonglong/async-doctor/blob/main/docs/rules.md#unresolved-import".into(),
             });
         }
     }

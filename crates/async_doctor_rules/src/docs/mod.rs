@@ -316,6 +316,20 @@ pub static CANDIDATE_REASON_DOCS: &[CandidateReasonDoc] = &[
         body: "Reported as a candidate (omitted from exit status) because static analysis does not prove the configured cost factor. For GIL-releasing C/OpenSSL KDFs (`hashlib.pbkdf2_hmac`, `hashlib.scrypt`, `bcrypt`, `argon2`), `await asyncio.to_thread(...)` unblocks the event loop for typical auth traffic; move to a `ProcessPoolExecutor` or worker queue when CPU contention saturates threads or when pure-Python hashing holds the GIL.",
     },
     CandidateReasonDoc {
+        reason: "dynamic-callable",
+        title: "Callable without a known implementation",
+        rules: &["unresolved-call"],
+        summary: "The type describes how to call this object, but does not identify its implementation.",
+        body: "Trace the value back to its assignment or factory. Check the concrete implementation used on the affected path before deciding whether the call blocks.",
+    },
+    CandidateReasonDoc {
+        reason: "dynamic-callback",
+        title: "Callback parameter without a resolved target",
+        rules: &["unresolved-call"],
+        summary: "A function invokes a parameter without a known callback at this site.",
+        body: "Inspect which callback each caller passes and where it runs. A synchronous callback can be safe on a worker and block on the event loop.",
+    },
+    CandidateReasonDoc {
         reason: "unresolved",
         title: "Unresolved dynamic call target",
         rules: &["unresolved-call"],

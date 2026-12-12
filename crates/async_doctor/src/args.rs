@@ -119,7 +119,7 @@ pub struct Cli {
     #[arg(long)]
     pub include_non_production: bool,
 
-    /// Include `reason=unresolved` candidates in the report (hidden by default).
+    /// Include unresolved dynamic calls and project imports (hidden by default).
     #[arg(long)]
     pub show_unresolved: bool,
 
@@ -221,7 +221,7 @@ impl Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
-    /// Print one or more rules' or candidate reasons' explanation, evidence boundary, pre-edit checks, and Do-not guardrails; list all rules and candidate reasons when no id is given.
+    /// Explain rules and candidate reasons, or list them when no ID is given.
     Explain {
         /// Rule ids, docs anchors, badge labels, or candidate reasons (`blocking-sleep`, `#blocking-sleep`, `candidate:blocking-cpu`, `short-lock`, `cheap-path-op`).
         rules: Vec<String>,

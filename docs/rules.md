@@ -271,9 +271,15 @@ parameters vary by caller, they report strictly as candidates.
 
 ## unresolved-call
 
-Dynamic dispatch that could not be proven. Candidates only — never fails the
-exit code by itself. Inspect the target and its types; an unresolved call is
-not proof of blocking IO.
+Use `--show-unresolved` to inspect dynamic calls. Trace `dynamic-callable` to
+the assigned implementation and `dynamic-callback` to the argument supplied
+by the caller. An unresolved target does not prove blocking IO.
+
+## unresolved-import
+
+Check the scan root and `--python`. Missing project imports appear with
+`--show-unresolved`; missing third-party modules appear in `locationLessCandidates`.
+Both indicate coverage gaps, even when `complete` is true.
 
 ## offload-has-async-twin
 
