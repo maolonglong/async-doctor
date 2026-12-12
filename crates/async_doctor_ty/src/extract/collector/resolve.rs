@@ -17,18 +17,6 @@ use ty_python_core::scope::NodeWithScopeKind;
 use ty_python_core::use_def_map;
 use ty_python_semantic::types::{Type, TypeDefinition};
 
-fn is_get_event_loop_qual(qualname: &str) -> bool {
-    matches!(
-        qualname,
-        "asyncio.get_running_loop"
-            | "asyncio.get_event_loop"
-            | "asyncio.events.get_running_loop"
-            | "asyncio.events.get_event_loop"
-            | "asyncio.runners.get_running_loop"
-    ) || qualname.ends_with(".get_running_loop")
-        || qualname.ends_with(".get_event_loop")
-}
-
 fn is_nested_event_loop_qual_ty(qualname: &str) -> bool {
     matches!(
         qualname,
@@ -142,12 +130,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
 
         let key = match &callee {
             CalleeRef::Project(id) => format!("P{}", id.0),
-            CalleeRef::External { qualname } => {
-                if is_get_event_loop_qual(qualname) {
-                    self.depths.try_saw_get_loop = true;
-                }
-                external_occurrence_key(qualname)
-            }
+            CalleeRef::External { qualname } => external_occurrence_key(qualname),
             CalleeRef::Unresolved { reason } => format!("U{reason}"),
             CalleeRef::Offload(k) => format!("O{}", k.as_str()),
             CalleeRef::ParamInvoke { index } => format!("I{index}"),

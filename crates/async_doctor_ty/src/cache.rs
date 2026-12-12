@@ -125,7 +125,8 @@ use serde::{Deserialize, Serialize};
 /// v52: count indexed first-party files even when they define no functions.
 /// v53: include unresolved callback parameters in the default hidden count.
 /// v54: disambiguate unresolved calls at distinct sites with the same reason.
-pub const CACHE_SCHEMA_VERSION: u32 = 54;
+/// v55: require a standalone asyncio loop probe for RuntimeError guards.
+pub const CACHE_SCHEMA_VERSION: u32 = 55;
 
 /// Tool version embedded in the cache path (from this crate's Cargo.toml).
 pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");

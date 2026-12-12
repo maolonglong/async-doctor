@@ -13,6 +13,37 @@ use ty_python_core::definition::DefinitionKind;
 use super::CallCollector;
 
 impl<'a, 'db> CallCollector<'a, 'db> {
+    /// A RuntimeError from another operation says nothing about loop state.
+    pub(super) fn only_loop_probe(&self, body: &[Stmt]) -> bool {
+        let value = match body {
+            [Stmt::Expr(s)] => Some(&*s.value),
+            [Stmt::Return(s)] => s.value.as_deref(),
+            [Stmt::Assign(s)] if matches!(s.targets.as_slice(), [Expr::Name(_)]) => Some(&*s.value),
+            [Stmt::AnnAssign(s)] if matches!(&*s.target, Expr::Name(_)) => s.value.as_deref(),
+            _ => None,
+        };
+        let Some(Expr::Call(call)) = value else {
+            return false;
+        };
+        if !call.arguments.args.is_empty() || !call.arguments.keywords.is_empty() {
+            return false;
+        }
+        let [Some(target)] = *self.resolved_defs_cached(&call.func).as_slice() else {
+            return false;
+        };
+        matches!(
+            self.qualname_from_def(target).as_deref(),
+            Some(
+                "_asyncio.get_running_loop"
+                    | "asyncio.get_running_loop"
+                    | "asyncio.events.get_running_loop"
+                    | "_asyncio.get_event_loop"
+                    | "asyncio.get_event_loop"
+                    | "asyncio.events.get_event_loop"
+            )
+        )
+    }
+
     /// A fallback after `loop = probe(); if loop is not None: return` cannot
     /// run on the asyncio loop if the probe returns get_running_loop() directly.
     /// Resolve both calls: neither the local nor the helper name is evidence.

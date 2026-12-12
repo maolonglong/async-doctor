@@ -6,6 +6,55 @@ use super::helpers::{fixtures_dir, temp_project};
 use crate::scan_path;
 
 #[test]
+fn nested_run_is_guarded_only_when_the_loop_probe_is_the_only_failure_source() {
+    let dir = temp_project(&[(
+        "app.py",
+        r#"
+import asyncio
+from asyncio import get_running_loop as probe
+
+async def safe():
+    try:
+        loop = probe()
+    except RuntimeError:
+        asyncio.run(asyncio.sleep(0))
+
+async def later_failure():
+    try:
+        asyncio.get_running_loop()
+        raise RuntimeError('other failure')
+    except RuntimeError:
+        asyncio.run(asyncio.sleep(0))
+
+async def wrapped():
+    try:
+        raise RuntimeError(asyncio.get_running_loop())
+    except RuntimeError:
+        asyncio.run(asyncio.sleep(0))
+
+async def unrelated():
+    def get_running_loop(): raise RuntimeError()
+    try:
+        get_running_loop()
+    except RuntimeError:
+        asyncio.run(asyncio.sleep(0))
+"#,
+    )]);
+    let report = scan_path(&dir).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+    let entries: BTreeSet<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule == "nested-event-loop")
+        .map(|f| f.entry.name.as_str())
+        .collect();
+    assert_eq!(
+        entries,
+        BTreeSet::from(["later_failure", "wrapped", "unrelated"])
+    );
+}
+
+#[test]
 fn coroutine_protocol_use_diagnoses_without_an_async_protocol_rewrite() {
     let report = scan_path(&fixtures_dir().join("python_execution")).unwrap();
     for name in [

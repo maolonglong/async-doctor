@@ -130,7 +130,6 @@ pub(super) struct ControlDepths {
     pub(super) cache_miss: u32,
     pub(super) no_running_loop: u32,
     pub(super) off_loop_thread: u32,
-    pub(super) try_saw_get_loop: bool,
 }
 
 /// Name bindings visible from enclosing module scope into functions (cloned on

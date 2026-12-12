@@ -18,8 +18,6 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         // Any try/except/else path is guarded — not unconditional.
         // A pure `try: ... finally: ...` (no `except` handlers) runs its body
         // unconditionally on entry, so keep the enclosing branch depth.
-        let prev_saw = self.depths.try_saw_get_loop;
-        self.depths.try_saw_get_loop = false;
         let has_handlers = !try_stmt.handlers.is_empty();
         if has_handlers {
             self.depths.branch += 1;
@@ -27,7 +25,6 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         self.visit_body_seq(&try_stmt.body);
         let normal = self.locals.future_done_receivers.clone();
         let normal_guards = self.local_guards();
-        let saw_get_loop = self.depths.try_saw_get_loop;
         if has_handlers {
             self.depths.branch -= 1;
         }
@@ -44,7 +41,8 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 self.invalidate_future_done_receiver(name.as_str());
                 self.drop_local_guard(name.as_str());
             }
-            let runtime_error = saw_get_loop && except_is_runtime_error(h.type_.as_deref());
+            let runtime_error =
+                except_is_runtime_error(h.type_.as_deref()) && self.only_loop_probe(&try_stmt.body);
             self.depths.branch += 1;
             if runtime_error {
                 self.depths.no_running_loop += 1;
@@ -59,7 +57,6 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 guard_continuations.push(self.local_guards());
             }
         }
-        self.depths.try_saw_get_loop = prev_saw;
         self.locals.future_done_receivers = normal;
         self.restore_local_guards(normal_guards);
         self.depths.branch += 1;
