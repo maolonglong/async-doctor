@@ -30,6 +30,37 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 #[test]
+fn why_keeps_the_scan_root_symlink_from_its_parent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let link = tmp.path().join("link");
+    #[cfg(unix)]
+    {
+        let target = tmp.path().join("real_project");
+        std::fs::create_dir(&target).unwrap();
+        std::os::unix::fs::symlink(target, &link).unwrap();
+    }
+    #[cfg(not(unix))]
+    std::fs::create_dir(&link).unwrap();
+    std::fs::write(
+        link.join("app.py"),
+        "import time\nasync def h(): time.sleep(1)\n",
+    )
+    .unwrap();
+
+    let out = bin()
+        .current_dir(tmp.path())
+        .arg("--json")
+        .arg(link)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{:?}", out);
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let why = report["findings"][0]["why"].as_str().unwrap();
+    let mut args = why.split_whitespace().skip_while(|arg| *arg != "--path");
+    assert_eq!(args.nth(1), Some("link"), "{why}");
+}
+
+#[test]
 fn explain_blocking_sleep_describes_problem_without_prescribing_a_repair() {
     let out = bin()
         .args(["explain", "blocking-sleep"])

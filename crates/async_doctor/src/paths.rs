@@ -269,32 +269,6 @@ mod tests {
     }
 
     #[test]
-    fn cli_path_arg_symlink_leaf_from_parent_cwd() {
-        let tmp = tempfile::tempdir().unwrap();
-        let target = tmp.path().join("real_project");
-        std::fs::create_dir_all(&target).unwrap();
-        std::fs::write(target.join("app.py"), "async def h():\n    return 1\n").unwrap();
-        let link = tmp.path().join("link");
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&target, &link).unwrap();
-        #[cfg(not(unix))]
-        {
-            // No symlink privilege required: just check absolute under parent.
-            std::fs::create_dir_all(&link).unwrap();
-            std::fs::write(link.join("app.py"), "async def h():\n    return 1\n").unwrap();
-        }
-
-        let prev = std::env::current_dir().unwrap();
-        std::env::set_current_dir(tmp.path()).unwrap();
-        let arg = cli_path_arg(&std::path::absolute(&link).unwrap());
-        std::env::set_current_dir(&prev).unwrap();
-        assert_eq!(
-            arg, "link",
-            "from the symlink parent, why --path should be the leaf name, got {arg}"
-        );
-    }
-
-    #[test]
     fn display_fs_path_keeps_venv_python_symlink() {
         let tmp = tempfile::tempdir().unwrap();
         let venv_bin = tmp.path().join("bin");
