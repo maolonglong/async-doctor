@@ -58,6 +58,9 @@ jobs:
       - name: Python script regressions
         run: python3 -m unittest discover -s scripts/tests -v
 
+      - name: Check paired async repairs offline
+        run: python3 scripts/pr_corpus.py --check-fixtures --binary target/debug/async-doctor
+
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 

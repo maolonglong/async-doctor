@@ -2,6 +2,8 @@
 
 [The manifest](async-prs.jsonl) contains **141 merged PRs from 130 repositories**, dated September 2019 through December 2025. Each row points to one changed production Python call or context/iteration expression in the same `async def` before and after the fix. Use it to ask whether a particular diagnostic distinguishes the two versions. It is not a list of 141 findings or 141 reproduced runtime failures.
 
+Keep this development corpus separate from the [2026 holdout and offline regression suite](holdout.md). The selection and historical smoke results describe development PRs alone.
+
 | Repair in the merged code | PRs | What the pair distinguishes |
 | --- | ---: | --- |
 | Await an existing call | 74 | Discarding a coroutine vs awaiting it; using an awaitable as a value is tracked separately. |

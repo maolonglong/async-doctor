@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Validate the paired PR corpus offline, or replay one pair on full source trees."""
+"""Validate paired async repairs, check local examples, or replay pinned PRs."""
 
 import argparse
 import ast
 from collections import Counter
+import csv
 from datetime import datetime
+import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -12,12 +14,17 @@ import re
 import subprocess
 import sys
 import tempfile
+import venv
 
-from audit_compare import TIERS, load_report
+from audit_compare import IncompleteReport, TIERS, load_report
 
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "bench/async-prs.jsonl"
+HOLDOUT = ROOT / "bench/async-prs-holdout.jsonl"
+FIXTURES = ROOT / "fixtures/paired_repairs"
+EXPECTED = {'finding': ['findings'], 'candidate': ['candidates'], 'advice': ['advice'], 'negative': []}
+RULES = set(re.findall(r"^## ([a-z-]+)$", (ROOT / "docs/rules.md").read_text(), re.M))
 
 
 def sites(row):
@@ -28,11 +35,10 @@ def sites(row):
                             'before_call': control['call'], 'after_call': control['call']}
 
 
-def read_cases():
+def read_cases(manifest=MANIFEST):
     cases = {}
     seen_sites = set()
-    rules = set(re.findall(r"^## ([a-z-]+)$", (ROOT / "docs/rules.md").read_text(), re.M))
-    for number, line in enumerate(MANIFEST.read_text(encoding="utf-8").splitlines(), 1):
+    for number, line in enumerate(manifest.read_text(encoding="utf-8").splitlines(), 1):
         try:
             row = json.loads(line)
             key = row['pr'].lower()
@@ -42,14 +48,21 @@ def read_cases():
             path = PurePosixPath(row['path'])
             if path.is_absolute() or '..' in path.parts or path.suffix != '.py':
                 raise ValueError('expected repository-relative Python path')
-            if row['change'] not in {'await-call', 'async-api', 'worker'}:
+            if row['change'] not in {'await-call', 'async-api', 'worker', 'retain-task'}:
                 raise ValueError('unknown repair category')
-            if row['tier'] == 'review':
+            if row['tier'] == 'review' and manifest != HOLDOUT:
                 if row['rule'] is not None or not row['note'].strip():
                     raise ValueError('review sites need a boundary note and no target rule')
-            elif row['tier'] not in {'finding', 'candidate'} or row['rule'] not in rules:
+            elif row['tier'] not in EXPECTED or row['rule'] not in RULES:
                 raise ValueError('unknown tier or rule')
-            if 'control' in row and (row['control']['rule'] not in rules or not row['control']['note']):
+            if manifest == HOLDOUT:
+                if not re.fullmatch('[a-z][a-z0-9_]*', row['family']) or not row['note'].strip():
+                    raise ValueError('expected a repair family and rationale')
+                if not row['control']['function'].strip() or any(
+                    row['control'][side + '_line'] == row[side + '_line'] for side in ('before', 'after')
+                ):
+                    raise ValueError('expected a distinct control site')
+            if 'control' in row and (row['control']['rule'] not in RULES or not row['control']['note']):
                 raise ValueError('unchanged control needs a forbidden rule and rationale')
             for side in ('before', 'after'):
                 if not re.fullmatch('[0-9a-f]{40}', row[side]):
@@ -63,10 +76,39 @@ def read_cases():
                 raise ValueError('duplicate site, identical commits, or missing scope')
             seen_sites.add(identity)
             cases[key] = row
-        except (KeyError, TypeError, ValueError) as err:
-            raise ValueError(f'{MANIFEST}:{number}: {err}') from err
+        except (AttributeError, KeyError, TypeError, ValueError) as err:
+            raise ValueError(f'{manifest}:{number}: {err}') from err
     if not cases:
         raise ValueError('empty PR corpus')
+    return cases
+
+
+def read_holdout(development):
+    cases = read_cases(HOLDOUT)
+    repos = {key.split('#')[0] for key in development}
+    families = {row['family'] for row in development.values() if 'family' in row}
+    for key, row in cases.items():
+        repo = key.split('#')[0]
+        family = row['family']
+        if repo in repos or family in families:
+            raise ValueError(f'{key}: repeated repository or repair family {family}')
+        repos.add(repo)
+        families.add(family)
+    return cases
+
+
+def read_fixtures(holdout):
+    cases = holdout.copy()
+    families = {row['family'] for row in cases.values()}
+    if len(families) != len(cases) or families != {path.stem for path in FIXTURES.glob('*.py')}:
+        raise ValueError('expected one paired repair file per distinct family')
+    for family in sorted(families):
+        source = FIXTURES / f'{family}.py'
+        entries = [node.name for node in ast.parse(source.read_bytes()).body
+                   if isinstance(node, ast.AsyncFunctionDef)]
+        for name in ('before', 'after', 'control'):
+            if entries.count(name) != 1:
+                raise ValueError(f'{source}: expected one async def {name}')
     return cases
 
 
@@ -94,11 +136,13 @@ def check_site(row, side, source):
         if side == 'after':
             calls = [call for call in calls if isinstance(parents[call], ast.Await)]
         elif row['tier'] == 'finding':
-            calls = [call for call in calls if isinstance(parents[call], ast.Expr)]
+            calls = [call for call in calls if isinstance(parents[call], ast.Expr)
+                     or (isinstance(parents[call], ast.AsyncFor) and parents[call].iter is call)]
     if (not scopes or not isinstance(scopes[-1], ast.AsyncFunctionDef)
             or '.'.join(node.name for node in scopes) != row['function'] or not calls):
         raise ValueError(f"{row['pr']} {side}: expected {row['function']} / "
                          f"{row[side + '_call']} at {row['path']}:{line}")
+    return ast.dump(calls[0])
 
 
 def verify(row):
@@ -121,15 +165,15 @@ def verify(row):
     if (pr['mergedAt'] != row['merged_at'] or commit['oid'] != row['after']
             or commit['parents']['nodes'][0]['oid'] != row['before']):
         raise ValueError(f"{row['pr']}: merge metadata does not match")
-    for side in ('before', 'after'):
-        for _, site in sites(row):
-            check_site(site, side, data[side]['text'])
+    for name, site in sites(row):
+        before = check_site(site, 'before', data['before']['text'])
+        after = check_site(site, 'after', data['after']['text'])
+        if name == 'atControl' and 'family' in row and before != after:
+            raise ValueError(f"{row['pr']}: the control expression changed")
     print(f"{row['pr']}: verified merge, first parent and both source sites")
 
 
 def observations(row, side, report):
-    if report.get('scope', {}).get('mode') != 'full' or report['scope'].get('status') != 'analyzed':
-        raise ValueError('expected an analyzed full scan')
     line = row[side + '_line']
     return {tier: sorted({item['rule'] for item in report[tier]
                           if any(step['file'] == row['path']
@@ -143,65 +187,201 @@ def function_observations(row, report):
                           and item.get('entry', {}).get('name') == row['function']}) for tier in TIERS}
 
 
+def scan(binary, python, root, path, cache):
+    with path.open('wb') as out, path.with_suffix('.err').open('wb') as err:
+        proc = subprocess.run([binary, '--format', 'json', '--python', python, '.'],
+                              cwd=root, stdout=out, stderr=err, timeout=1200,
+                              env=dict(os.environ, XDG_CACHE_HOME=str(cache)))
+    path.with_suffix('.exit').write_text(f'{proc.returncode}\n')
+    if proc.returncode not in (0, 1):
+        raise ValueError(f'{path.stem} scanner exited {proc.returncode}')
+    report = load_report(path, strict=True)
+    if report.get('scope', {}).get('mode') != 'full' or report['scope'].get('status') != 'analyzed':
+        raise ValueError('expected an analyzed full scan')
+    return report
+
+
 def replay(row, binary, python, output):
     repo = row['pr'].split('#')[0]
     output.mkdir(parents=True, exist_ok=False)
+    pair = {}
     with tempfile.TemporaryDirectory(dir=output) as tmp:
         checkout = Path(tmp) / 'checkout'
         subprocess.run(['git', 'init', '-q', checkout], check=True)
         git = ['git', '-C', str(checkout)]
-        subprocess.run([*git, 'fetch', '-q', '--depth=2', f'https://github.com/{repo}.git',
-                        row['after']], check=True)
+        subprocess.run([*git, 'fetch', '-q', '--no-tags', '--depth=2', f'https://github.com/{repo}.git',
+                        row['after']], check=True, timeout=180, env=dict(os.environ, GIT_TERMINAL_PROMPT='0'))
         parent = subprocess.check_output([*git, 'rev-parse', row['after'] + '^1'], text=True).strip()
         if parent != row['before']:
             raise ValueError('before is not the first parent of after')
         for side in ('before', 'after'):
-            subprocess.run([*git, 'checkout', '-q', '--detach', row[side]], check=True)
+            subprocess.run([*git, 'checkout', '-q', '--detach', row[side]], check=True, timeout=180,
+                           env=dict(os.environ, GIT_LFS_SKIP_SMUDGE='1'))
             source = (checkout / row['path']).read_bytes()
             for _, site in sites(row):
                 check_site(site, side, source)
-            path = output / f'{side}.json'
-            with path.open('wb') as out, (output / f'{side}.err').open('wb') as err:
-                proc = subprocess.run([binary, '--format', 'json', '--python', python, '.'],
-                                      cwd=checkout, stdout=out, stderr=err,
-                                      env=dict(os.environ, XDG_CACHE_HOME=str(Path(tmp) / (side + '-cache'))))
-            (output / f'{side}.exit').write_text(f'{proc.returncode}\n')
-            if proc.returncode not in (0, 1):
-                raise ValueError(f'{side} scanner exited {proc.returncode}')
-            report = load_report(path, strict=True)
-            print(json.dumps({'pr': row['pr'], 'side': side, 'commit': row[side],
-                              'toolVersion': report['toolVersion'], 'targetRule': row['rule'], 'tier': row['tier'],
-                              **{name: observations(site, side, report) for name, site in sites(row)},
-                              'inFunction': function_observations(row, report),
-                              'environment': report['environment']}, ensure_ascii=False))
+            try:
+                report = scan(binary, python, checkout, output / f'{side}.json', Path(tmp) / (side + '-cache'))
+            except IncompleteReport as err:
+                # Keep the other side observable even when this checkout contains templates.
+                pair[side] = {'pr': row['pr'], 'side': side, 'commit': row[side],
+                              'unmeasured': 'incomplete', 'skipped': err.skipped}
+                continue
+            pair[side] = {'pr': row['pr'], 'side': side, 'commit': row[side],
+                          'toolVersion': report['toolVersion'], 'targetRule': row['rule'], 'tier': row['tier'],
+                          **{name: observations(site, side, report) for name, site in sites(row)},
+                          'inFunction': function_observations(row, report),
+                          'environment': report['environment']}
+            # Discovery honors ignore patterns even for files tracked by Git.
+            ignored = subprocess.run([*git, 'check-ignore', '--no-index', '-q', '--', row['path']])
+            if ignored.returncode != 1:
+                ignored.check_returncode()
+                pair[side]['unmeasured'] = f"Git excludes {row['path']}"
+            elif not report.get('asyncEntryCount'):
+                pair[side]['unmeasured'] = 'no analyzed async entries'
+            elif row['path'] in report['environment'].get('limitedInferenceFiles', []):
+                pair[side]['unmeasured'] = 'limited inference in target file'
+    return pair
+
+
+def mismatches(row, pair):
+    errors = []
+    for side in ('before', 'after'):
+        if row['tier'] != 'review':
+            expected = EXPECTED[row['tier']] if side == 'before' else []
+            actual = [tier for tier in TIERS if row['rule'] in pair[side]['atSite'][tier]]
+            if actual != expected:
+                errors.append(f"{side} {row['rule']}: expected {expected}, got {actual}")
+        if 'control' not in row:
+            continue
+        forbidden = row['control']['rule']
+        for tier in TIERS:
+            if forbidden in pair[side]['atControl'][tier]:
+                errors.append(f'{side} control: unexpected {forbidden} in {tier}')
+    return errors
+
+
+def check_fixtures(cases, binary):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        venv.create(root / 'env', with_pip=False)
+        report = scan(binary, root / 'env', FIXTURES, root / 'fixtures.json', root / 'cache')
+    if (report.get('fileCount') != len(cases) or report.get('asyncEntryCount', 0) < 3 * len(cases)
+            or report['environment'].get('limitedInferenceFiles')):
+        raise ValueError('expected every paired repair file and its three async entries')
+    failed = 0
+    for row in cases.values():
+        path = row['family'] + '.py'
+        # These small programs have no unrelated operations. A new rule on a
+        # fixed or control entry is a regression even if the target vanished.
+        expected = {('before', tier, row['rule']) for tier in EXPECTED[row['tier']]}
+        actual = {(item['entry']['name'], tier, item['rule']) for tier in TIERS
+                  for item in report[tier] if item['entry']['file'] == path}
+        if actual != expected:
+            failed += 1
+            print(f"{path} ({row['pr']}): missing {sorted(expected - actual)}, "
+                  f"unexpected {sorted(actual - expected)}", file=sys.stderr)
+    print(f'{len(cases) - failed}/{len(cases)} paired fixtures matched')
+    return int(failed > 0)
+
+
+def measure(row, binary, python, output):
+    result = {k: row[k] for k in ('pr', 'tier', 'rule', 'family') if k in row}
+    try:
+        pair = replay(row, binary, python, output)
+    except (OSError, ValueError, SyntaxError, subprocess.SubprocessError) as err:
+        return dict(result, status='unmeasured', errors=[str(err)])
+    excluded = [f"{side}: {obs['unmeasured']}" for side, obs in pair.items() if 'unmeasured' in obs]
+    if excluded:
+        return dict(result, status='unmeasured', errors=excluded, **pair)
+    errors = mismatches(row, pair)
+    status = 'review' if row['tier'] == 'review' else 'match'
+    return dict(result, status='mismatch' if errors else status, errors=errors, **pair)
+
+
+def case_pin(row):
+    # Bind observations to the pinned revisions, anchors and labels, not prose.
+    identity = {k: v for k, v in row.items() if k not in ('title', 'note', 'merged_at')}
+    if 'control' in row:
+        identity['control'] = {k: v for k, v in row['control'].items() if k != 'note'}
+    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:12]
+
+
+def snapshot(row, result):
+    record = {'pr': row['pr'], 'pin': case_pin(row), 'status': result['status']}
+    for side in ('before', 'after'):
+        obs = result.get(side)
+        if obs is None:
+            record[side] = '!error'
+        elif 'unmeasured' in obs:
+            record[side] = '!' + obs['unmeasured']
+        else:
+            for anchor, _ in sites(row):
+                column = side if anchor == 'atSite' else f'{side}_control'
+                record[column] = ';'.join(f'{tier}:{rule}' for tier in TIERS for rule in obs[anchor][tier])
+    return record
+
+
+def replay_batch(cases, binary, python, output):
+    output.mkdir(parents=True, exist_ok=False)
+    counts = Counter()
+    with (output / 'observations.csv').open('w', encoding='utf-8', newline='') as file:
+        columns = ['pr', 'pin', 'status', 'before', 'after', 'before_control', 'after_control']
+        writer = csv.DictWriter(file, fieldnames=columns, lineterminator='\n')
+        writer.writeheader()
+        for key, row in cases.items():
+            result = measure(row, binary, python, output / row.get('family', row['pr']))
+            counts[result['status']] += 1
+            print(json.dumps(result, ensure_ascii=False), flush=True)
+            current = snapshot(row, result)
+            writer.writerow(current)
+            file.flush()
+    print(dict(counts), file=sys.stderr)
+    return 2 if counts['unmeasured'] else int(counts['mismatch'] > 0)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('pr', nargs='?', help='owner/repo#number; omit for offline validation')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('pr', nargs='?', help='owner/repo#number; omit for offline validation')
+    mode.add_argument('--check-fixtures', action='store_true', help='scan paired examples offline')
+    mode.add_argument('--holdout', action='store_true', help='replay and score all holdout PRs from GitHub')
     parser.add_argument('--verify', action='store_true', help='check GitHub metadata and source for one PR using gh')
     parser.add_argument('--binary', type=Path, default=ROOT / 'target/release/async-doctor')
     parser.add_argument('--python', type=Path, help='prepared external Python environment')
-    parser.add_argument('--out', type=Path, help='new directory for the two complete reports')
+    parser.add_argument('--out', type=Path, help='new directory for full source reports')
     args = parser.parse_args()
     cases = read_cases()
+    holdout = read_holdout(cases)
+    fixtures = read_fixtures(holdout)
+    row = (cases | holdout).get((args.pr or '').lower())
     if args.verify:
-        if not args.pr or args.pr.lower() not in cases:
+        if not row:
             parser.error('--verify requires a known PR')
-        verify(cases[args.pr.lower()])
+        verify(row)
         return
-    if args.pr is None:
+    if args.check_fixtures:
+        return check_fixtures(fixtures, args.binary.resolve(strict=True))
+    if args.pr is None and not args.holdout:
         print(f'{len(cases)} PRs; {len({k.split("#")[0] for k in cases})} repositories')
         print(dict(Counter(row['change'] for row in cases.values())))
+        print(f'{len(holdout)} holdout PRs with paired fixtures')
+        print(f'{len(fixtures)} offline pairs across {len({r["rule"] for r in fixtures.values()})} rules')
         return
-    if args.pr.lower() not in cases or not args.out or not args.python:
-        parser.error('replay requires a known PR, --out and --python')
-    replay(cases[args.pr.lower()], args.binary.resolve(strict=True),
-           args.python.absolute(), args.out.resolve())
+    if not (args.holdout or row) or not args.out or not args.python:
+        parser.error('replay requires a known PR or --holdout, --out and --python')
+    binary = args.binary.resolve(strict=True)
+    if args.holdout:
+        return replay_batch(holdout, binary, args.python.absolute(), args.out.resolve())
+    pair = replay(row, binary, args.python.absolute(), args.out.resolve())
+    for result in pair.values():
+        print(json.dumps(result, ensure_ascii=False))
+    return 2 if any('unmeasured' in result for result in pair.values()) else 0
 
 
 if __name__ == '__main__':
     try:
-        main()
-    except (OSError, ValueError, subprocess.CalledProcessError) as err:
-        sys.exit(str(err))
+        sys.exit(main())
+    except (OSError, ValueError, SyntaxError, subprocess.SubprocessError) as err:
+        print(err, file=sys.stderr)
+        sys.exit(2)

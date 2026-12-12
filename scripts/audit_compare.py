@@ -41,6 +41,12 @@ from typing import Any
 TIERS = ("findings", "candidates", "locationLessCandidates", "advice")
 
 
+class IncompleteReport(ValueError):
+    def __init__(self, path, skipped):
+        super().__init__(f"strict mode requires complete=true and empty skipped: {path}")
+        self.skipped = skipped
+
+
 def load_report(path: Path, strict: bool = False) -> dict[str, Any]:
     """Validate the envelope and comparison keys, not the entire report schema."""
     text = path.read_text(encoding="utf-8")
@@ -78,8 +84,6 @@ def load_report(path: Path, strict: bool = False) -> dict[str, Any]:
     if strict:
         if type(data.get("schemaVersion")) is not int or data["schemaVersion"] != 2:
             raise ValueError(f"strict mode requires schemaVersion 2: {path}")
-        if data.get("complete") is not True or data["skipped"]:
-            raise ValueError(f"strict mode requires complete=true and empty skipped: {path}")
         # Presence/type only; does not prove interpreter or dependency health.
         if not isinstance(data.get("environment"), dict):
             raise ValueError(f"strict mode requires an environment object: {path}")
@@ -89,6 +93,8 @@ def load_report(path: Path, strict: bool = False) -> dict[str, Any]:
         exit_path = path.parent / f"{label_from_filename(path.name)}.exit"
         if exit_path.exists() and exit_path.read_text(encoding="utf-8").strip() not in ("0", "1"):
             raise ValueError(f"unsuccessful scan recorded in {exit_path}")
+        if data.get("complete") is not True or data["skipped"]:
+            raise IncompleteReport(path, data["skipped"])
     return data
 
 

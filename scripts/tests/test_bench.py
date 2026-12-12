@@ -8,19 +8,50 @@ from pathlib import Path
 
 from script_test_support import ROOT, diagnostic, executable, report, run_script, scanner
 
+sys.path.insert(0, str(ROOT / "scripts"))
+try:
+    import pr_corpus
+finally:
+    sys.path.pop(0)
+
 
 class PRCorpusTests(unittest.TestCase):
     def test_shipped_manifest_validates_without_network_or_scanner(self):
         result = run_script(sys.executable, ROOT / "scripts/pr_corpus.py")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertGreaterEqual(int(result.stdout.split()[0]), 100)
+        self.assertIn("holdout PRs with paired fixtures", result.stdout)
+
+    def test_holdout_keeps_repositories_and_repair_families_separate(self):
+        cases = pr_corpus.read_holdout(pr_corpus.read_cases())
+        key, row = next(iter(cases.items()))
+        with self.assertRaises(ValueError):
+            pr_corpus.read_holdout({key.split("#")[0] + "#9999": {}})
+        with self.assertRaises(ValueError):
+            pr_corpus.read_holdout({"other/project#1": {"family": row["family"]}})
+
+    def test_pair_checks_exact_tier_fixed_site_and_both_controls(self):
+        row = {"tier": "candidate", "rule": "blocking-file", "control": {"rule": "dangling-task"}}
+        pair = {side: {key: {tier: [] for tier in pr_corpus.TIERS} for key in ("atSite", "atControl")}
+                for side in ("before", "after")}
+        self.assertEqual(pr_corpus.mismatches(dict(row, tier="negative"), pair), [])
+        self.assertTrue(pr_corpus.mismatches(row, pair))
+        pair["before"]["atSite"]["candidates"].append("blocking-file")
+        self.assertEqual(pr_corpus.mismatches(row, pair), [])
+        self.assertTrue(pr_corpus.mismatches(dict(row, tier="negative"), pair))
+        for side, anchor, tier, rule in (
+            ("before", "atSite", "findings", "blocking-file"),
+            ("after", "atSite", "candidates", "blocking-file"),
+            ("after", "atSite", "findings", "blocking-file"),
+            ("before", "atControl", "advice", "dangling-task"),
+            ("after", "atControl", "advice", "dangling-task"),
+        ):
+            with self.subTest(side=side, anchor=anchor, tier=tier):
+                pair[side][anchor][tier].append(rule)
+                self.assertTrue(pr_corpus.mismatches(row, pair))
+                pair[side][anchor][tier].clear()
 
     def test_check_site_accepts_with_and_for_protocol_expressions(self):
-        sys.path.insert(0, str(ROOT / "scripts"))
-        try:
-            import pr_corpus
-        finally:
-            sys.path.pop(0)
         row = {
             "pr": "o/r#1",
             "path": "a.py",
@@ -37,6 +68,13 @@ class PRCorpusTests(unittest.TestCase):
         pr_corpus.check_site(row, "after", "async def run(self):\n    async with self._lock:\n        pass\n")
         with self.assertRaises(ValueError):
             pr_corpus.check_site(row, "before", "async def run(self):\n    with self._other:\n        pass\n")
+
+        row.update(change="await-call", tier="finding", rule="unawaited-coroutine",
+                   before_call="stream", after_call="stream")
+        pr_corpus.check_site(row, "before", "async def run():\n    async for n in stream(): pass\n")
+        pr_corpus.check_site(row, "after", "async def run():\n    it = await stream()\n")
+        with self.assertRaises(ValueError):
+            pr_corpus.check_site(row, "before", "async def run():\n    it = stream()\n")
 
 
 class HarnessTests(unittest.TestCase):
