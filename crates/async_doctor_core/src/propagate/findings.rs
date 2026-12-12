@@ -10,10 +10,9 @@ use crate::id::{FindingIdParts, finding_id, fix_group_id};
 use crate::report::{Candidate, ChainStep, Entry, Finding, Fix};
 
 use super::grade::{
-    self, ClassInitIndex, EmittedSet, EmittedSitesMap, ItemSpanMap, ParamVerdict, PathToEntry,
-    chain_step_for, collect_item_spans, evaluate_param_guards, reconcile_conditions,
-    resolution_for_edge, shortest_paths_to_async_entries, unique_site_finding_id,
-    unresolved_pattern,
+    self, ClassInitIndex, EmittedSet, EmittedSitesMap, ItemSpanMap, PathToEntry, chain_step_for,
+    collect_item_spans, reconcile_conditions, resolution_for_edge, shortest_paths_to_async_entries,
+    unique_site_finding_id, unresolved_pattern,
 };
 use super::special::{special_anti_pattern_hit, special_finding_hit};
 use super::{SinkHit, SinkTable};
@@ -71,7 +70,8 @@ pub(super) fn collect_seed_diagnostics(
     let mut raw_findings: Vec<Finding> = Vec::new();
     let mut raw_candidates: Vec<Candidate> = Vec::new();
     let mut hidden_unresolved_candidates = 0u32;
-    let mut paths_cache: FxHashMap<FunctionId, Vec<PathToEntry>> = FxHashMap::default();
+    let mut paths_cache: FxHashMap<(FunctionId, &[ParamGuard]), Vec<PathToEntry>> =
+        FxHashMap::default();
     let func_full_qualnames: Vec<String> =
         facts.functions.iter().map(|f| f.full_qualname()).collect();
     let mut edge_resolutions: Vec<Option<String>> = vec![None; facts.edges.len()];
@@ -80,8 +80,8 @@ pub(super) fn collect_seed_diagnostics(
         let seed_edge = &facts.edges[seed.edge_idx];
         let seed_caller = seed_edge.caller;
         let paths = paths_cache
-            .entry(seed_caller)
-            .or_insert_with(|| shortest_paths_to_async_entries(facts, reverse, seed_caller));
+            .entry((seed_caller, &seed_edge.param_guards))
+            .or_insert_with(|| shortest_paths_to_async_entries(facts, reverse, seed_edge));
         if paths.is_empty() {
             continue;
         }
@@ -114,45 +114,14 @@ pub(super) fn collect_seed_diagnostics(
                 continue;
             }
 
-            let mut chain_steps: Vec<ChainStep> = Vec::new();
-            let mut chain_qualnames: Vec<&str> = Vec::new();
-            let mut condition_tags: Vec<ConditionTag> = Vec::new();
-            let mut edge_param_guards: Vec<(FunctionId, ParamGuard)> = Vec::new();
-            let mut third_party_edge_guards: Vec<(FunctionId, ParamGuard)> = Vec::new();
-
-            // Fast path for hidden unresolved candidates (`!options.show_unresolved`):
-            // only param-guard pruning affects `hidden_unresolved_candidates`; skip
-            // building `chain_steps`, `chain_qualnames`, `conditions`, and `unresolved_agg`.
             if matches!(&seed.kind, SeedKind::Unresolved { .. }) && !options.show_unresolved {
-                for &edge_idx in &path.edges {
-                    let e = &facts.edges[edge_idx];
-                    if !e.param_guards.is_empty() {
-                        for &g in &e.param_guards {
-                            edge_param_guards.push((e.caller, g));
-                        }
-                    }
-                }
-                if !edge_param_guards.is_empty()
-                    && evaluate_param_guards(facts, path, &edge_param_guards)
-                        == ParamVerdict::ProvablyFalse
-                {
-                    continue;
-                }
-                if !seed_edge.param_guards.is_empty() {
-                    let seed_param_guards: Vec<(FunctionId, ParamGuard)> = seed_edge
-                        .param_guards
-                        .iter()
-                        .map(|&g| (seed_caller, g))
-                        .collect();
-                    if evaluate_param_guards(facts, path, &seed_param_guards)
-                        == ParamVerdict::ProvablyFalse
-                    {
-                        continue;
-                    }
-                }
                 hidden_unresolved_candidates += 1;
                 continue;
             }
+
+            let mut chain_steps: Vec<ChainStep> = Vec::new();
+            let mut chain_qualnames: Vec<&str> = Vec::new();
+            let mut condition_tags: Vec<ConditionTag> = Vec::new();
 
             // When the async entry *receives* a kwargs/partial callback, the
             // reverse path stops at that receiver and would omit the call site
@@ -212,12 +181,6 @@ pub(super) fn collect_seed_diagnostics(
                     }
                 }
                 condition_tags.extend(e.conditions.iter().copied());
-                for &g in &e.param_guards {
-                    edge_param_guards.push((e.caller, g));
-                    if caller_fn.is_installed_third_party() {
-                        third_party_edge_guards.push((e.caller, g));
-                    }
-                }
             }
 
             let seed_caller_fn = facts.function(seed_caller);
@@ -234,29 +197,9 @@ pub(super) fn collect_seed_diagnostics(
                 seed_res,
             );
             condition_tags.extend(seed_edge.conditions.iter().copied());
-            let seed_param_guards: Vec<(FunctionId, ParamGuard)> = seed_edge
-                .param_guards
-                .iter()
-                .map(|&g| (seed_caller, g))
-                .collect();
-
             let conditions = reconcile_conditions(&condition_tags);
 
-            // Intermediate parameter guards prune provably dead multi-hop chains;
-            // unknown runtime args on first-party intermediate hops remain normal
-            // `async-branch` findings rather than parameter-toggled sinks.
-            if evaluate_param_guards(facts, path, &edge_param_guards) == ParamVerdict::ProvablyFalse
-            {
-                continue;
-            }
-            // Parameter-controlled sink: demote unless the guarding arg is provably truthy.
-            let param_verdict = evaluate_param_guards(facts, path, &seed_param_guards);
-            if param_verdict == ParamVerdict::ProvablyFalse {
-                continue;
-            }
-            let mut force_conditional = param_verdict == ParamVerdict::Unknown
-                || evaluate_param_guards(facts, path, &third_party_edge_guards)
-                    == ParamVerdict::Unknown;
+            let mut force_conditional = path.conditional;
             // Installed third-party sinks under a param/branch guard (e.g. PIL
             // `if is_path(fp): open(...)`) are not provable for arbitrary caller
             // args → candidates. Outside-editable follow-only code keeps
@@ -396,10 +339,6 @@ pub(super) fn collect_seed_diagnostics(
                     agg.0 += 1;
                     agg.1.insert(entry_id);
 
-                    if !options.show_unresolved {
-                        hidden_unresolved_candidates += 1;
-                        continue;
-                    }
                     let sink_key = format!("unresolved:{reason}");
                     chain_qualnames.push(sink_key.as_str());
                     let id = finding_id(FindingIdParts {

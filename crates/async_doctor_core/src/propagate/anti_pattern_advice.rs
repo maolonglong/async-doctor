@@ -55,7 +55,7 @@ fn collect_dangling_task_advice(ctx: &mut AntiPatternAdviceCtx<'_>) {
         if facts.function(edge.caller).is_installed_third_party() {
             continue;
         }
-        let paths = shortest_paths_to_async_entries(facts, ctx.reverse, edge.caller);
+        let paths = shortest_paths_to_async_entries(facts, ctx.reverse, edge);
         for path in paths {
             let entry_id = path.entry;
             let entry = facts.function(entry_id);
@@ -216,7 +216,7 @@ fn collect_shared_async_session_advice(ctx: &mut AntiPatternAdviceCtx<'_>) {
         if facts.function(edge.caller).is_installed_third_party() {
             continue;
         }
-        let paths = shortest_paths_to_async_entries(facts, ctx.reverse, edge.caller);
+        let paths = shortest_paths_to_async_entries(facts, ctx.reverse, edge);
         for path in paths {
             let entry_id = path.entry;
             let entry = facts.function(entry_id);
@@ -346,6 +346,7 @@ fn shortest_paths_to_route_or_loop_entries(
         entries.push(PathToEntry {
             entry: seed_caller,
             edges: vec![],
+            conditional: false,
         });
         if !is_non_production_entry_path(&seed_fn.file) {
             return entries;
@@ -393,7 +394,11 @@ fn shortest_paths_to_route_or_loop_entries(
                     edges.push(eidx);
                     cur = child;
                 }
-                entries.push(PathToEntry { entry: pred, edges });
+                entries.push(PathToEntry {
+                    entry: pred,
+                    edges,
+                    conditional: false,
+                });
                 if is_non_production_entry_path(&pred_fn.file) {
                     queue.push_back(pred_state);
                 }

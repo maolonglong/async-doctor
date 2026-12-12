@@ -143,7 +143,7 @@ pub(super) fn collect_offload_coroutine_findings(ctx: &mut SpecialFindingCtx<'_>
             continue;
         }
 
-        let paths = shortest_paths_to_async_entries(facts, reverse, edge.caller);
+        let paths = shortest_paths_to_async_entries(facts, reverse, edge);
         for path in paths {
             let entry_id = path.entry;
             let entry = facts.function(entry_id);
@@ -265,7 +265,7 @@ pub(super) fn collect_eager_offload_findings(
         let offload_name = offload.as_str();
         let inner_line = Some(*inner_line);
 
-        let paths = shortest_paths_to_async_entries(facts, reverse, edge.caller);
+        let paths = shortest_paths_to_async_entries(facts, reverse, edge);
         for path in paths {
             let entry_id = path.entry;
             let entry = facts.function(entry_id);

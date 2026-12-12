@@ -196,91 +196,55 @@ pub(super) fn reconcile_conditions(tags: &[ConditionTag]) -> Vec<String> {
     out
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ParamVerdict {
-    ProvablyTrue,
-    ProvablyFalse,
-    Unknown,
+struct PendingGuard {
+    guard: ParamGuard,
+    // Unknown flags on sinks and installed code demote the path. Unknown
+    // first-party intermediate branches only carry the async-branch tag.
+    demote_unknown: bool,
 }
 
-/// Follow only proven parameter forwarding, toward earlier edges on this path.
-/// A rebind or an unknown expression has no `Param` fact and stops the proof.
-fn literal_on_path(
-    facts: &ProjectFacts,
-    path: &PathToEntry,
-    mut fn_id: FunctionId,
-    mut index: u32,
-) -> Option<LiteralArg> {
-    let mut end = path.edges.len();
-    loop {
-        let pos = path.edges[..end].iter().rposition(
-            |&i| matches!(facts.edges[i].callee, CalleeRef::Project(id) if id == fn_id),
-        )?;
-        let edge = &facts.edges[path.edges[pos]];
-        let name = facts.function(fn_id).param_names.get(index as usize)?;
-        let binding = if let Some((_, lit)) = edge.keyword_literals.iter().find(|(k, _)| k == name)
-        {
-            *lit
-        } else {
-            let arg_index = if edge.is_bound_call {
-                index.checked_sub(1)?
-            } else {
-                index
-            };
-            edge.positional_literals
-                .get(arg_index as usize)
-                .copied()
-                .flatten()
-        }?;
-        if let LiteralArg::Param(param) = binding {
-            fn_id = edge.caller;
-            index = param;
-            end = pos;
-        } else {
-            return Some(binding);
-        }
+fn argument(edge: &CallEdge, params: &[String], index: u32) -> Option<LiteralArg> {
+    let name = params.get(index as usize)?;
+    if let Some((_, lit)) = edge.keyword_literals.iter().find(|(k, _)| k == name) {
+        return *lit;
     }
+    let pos = (index as usize).checked_sub(usize::from(edge.is_bound_call))?;
+    edge.positional_literals.get(pos).copied().flatten()
 }
 
-pub(super) fn evaluate_param_guards(
-    facts: &ProjectFacts,
-    path: &PathToEntry,
-    guards: &[(FunctionId, ParamGuard)],
-) -> ParamVerdict {
-    if guards.is_empty() {
-        return ParamVerdict::ProvablyTrue;
-    }
-    let mut any_unknown = false;
-    for &(fn_id, guard) in guards {
-        // Guards in the async entry's own body depend on external input — keep
-        // as findings (tagged async-branch). Only demote for callee guards.
-        if fn_id == path.entry {
-            continue;
-        }
-        let lit = literal_on_path(facts, path, fn_id, guard.index);
-        match (lit, guard.inverted) {
-            (Some(LiteralArg::True), false)
-            | (Some(LiteralArg::False), true)
-            | (Some(LiteralArg::None), true) => {}
-            (Some(LiteralArg::False), false)
-            | (Some(LiteralArg::None), false)
-            | (Some(LiteralArg::True), true) => {
-                return ParamVerdict::ProvablyFalse;
-            }
-            _ => any_unknown = true,
+/// Reject impossible calls before marking their caller visited: `get()` must
+/// not hide a later `get(stream=True)` reaching the same guarded sink.
+fn bind_guards(
+    guards: &[PendingGuard],
+    edge: &CallEdge,
+    params: &[String],
+    mut conditional: bool,
+) -> Option<(Vec<PendingGuard>, bool)> {
+    let mut forwarded = Vec::new();
+    for &PendingGuard {
+        guard,
+        demote_unknown,
+    } in guards
+    {
+        match argument(edge, params, guard.index) {
+            Some(LiteralArg::Param(index)) => forwarded.push(PendingGuard {
+                guard: ParamGuard { index, ..guard },
+                demote_unknown,
+            }),
+            Some(LiteralArg::True) if guard.inverted => return None,
+            Some(LiteralArg::False | LiteralArg::None) if !guard.inverted => return None,
+            Some(_) => {}
+            None => conditional |= demote_unknown,
         }
     }
-    if any_unknown {
-        ParamVerdict::Unknown
-    } else {
-        ParamVerdict::ProvablyTrue
-    }
+    Some((forwarded, conditional))
 }
 
 pub(super) struct PathToEntry {
     pub(super) entry: FunctionId,
     /// Edges from entry toward the seed caller (may be empty if seed is inside entry).
     pub(super) edges: Vec<usize>,
+    pub(super) conditional: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -293,15 +257,17 @@ enum RequiredPred {
 pub(super) fn shortest_paths_to_async_entries(
     facts: &ProjectFacts,
     reverse: &[Vec<usize>],
-    seed_caller: FunctionId,
+    seed: &CallEdge,
 ) -> Vec<PathToEntry> {
     let mut entries = Vec::new();
+    let seed_caller = seed.caller;
     let seed_fn = facts.function(seed_caller);
     // Third-party async helpers (site-packages / dist-packages) are never entries.
     if seed_fn.is_async && !seed_fn.is_sync_route && !seed_fn.is_third_party {
         entries.push(PathToEntry {
             entry: seed_caller,
             edges: vec![],
+            conditional: false,
         });
         // Production async defs stop here; non-production async helpers keep
         // walking upward so production routes awaiting them still surface.
@@ -317,12 +283,19 @@ pub(super) fn shortest_paths_to_async_entries(
     // via[parent_state] = (child_state_toward_seed, edge_idx)
     let mut via: FxHashMap<State, (State, usize)> = FxHashMap::default();
     let mut visited: FxHashSet<State> = FxHashSet::default();
-    let mut queue: VecDeque<State> = VecDeque::new();
     let seed_state: State = (seed_caller, RequiredPred::Any);
-    queue.push_back(seed_state);
+    let guards: Vec<_> = seed
+        .param_guards
+        .iter()
+        .map(|&guard| PendingGuard {
+            guard,
+            demote_unknown: true,
+        })
+        .collect();
+    let mut queue = VecDeque::from([(seed_state, guards, false)]);
     visited.insert(seed_state);
 
-    while let Some((node, required)) = queue.pop_front() {
+    while let Some(((node, required), guards, conditional)) = queue.pop_front() {
         let Some(preds) = reverse.get(node.index()) else {
             continue;
         };
@@ -348,6 +321,14 @@ pub(super) fn shortest_paths_to_async_entries(
                 .or_else(|| edge.context_from_caller.map(RequiredPred::Caller))
                 .unwrap_or(RequiredPred::Any);
             let pred_state: State = (pred, next_req);
+            let Some((mut forwarded, conditional)) = bind_guards(
+                &guards,
+                edge,
+                &facts.function(node).param_names,
+                conditional,
+            ) else {
+                continue;
+            };
             if !visited.insert(pred_state) {
                 continue;
             }
@@ -370,13 +351,21 @@ pub(super) fn shortest_paths_to_async_entries(
                     edges.push(eidx);
                     cur = child;
                 }
-                entries.push(PathToEntry { entry: pred, edges });
-                if is_non_production_entry_path(&pred_fn.file) {
-                    queue.push_back(pred_state);
+                // The entry's own guards are external input, not callee flags.
+                entries.push(PathToEntry {
+                    entry: pred,
+                    edges,
+                    conditional: conditional || forwarded.iter().any(|g| g.demote_unknown),
+                });
+                if !is_non_production_entry_path(&pred_fn.file) {
+                    continue;
                 }
-            } else {
-                queue.push_back(pred_state);
             }
+            forwarded.extend(edge.param_guards.iter().map(|&guard| PendingGuard {
+                guard,
+                demote_unknown: pred_fn.is_installed_third_party(),
+            }));
+            queue.push_back((pred_state, forwarded, conditional));
         }
     }
 

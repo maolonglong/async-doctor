@@ -8,6 +8,40 @@ use super::helpers::{fresh_cache_dir, report_json_with_cache, temp_project};
 use crate::scan_path;
 
 #[test]
+fn opposite_guards_on_one_helper_choose_different_calls() {
+    let dir = temp_project(&[(
+        "app.py",
+        r#"
+import time
+
+def choose(flag=None):
+    if flag:
+        time.sleep(1)
+    else:
+        time.sleep(2)
+
+async def both():
+    choose(None)
+    choose(True)
+"#,
+    )]);
+    let report = scan_path(&dir).unwrap();
+    let calls: BTreeSet<_> = report
+        .findings
+        .iter()
+        .map(|f| (f.chain[0].text.as_str(), f.chain[1].text.as_str()))
+        .collect();
+    assert_eq!(
+        calls,
+        BTreeSet::from([
+            ("choose(None)", "time.sleep(2)"),
+            ("choose(True)", "time.sleep(1)")
+        ])
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn nested_and_boolean_and_param_guards_never_overwrite_outer_guard() {
     let dir = temp_project(&[(
         "app.py",

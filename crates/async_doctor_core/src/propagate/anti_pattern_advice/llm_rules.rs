@@ -35,7 +35,7 @@ fn collect_offload_stateful_session_advice(ctx: &mut AntiPatternAdviceCtx<'_>) {
             continue;
         }
         let offload_name = offload.as_str();
-        let paths = shortest_paths_to_async_entries(facts, ctx.reverse, edge.caller);
+        let paths = shortest_paths_to_async_entries(facts, ctx.reverse, edge);
         for path in paths {
             let entry_id = path.entry;
             let entry = facts.function(entry_id);
@@ -116,7 +116,7 @@ fn collect_useless_local_async_lock_advice(ctx: &mut AntiPatternAdviceCtx<'_>) {
         if facts.function(edge.caller).is_installed_third_party() {
             continue;
         }
-        let paths = shortest_paths_to_async_entries(facts, ctx.reverse, edge.caller);
+        let paths = shortest_paths_to_async_entries(facts, ctx.reverse, edge);
         for path in paths {
             let entry_id = path.entry;
             let entry = facts.function(entry_id);

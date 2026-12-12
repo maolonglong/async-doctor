@@ -56,7 +56,7 @@ pub(super) fn collect_offload_twin_advice(
             continue;
         }
 
-        let paths = shortest_paths_to_async_entries(facts, reverse, edge.caller);
+        let paths = shortest_paths_to_async_entries(facts, reverse, edge);
         if paths.is_empty() {
             continue;
         }
