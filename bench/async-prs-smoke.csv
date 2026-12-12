@@ -37,7 +37,7 @@ Freakandi/ha-pp-reader#179,not-run,,,,,,,,
 fsspec/filesystem_spec#1094,paired,,,,30,,,,30
 German-Immersive-Railroading-Community/GIRBot#25,paired,,,,3,,,,3
 grillazz/fastapi-sqlalchemy-asyncpg#25,paired,,,,7,,,,7
-heimgewebe/chronik#111,paired,,blocking-file,,6,,,,7
+heimgewebe/chronik#111,paired,blocking-file,,,6,,,,7
 holoviz/lumen#1223,paired,,,,53,,,,53
 home-assistant/core#68153,not-run,,,,,,,,
 home-assistant/core#82207,not-run,,,,,,,,
@@ -89,7 +89,7 @@ PrimeIntellect-ai/prime#191,paired,blocking-file,,,13,,,,14
 pyrogram/pyrogram#898,paired,unawaited-coroutine,,,6,,,,6
 redballoonsecurity/ofrak#235,paired,blocking-subprocess,,,42,,,,42
 RedHatInsights/vulnerability-engine#1630,paired,,,,38,,,,38
-renan-r-santos/pixi-kernel#37,paired,blocking-subprocess,blocking-subprocess,,4,,,,4
+renan-r-santos/pixi-kernel#37,paired,blocking-subprocess,blocking-file;blocking-subprocess,,4,,,,4
 replit/replit-py#119,paired,,,,5,,,,5
 rexologue/sentiment-value#37,paired,,,,20,,,,21
 RheingoldRiver/esports-wiki-cogs#32,paired,,,,13,,,,13
@@ -113,7 +113,7 @@ strawberry-py/strawberry-management#25,paired,unawaited-coroutine,,,8,,,,8
 strawberry-py/strawberry-py#79,paired,,,,8,,,,8
 strawberry-py/strawberry-py#81,paired,unawaited-coroutine,,,8,,,,8
 supabase/supabase-py#859,paired,,,,8,,,,8
-sustainet-guardian/aletheia-probe#153,paired,,,,8,,,,8
+sustainet-guardian/aletheia-probe#153,paired,blocking-file,,,8,,,,8
 tadasdanielius/daikin_altherma#18,paired,,,,5,,,,5
 tibordp/pyncette#19,paired,blocking-db,,,9,,,,10
 tnoff/discord-bot#95,paired,,,,15,,,,15
@@ -123,7 +123,7 @@ toxidxd/discord_eve_bot#2,paired,blocking-sleep,,,3,,,,3
 tpluslabs/tpluspy#96,paired,,,,17,,,,17
 trvqhuy/nestup_evn#85,paired,blocking-file,,,3,,,,3
 UKGovernmentBEIS/inspect_ai#2656,not-run,,,,,,,,
-vaamb/gaia#150,paired,,,,34,,,,34
+vaamb/gaia#150,paired,unawaited-coroutine,,,34,,,,34
 vutfitdiscord/rubbergod#1031,paired,,,,14,,,,14
 vutfitdiscord/rubbergod#1121,paired,,,,14,,,,14
 xxxAnn/captain_webhook#86,paired,,,,8,,,,8

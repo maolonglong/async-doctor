@@ -119,9 +119,17 @@ def verify(row):
 def observations(row, side, report):
     if report.get('scope', {}).get('mode') != 'full' or report['scope'].get('status') != 'analyzed':
         raise ValueError('expected an analyzed full scan')
+    line = row[side + '_line']
     return {tier: sorted({item['rule'] for item in report[tier]
-                          if any(step['file'] == row['path'] and step['line'] == row[side + '_line']
+                          if any(step['file'] == row['path']
+                                 and step['line'] <= line <= step.get('endLine', step['line'])
                                  for step in item.get('chain', []))}) for tier in TIERS}
+
+
+def function_observations(row, report):
+    return {tier: sorted({item['rule'] for item in report[tier]
+                          if item.get('entry', {}).get('file') == row['path']
+                          and item.get('entry', {}).get('name') == row['function']}) for tier in TIERS}
 
 
 def replay(row, binary, python, output):
@@ -153,6 +161,7 @@ def replay(row, binary, python, output):
             print(json.dumps({'pr': row['pr'], 'side': side, 'commit': row[side],
                               'toolVersion': report['toolVersion'], 'targetRule': row['rule'], 'tier': row['tier'],
                               **{name: observations(site, side, report) for name, site in sites(row)},
+                              'inFunction': function_observations(row, report),
                               'environment': report['environment']}, ensure_ascii=False))
 
 

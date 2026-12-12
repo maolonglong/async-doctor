@@ -1,0 +1,17 @@
+pr,installed_package,target_rule,before_findings,after_findings,before_in_function_findings,after_in_function_findings,before_unresolved_imports,after_unresolved_imports
+catduckgnaf/ryobi_gdo#17,websockets,unawaited-coroutine,unawaited-coroutine,,unawaited-coroutine,,5,5
+dan-elliott-appneta/sequel#28,google-api-python-client,blocking-http,,,,,5,5
+DIRACGrid/diracx#357,sqlalchemy,unawaited-coroutine,unawaited-coroutine,,unawaited-coroutine,,28,28
+Eixix/sili-telegram-bot#92,python-telegram-bot,unawaited-coroutine,,,blocking-file;blocking-http,blocking-file;blocking-http,9,9
+German-Immersive-Railroading-Community/GIRBot#25,discord.py,unawaited-coroutine,,,blocking-file,blocking-file,3,3
+grillazz/fastapi-sqlalchemy-asyncpg#25,sqlalchemy,unawaited-coroutine,,,,,4,4
+IsaacCheng9/order-book-simulator#68,redis,blocking-db,blocking-db,,blocking-db,,11,11
+oasb16/LandTenMVP3.0#206,openai,blocking-http,blocking-http,,blocking-http,,14,14
+Offonika/diabetes-assistant#47,openai,blocking-http,blocking-http,,blocking-http,,5,5
+Powder-03/DocuLearn_AI#11,sqlalchemy,blocking-db,,,,,10,10
+replit/replit-py#119,aiohttp,unawaited-coroutine,unawaited-coroutine,,unawaited-coroutine,,3,3
+SpanPanel/span#85,pyyaml,blocking-file,,,blocking-file,,7,7
+strawberry-py/strawberry-py#79,discord.py,unawaited-coroutine,unawaited-coroutine,,unawaited-coroutine,,5,5
+vutfitdiscord/rubbergod#1031,requests,blocking-http,blocking-http,,blocking-http,,11,11
+vutfitdiscord/rubbergod#1121,disnake,unawaited-coroutine,unawaited-coroutine,,blocking-db;blocking-file;blocking-socket;unawaited-coroutine,blocking-db;blocking-file;blocking-socket,11,11
+xxxAnn/captain_webhook#86,discord.py,unawaited-coroutine,,,,,6,6
