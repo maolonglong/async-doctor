@@ -131,14 +131,15 @@ fn dispatch(cli: Cli) -> anyhow::Result<ExitCode> {
 
 struct ScannedRun {
     report: Report,
-    scan_root: PathBuf,
-    repo_root_for_sarif: Option<PathBuf>,
+    /// Scan root and SARIF source root, only for a single shared coordinate system.
+    sarif_roots: Option<(PathBuf, PathBuf)>,
     suppressed_by_ignore: u32,
     needs_sink_refresh: bool,
 }
 
 fn run_scan(cli: Cli) -> anyhow::Result<ExitCode> {
     let format = cli.effective_format();
+    let wants_sarif = matches!(format, Format::Sarif) && !cli.score;
     let color = cli.effective_color();
     let raw_paths = cli.effective_paths();
     let diff_filtered = cli.changed.is_some() || cli.staged;
@@ -181,7 +182,7 @@ fn run_scan(cli: Cli) -> anyhow::Result<ExitCode> {
             cli.python.as_deref(),
             cli.changed.as_deref(),
             cli.staged,
-            matches!(format, Format::Sarif),
+            wants_sarif,
             None,
         )?
     } else {
@@ -193,36 +194,34 @@ fn run_scan(cli: Cli) -> anyhow::Result<ExitCode> {
                 cli.python.as_deref(),
                 cli.changed.as_deref(),
                 cli.staged,
-                matches!(format, Format::Sarif),
+                wants_sarif,
                 Some(&targets),
             )?,
             MultiScanPlan::Separate(targets) => {
+                if wants_sarif {
+                    bail!(
+                        "SARIF output requires a shared scan root; scan these projects separately"
+                    );
+                }
                 let mut reports = Vec::with_capacity(targets.len());
                 let mut total_suppressed = 0u32;
-                let mut first_scan_root = PathBuf::new();
-                let mut first_repo_root = None;
-                for (idx, abs) in targets.iter().enumerate() {
+                for (raw, abs) in raw_paths.iter().zip(&targets) {
                     let sub = scan_single_target(
-                        &raw_paths[idx],
+                        raw,
                         abs,
                         &scan_opts,
                         cli.python.as_deref(),
                         cli.changed.as_deref(),
                         cli.staged,
-                        matches!(format, Format::Sarif),
+                        false,
                         None,
                     )?;
-                    if idx == 0 {
-                        first_scan_root = sub.scan_root;
-                        first_repo_root = sub.repo_root_for_sarif;
-                    }
                     total_suppressed = total_suppressed.saturating_add(sub.suppressed_by_ignore);
                     reports.push(sub.report);
                 }
                 ScannedRun {
-                    report: multi::merge_reports(reports),
-                    scan_root: first_scan_root,
-                    repo_root_for_sarif: first_repo_root,
+                    report: multi::merge_reports(reports)?,
+                    sarif_roots: None,
                     suppressed_by_ignore: total_suppressed,
                     needs_sink_refresh: true,
                 }
@@ -297,11 +296,9 @@ fn run_scan(cli: Cli) -> anyhow::Result<ExitCode> {
                 write_json_stdout(&run.report)?;
             }
             Format::Sarif => {
-                let src_root = run
-                    .repo_root_for_sarif
-                    .as_deref()
-                    .unwrap_or(run.scan_root.as_path());
-                let doc = sarif::report_to_sarif(&run.report, &run.scan_root, src_root);
+                let (scan_root, src_root) =
+                    run.sarif_roots.as_ref().context("missing SARIF roots")?;
+                let doc = sarif::report_to_sarif(&run.report, scan_root, src_root);
                 let stdout = std::io::stdout();
                 let mut out = std::io::BufWriter::with_capacity(64 * 1024, stdout.lock());
                 serde_json::to_writer_pretty(&mut out, &doc)?;
@@ -337,12 +334,6 @@ fn scan_single_target(
     let scan_root = dunce::canonicalize(&scan_root).unwrap_or(scan_root);
     let single_file = abs_path.is_file().then_some(abs_path);
 
-    let mut repo_root_for_sarif = if wants_sarif {
-        changed::repo_root_for(abs_path).ok()
-    } else {
-        None
-    };
-
     let pre_changed = if staged {
         Some(changed::resolve_staged(abs_path))
     } else {
@@ -366,7 +357,6 @@ fn scan_single_target(
             if let Some(note) = note {
                 eprintln!("note: {note}");
             }
-            repo_root_for_sarif = Some(repo_root.clone());
             let status = if changed::has_python_or_config_changes(files) {
                 if staged {
                     changed::check_staged_worktree(repo_root, &scan_root)?;
@@ -442,10 +432,16 @@ fn scan_single_target(
         };
     report.scope = scope;
 
+    let sarif_roots = wants_sarif.then(|| {
+        let src_root = match pre_changed {
+            Some(ChangedSet::Filter { repo_root, .. }) => repo_root,
+            _ => changed::repo_root_for(abs_path).unwrap_or_else(|_| scan_root.clone()),
+        };
+        (scan_root, src_root)
+    });
     Ok(ScannedRun {
         report,
-        scan_root,
-        repo_root_for_sarif,
+        sarif_roots,
         suppressed_by_ignore,
         needs_sink_refresh,
     })

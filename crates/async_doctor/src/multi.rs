@@ -1,8 +1,9 @@
 //! Multi-path scan planning, target filtering, and disjoint report merging.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
+use anyhow::bail;
 use async_doctor_core::{Advice, Candidate, Finding, Report};
 
 use crate::changed;
@@ -179,26 +180,57 @@ fn advice_in_targets(a: &Advice, matches_file: &impl Fn(&str) -> bool) -> bool {
 }
 
 /// Merge reports produced by scanning disjoint paths independently.
-pub fn merge_reports(reports: Vec<Report>) -> Report {
+pub fn merge_reports(reports: Vec<Report>) -> anyhow::Result<Report> {
+    // `why` includes a root, but baselines use only the id and summaries
+    // group by root-relative paths. Neither can disambiguate two projects.
+    let mut ids = HashSet::new();
+    let mut file_owners = HashMap::new();
+    for (index, report) in reports.iter().enumerate() {
+        let items = report
+            .findings
+            .iter()
+            .map(|f| (&f.id, &f.entry, &f.chain))
+            .chain(
+                report
+                    .candidates
+                    .iter()
+                    .chain(&report.location_less_candidates)
+                    .map(|c| (&c.id, &c.entry, &c.chain)),
+            )
+            .chain(report.advice.iter().map(|a| (&a.id, &a.entry, &a.chain)));
+        for (id, entry, _) in items.clone() {
+            if !ids.insert(id) {
+                let source = if entry.file.is_empty() {
+                    &entry.name
+                } else {
+                    &entry.file
+                };
+                bail!(
+                    "duplicate diagnostic id `{id}` for `{source}` across scan roots; scan these projects separately"
+                );
+            }
+        }
+        let files = items
+            .flat_map(|(_, entry, chain)| {
+                std::iter::once(&entry.file).chain(chain.iter().map(|s| &s.file))
+            })
+            .chain(&report.environment.limited_inference_files)
+            .chain(report.unused_suppressions.iter().map(|s| &s.file));
+        for file in files {
+            if !file.is_empty()
+                && file_owners
+                    .insert(file, index)
+                    .is_some_and(|owner| owner != index)
+            {
+                bail!("ambiguous path `{file}` across scan roots; scan these projects separately");
+            }
+        }
+    }
+
     let mut iter = reports.into_iter();
     let Some(mut merged) = iter.next() else {
-        return Report::empty_complete();
+        return Ok(Report::empty_complete());
     };
-    let mut seen_findings: HashSet<(String, String)> = merged
-        .findings
-        .iter()
-        .map(|f| (f.id.clone(), f.why.clone()))
-        .collect();
-    let mut seen_candidates: HashSet<(String, String)> = merged
-        .candidates
-        .iter()
-        .map(|c| (c.id.clone(), c.why.clone()))
-        .collect();
-    let mut seen_advice: HashSet<(String, String)> = merged
-        .advice
-        .iter()
-        .map(|a| (a.id.clone(), a.why.clone()))
-        .collect();
 
     for r in iter {
         merged.complete &= r.complete;
@@ -210,6 +242,20 @@ pub fn merge_reports(reports: Vec<Report>) -> Report {
         merged.omitted_non_production_entries = merged
             .omitted_non_production_entries
             .saturating_add(r.omitted_non_production_entries);
+        // Only one root can have the unresolved-import aggregate (duplicate ID
+        // check above). Keep its interpreter and counts together in the report.
+        let mut env = r.environment;
+        if env.unresolved_third_party > 0 {
+            std::mem::swap(&mut merged.environment, &mut env);
+        }
+        merged.environment.follow_budget_skipped = merged
+            .environment
+            .follow_budget_skipped
+            .saturating_add(env.follow_budget_skipped);
+        merged
+            .environment
+            .limited_inference_files
+            .extend(env.limited_inference_files);
         merged.skipped.extend(r.skipped);
         merged.unused_suppressions.extend(r.unused_suppressions);
         merged.suppressed_findings += r.suppressed_findings;
@@ -220,26 +266,13 @@ pub fn merge_reports(reports: Vec<Report>) -> Report {
             .extend(r.location_less_candidates);
         merged.unresolved_summary.extend(r.unresolved_summary);
         merged.item_spans.extend(r.item_spans);
-
-        for f in r.findings {
-            if seen_findings.insert((f.id.clone(), f.why.clone())) {
-                merged.findings.push(f);
-            }
-        }
-        for c in r.candidates {
-            if seen_candidates.insert((c.id.clone(), c.why.clone())) {
-                merged.candidates.push(c);
-            }
-        }
-        for a in r.advice {
-            if seen_advice.insert((a.id.clone(), a.why.clone())) {
-                merged.advice.push(a);
-            }
-        }
+        merged.findings.extend(r.findings);
+        merged.candidates.extend(r.candidates);
+        merged.advice.extend(r.advice);
+        merged.sink_sites.extend(r.sink_sites);
         if merged.message.is_some() && r.message.is_none() {
             merged.message = None;
         }
     }
-    merged.refresh_sink_sites();
-    merged
+    Ok(merged)
 }

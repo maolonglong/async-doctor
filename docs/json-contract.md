@@ -32,6 +32,13 @@ These limits describe the scan, not necessarily the selected location. They
 can apply even with `complete=true`, no `environment.note` and exit `0`.
 Read stdout alone as JSON. Text and Markdown scans show the summary up front.
 
+If a staged scan detects conflicting unstaged edits to tracked analysis inputs,
+or independent scan roots would produce duplicate IDs or ambiguous diagnostic
+paths, the command exits 2 with an error instead of emitting a merged report.
+Merged reports combine inference and follow limits. The interpreter and import
+counts describe the root with unresolved third-party modules, or the first
+root when none are unresolved. Scan separately for each environment's details.
+
 ## Diagnosis and repair hints
 
 `schemaVersion` remains **2**. Every finding, candidate, and advice item,

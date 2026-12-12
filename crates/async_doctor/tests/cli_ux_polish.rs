@@ -450,6 +450,15 @@ fn multi_path_scans_shared_project_with_cross_module_resolution_and_disjoint_dir
         !entries.contains(&"handler_c"),
         "unrequested c.py must be filtered out: {entries:?}"
     );
+    let sarif = bin()
+        .args(["--format", "sarif"])
+        .arg(shared.path().join("a.py"))
+        .arg(shared.path().join("b.py"))
+        .output()
+        .unwrap();
+    assert_eq!(sarif.status.code(), Some(1));
+    let doc: serde_json::Value = serde_json::from_slice(&sarif.stdout).unwrap();
+    assert_eq!(doc["runs"][0]["results"].as_array().unwrap().len(), 2);
 
     // 2. Disjoint project directories under temp_dir: scanned separately and merged.
     let dir_a = TempDir::new().unwrap();
@@ -461,7 +470,11 @@ fn multi_path_scans_shared_project_with_cross_module_resolution_and_disjoint_dir
     .unwrap();
     fs::write(
         dir_b.path().join("two.py"),
-        "import time\n\nasync def from_two():\n    time.sleep(1)\n",
+        concat!(
+            "import missing_from_second_root\n",
+            "import time\n\nasync def from_two():\n    time.sleep(1)\n",
+            "def schema():\n    acc = object\n    for t in (int, str, bytes, bool):\n        acc |= t\n",
+        ),
     )
     .unwrap();
 
@@ -482,6 +495,74 @@ fn multi_path_scans_shared_project_with_cross_module_resolution_and_disjoint_dir
     assert!(m_entries.contains(&"from_one"), "{m_entries:?}");
     assert!(m_entries.contains(&"from_two"), "{m_entries:?}");
     assert_eq!(mv["fileCount"], 2);
+    assert_eq!(
+        mv["environment"]["limitedInferenceFiles"],
+        serde_json::json!(["two.py"])
+    );
+    assert_eq!(mv["environment"]["unresolvedThirdParty"], 1);
+    let coverage = String::from_utf8_lossy(&merged.stderr);
+    assert!(coverage.contains("missing_from_second_root"), "{coverage}");
+    assert!(
+        coverage.contains("files with limited inference: 1"),
+        "{coverage}"
+    );
+    assert_eq!(mv["sinkSites"].as_array().unwrap().len(), 2);
+    assert_eq!(mv["entrySummaries"].as_array().unwrap().len(), 2);
+
+    // Even when ids and paths are distinct, one SARIF source root cannot cover both.
+    let sarif = bin()
+        .args(["--format", "sarif"])
+        .arg(dir_a.path())
+        .arg(dir_b.path())
+        .output()
+        .unwrap();
+    assert_eq!(sarif.status.code(), Some(2));
+    assert!(sarif.stdout.is_empty());
+    let error = String::from_utf8_lossy(&sarif.stderr);
+    assert!(
+        error.contains("SARIF") && error.contains("separately"),
+        "{error}"
+    );
+}
+
+#[test]
+fn disjoint_scans_reject_duplicate_ids_and_ambiguous_sink_paths_before_baselining() {
+    let left = TempDir::new().unwrap();
+    let right = TempDir::new().unwrap();
+    let baseline = left.path().join("baseline.json");
+    fs::write(
+        left.path().join("app.py"),
+        "import time\nasync def fetch(): time.sleep(1)\n",
+    )
+    .unwrap();
+
+    // Changing only the entry name avoids the id collision, but the two
+    // unrelated app.py:2 sinks would still collapse to one summary.
+    for (name, reason) in [
+        ("fetch", "duplicate diagnostic id"),
+        ("other", "ambiguous path"),
+    ] {
+        fs::write(
+            right.path().join("app.py"),
+            format!("import time\nasync def {name}(): time.sleep(1)\n"),
+        )
+        .unwrap();
+        let mut cmd = bin();
+        cmd.arg("--json").arg(left.path()).arg(right.path());
+        if name == "fetch" {
+            cmd.arg("--write-baseline").arg(&baseline);
+        }
+        let out = cmd.output().unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(!baseline.exists());
+        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let error = doc["error"].as_str().unwrap();
+        assert!(error.contains(reason), "{doc}");
+        assert!(
+            error.contains("app.py") && error.contains("separately"),
+            "{doc}"
+        );
+    }
 }
 
 #[test]

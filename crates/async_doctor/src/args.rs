@@ -8,7 +8,7 @@ use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 pub enum Format {
     Text,
     Json,
-    /// SARIF 2.1.0 (GitHub code scanning).
+    /// SARIF 2.1.0 (GitHub code scanning). Requires a shared scan root.
     Sarif,
     /// GitHub-Flavored Markdown (step summaries / PR comments).
     Markdown,

@@ -54,7 +54,8 @@ async-doctor --baseline baseline.json .
 `--staged` filters by index lines but analyzes the working tree. When a scan
 is needed, stage or stash unstaged edits to tracked Python files, stubs,
 configuration, and ignore rules that affect the scan, or the command exits 2.
-Untracked files remain visible to the analyzer.
+Untracked files remain visible to the analyzer. For independent projects,
+run separate commands if diagnostic IDs or paths collide, or if you need SARIF.
 
 Every finding includes an evidence chain (`file:line` per hop), a stable rule
 id, a `docsAnchor` into [docs/rules.md](docs/rules.md), and a runnable `why`
