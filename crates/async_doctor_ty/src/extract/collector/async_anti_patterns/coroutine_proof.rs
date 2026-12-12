@@ -7,7 +7,7 @@ use ruff_db::source::source_text;
 use ruff_python_ast::{self as ast, Expr, Stmt};
 use ruff_text_size::Ranged;
 use ty_python_core::definition::{Definition, DefinitionKind};
-use ty_python_semantic::types::{Type, TypeDefinition};
+use ty_python_semantic::types::{DynamicType, Type, TypeDefinition};
 use ty_python_semantic::{
     HasType, ImportAliasResolution, definitions_for_attribute, definitions_for_name,
 };
@@ -78,8 +78,18 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 }
             }
         }
-        let Some(defs) = self.resolve_callee_function_defs(&call.func) else {
-            return false;
+        let defs = match self.resolve_callee_function_defs(&call.func) {
+            Some(defs) if !defs.is_empty() => defs,
+            _ => match call.func.as_ref() {
+                Expr::Attribute(attr) => {
+                    let Some(defs) = self.resolve_unknown_base_annotated_self_method_defs(attr)
+                    else {
+                        return false;
+                    };
+                    defs
+                }
+                _ => return false,
+            },
         };
         if defs.is_empty() {
             return false;
@@ -164,6 +174,180 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             return None;
         };
         Some(vec![def])
+    }
+
+    /// Fallback for `self.<attr>.<method>(...)` or `self.<attr>[k].<method>(...)`
+    /// when `ty` collapses the receiver to `DynamicType::Unknown` solely because
+    /// the enclosing class inherits from an unresolved external base (for example,
+    /// an uninstalled framework mixin like `AsyncEventHandler` or `commands.Cog`).
+    ///
+    /// Resolves the method strictly from an explicit class/initializer annotation
+    /// (`self.ecosystems: dict[str, Ecosystem]` or `self.client: Client`),
+    /// rejecting `Any`, `Optional`, unions, and unannotated attributes.
+    fn resolve_unknown_base_annotated_self_method_defs(
+        &self,
+        attr: &ast::ExprAttribute,
+    ) -> Option<Vec<Definition<'db>>> {
+        let recv_ty = self.inferred_type_cached(&attr.value)?;
+        if !matches!(recv_ty, Type::Dynamic(DynamicType::Unknown)) {
+            return None;
+        }
+        let (attr_name, subscripted) = match attr.value.as_ref() {
+            Expr::Subscript(sub) => {
+                let Expr::Attribute(root) = sub.value.as_ref() else {
+                    return None;
+                };
+                let Expr::Name(recv) = root.value.as_ref() else {
+                    return None;
+                };
+                if !matches!(recv.id.as_str(), "self" | "cls") {
+                    return None;
+                }
+                (root.attr.as_str(), true)
+            }
+            Expr::Attribute(root) => {
+                let Expr::Name(recv) = root.value.as_ref() else {
+                    return None;
+                };
+                if !matches!(recv.id.as_str(), "self" | "cls") {
+                    return None;
+                }
+                (root.attr.as_str(), false)
+            }
+            _ => return None,
+        };
+        let &class_def = self.class_def_stack.last()?;
+        let has_unknown_base = class_def.bases().iter().any(|base| {
+            self.inferred_type_cached(base)
+                .is_some_and(|ty| matches!(ty, Type::Dynamic(DynamicType::Unknown)))
+        });
+        if !has_unknown_base {
+            return None;
+        }
+        let mut annotations = Vec::new();
+        collect_explicit_attr_annotations(class_def, attr_name, &mut annotations);
+        if annotations.len() != 1 {
+            return None;
+        }
+        let class_defs =
+            self.resolve_annotated_value_classes(self.model, annotations[0], subscripted)?;
+        let mut method_defs = Vec::new();
+        for cdef in class_defs {
+            let fn_def = self.resolve_method_def_on_class(cdef, attr.attr.as_str(), 0)?;
+            method_defs.push(fn_def);
+        }
+        (!method_defs.is_empty()).then_some(method_defs)
+    }
+
+    fn resolve_annotated_value_classes(
+        &self,
+        model: &ty_python_semantic::SemanticModel<'db>,
+        ann: &Expr,
+        subscripted: bool,
+    ) -> Option<Vec<Definition<'db>>> {
+        if let Expr::StringLiteral(s) = ann {
+            let (parsed_sub, sub_model) = model.enter_string_annotation(s)?;
+            return self.resolve_annotated_value_classes(
+                &sub_model,
+                &parsed_sub.syntax().body,
+                subscripted,
+            );
+        }
+        let target = if subscripted {
+            extract_container_value_annotation(ann)?
+        } else {
+            ann
+        };
+        if let Expr::StringLiteral(s) = target {
+            let (parsed_sub, sub_model) = model.enter_string_annotation(s)?;
+            return self.resolve_annotated_value_classes(
+                &sub_model,
+                &parsed_sub.syntax().body,
+                false,
+            );
+        }
+        let resolved = match target {
+            Expr::Name(name) => definitions_for_name(
+                model,
+                name.id.as_str(),
+                name.into(),
+                ImportAliasResolution::ResolveAliases,
+            ),
+            Expr::Attribute(attr) => definitions_for_attribute(model, attr),
+            _ => return None,
+        };
+        if resolved.is_empty() {
+            return None;
+        }
+        let mut out = Vec::new();
+        for r in resolved {
+            let def = r.definition()?;
+            if !matches!(def.kind(self.model.db()), DefinitionKind::Class(_)) {
+                return None;
+            }
+            out.push(def);
+        }
+        Some(out)
+    }
+
+    fn resolve_method_def_on_class(
+        &self,
+        class_def: Definition<'db>,
+        method_name: &str,
+        depth: u8,
+    ) -> Option<Definition<'db>> {
+        if depth > 6 {
+            return None;
+        }
+        let db = self.model.db();
+        let DefinitionKind::Class(cdef) = class_def.kind(db) else {
+            return None;
+        };
+        let py_file = class_def.python_file(db);
+        let parsed = parsed_module(db, py_file).load(db);
+        let class_node = cdef.node(&parsed);
+        let class_model = ty_python_semantic::SemanticModel::new(db, class_def.program_file(db));
+        for stmt in &class_node.body {
+            if let Stmt::FunctionDef(f) = stmt
+                && f.name.as_str() == method_name
+            {
+                let defs = definitions_for_name(
+                    &class_model,
+                    f.name.as_str(),
+                    f.into(),
+                    ImportAliasResolution::ResolveAliases,
+                );
+                for r in defs {
+                    if let Some(def) = r.definition()
+                        && matches!(def.kind(db), DefinitionKind::Function(_))
+                    {
+                        return Some(def);
+                    }
+                }
+            }
+        }
+        for base in class_node.bases() {
+            let resolved = match base {
+                Expr::Name(n) => definitions_for_name(
+                    &class_model,
+                    n.id.as_str(),
+                    n.into(),
+                    ImportAliasResolution::ResolveAliases,
+                ),
+                Expr::Attribute(a) => definitions_for_attribute(&class_model, a),
+                _ => Vec::new(),
+            };
+            for r in resolved {
+                if let Some(base_def) = r.definition()
+                    && matches!(base_def.kind(db), DefinitionKind::Class(_))
+                    && let Some(found) =
+                        self.resolve_method_def_on_class(base_def, method_name, depth + 1)
+                {
+                    return Some(found);
+                }
+            }
+        }
+        None
     }
 
     pub(in crate::extract::collector) fn expr_resolves_to_project_class_matching(
@@ -454,5 +638,106 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         }
 
         false
+    }
+}
+
+/// Collect explicit annotation expressions for `attr_name` in `class_def`'s
+/// body (`attr: T`) or in `__init__` / `__post_init__` / `__new__`
+/// (`self.attr: T`).
+fn collect_explicit_attr_annotations<'a>(
+    class_def: &'a ast::StmtClassDef,
+    attr_name: &str,
+    out: &mut Vec<&'a Expr>,
+) {
+    for stmt in &class_def.body {
+        match stmt {
+            Stmt::AnnAssign(ann) => {
+                if let Expr::Name(n) = ann.target.as_ref()
+                    && n.id.as_str() == attr_name
+                {
+                    out.push(ann.annotation.as_ref());
+                }
+            }
+            Stmt::FunctionDef(f)
+                if matches!(f.name.as_str(), "__init__" | "__post_init__" | "__new__") =>
+            {
+                collect_self_attr_annotations_in_stmts(&f.body, attr_name, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_self_attr_annotations_in_stmts<'a>(
+    stmts: &'a [Stmt],
+    attr_name: &str,
+    out: &mut Vec<&'a Expr>,
+) {
+    for stmt in stmts {
+        match stmt {
+            Stmt::AnnAssign(ann) => {
+                if let Expr::Attribute(attr) = ann.target.as_ref()
+                    && attr.attr.as_str() == attr_name
+                    && let Expr::Name(n) = attr.value.as_ref()
+                    && matches!(n.id.as_str(), "self" | "cls")
+                {
+                    out.push(ann.annotation.as_ref());
+                }
+            }
+            Stmt::If(s) => {
+                collect_self_attr_annotations_in_stmts(&s.body, attr_name, out);
+                for c in &s.elif_else_clauses {
+                    collect_self_attr_annotations_in_stmts(&c.body, attr_name, out);
+                }
+            }
+            Stmt::With(s) => collect_self_attr_annotations_in_stmts(&s.body, attr_name, out),
+            Stmt::Try(s) => {
+                collect_self_attr_annotations_in_stmts(&s.body, attr_name, out);
+                for h in &s.handlers {
+                    let ast::ExceptHandler::ExceptHandler(eh) = h;
+                    collect_self_attr_annotations_in_stmts(&eh.body, attr_name, out);
+                }
+                collect_self_attr_annotations_in_stmts(&s.orelse, attr_name, out);
+                collect_self_attr_annotations_in_stmts(&s.finalbody, attr_name, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Extract the value type expression from a subscriptable container annotation:
+/// `dict[K, V]` / `Mapping[K, V]` / `MutableMapping[K, V]` / `defaultdict[K, V]` → `V`;
+/// `list[V]` / `Sequence[V]` / `MutableSequence[V]` / `tuple[V, ...]` → `V`.
+fn extract_container_value_annotation(ann: &Expr) -> Option<&Expr> {
+    let Expr::Subscript(sub) = ann else {
+        return None;
+    };
+    let head_name = match sub.value.as_ref() {
+        Expr::Name(n) => n.id.as_str(),
+        Expr::Attribute(a) => a.attr.as_str(),
+        _ => return None,
+    };
+    match head_name {
+        "dict" | "Dict" | "Mapping" | "MutableMapping" | "defaultdict" | "DefaultDict"
+        | "OrderedDict" => {
+            let Expr::Tuple(tup) = sub.slice.as_ref() else {
+                return None;
+            };
+            (tup.elts.len() == 2).then(|| &tup.elts[1])
+        }
+        "list" | "List" | "Sequence" | "MutableSequence" | "deque" | "Deque" => {
+            Some(sub.slice.as_ref())
+        }
+        "tuple" | "Tuple" => {
+            let Expr::Tuple(tup) = sub.slice.as_ref() else {
+                return None;
+            };
+            if tup.elts.len() == 2 && matches!(tup.elts[1], Expr::EllipsisLiteral(_)) {
+                Some(&tup.elts[0])
+            } else {
+                None
+            }
+        }
+        _ => None,
     }
 }

@@ -400,3 +400,78 @@ async def in_memory_readers_clean() -> tuple[object, object, list[list[str]], li
         sinks_for("in_memory_readers_clean")
     );
 }
+
+#[test]
+fn unawaited_coroutine_on_annotated_self_attr_with_unknown_base_respects_prove_only() {
+    let dir = temp_project(&[
+        (
+            "eco.py",
+            r#"class Ecosystem:
+    async def turn_actuator(self) -> None:
+        pass
+
+
+class SyncEcosystem:
+    def turn_actuator(self) -> None:
+        pass
+"#,
+        ),
+        (
+            "app.py",
+            r#"from typing import Any
+from missing_framework import AsyncEventHandler
+from eco import Ecosystem, SyncEcosystem
+
+
+class Events(AsyncEventHandler):
+    def __init__(
+        self,
+        ecosystems: dict[str, Ecosystem],
+        maybe_ecos: dict[str, Ecosystem | None],
+        mixed_ecos: dict[str, Ecosystem | SyncEcosystem],
+        any_ecos: dict[str, Any],
+        unannotated_ecos,
+    ) -> None:
+        self.ecosystems: dict[str, Ecosystem] = ecosystems
+        self.maybe_ecos: dict[str, Ecosystem | None] = maybe_ecos
+        self.mixed_ecos: dict[str, Ecosystem | SyncEcosystem] = mixed_ecos
+        self.any_ecos: dict[str, Any] = any_ecos
+        self.unannotated_ecos = unannotated_ecos
+
+    async def bad_annotated_self_subscript(self, uid: str) -> None:
+        self.ecosystems[uid].turn_actuator()
+
+    async def clean_awaited_self_subscript(self, uid: str) -> None:
+        await self.ecosystems[uid].turn_actuator()
+
+    async def clean_optional_element(self, uid: str) -> None:
+        self.maybe_ecos[uid].turn_actuator()
+
+    async def clean_mixed_sync_async_element(self, uid: str) -> None:
+        self.mixed_ecos[uid].turn_actuator()
+
+    async def clean_explicit_any_element(self, uid: str) -> None:
+        self.any_ecos[uid].turn_actuator()
+
+    async def clean_unannotated_self_attr(self, uid: str) -> None:
+        self.unannotated_ecos[uid].turn_actuator()
+"#,
+        ),
+    ]);
+
+    let report = scan_path(&dir).unwrap();
+    let _ = fs::remove_dir_all(&dir);
+
+    let entries: Vec<&str> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule == "unawaited-coroutine")
+        .map(|f| f.entry.name.as_str())
+        .collect();
+    assert_eq!(
+        entries,
+        vec!["Events.bad_annotated_self_subscript"],
+        "only annotated non-optional Ecosystem attr with unknown base should fire: {:?}",
+        report.findings
+    );
+}

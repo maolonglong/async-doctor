@@ -228,3 +228,79 @@ fn keyword_literals_and_multi_guards_preserve_package_cache_cold_warm_parity() {
     let _ = fs::remove_dir_all(&tree_warm_pkg);
     let _ = fs::remove_dir_all(&cache);
 }
+
+#[test]
+fn non_flag_data_param_early_return_keeps_finding_while_optional_stays_candidate() {
+    let dir = temp_project(&[(
+        "app.py",
+        r#"from pathlib import Path
+from typing import Sequence
+
+
+def write_lines(lines: list[str]) -> None:
+    if not lines:
+        return
+    Path("out.txt").write_text("\n".join(lines))
+
+
+def write_seq(items: Sequence[str]) -> None:
+    if items:
+        Path("seq.txt").write_text("\n".join(items))
+
+
+def write_text_optional(body: str | None) -> None:
+    if not body:
+        return
+    Path("opt.txt").write_text(body)
+
+
+def write_flag(enabled: bool) -> None:
+    if not enabled:
+        return
+    Path("flag.txt").write_text("ok")
+
+
+async def ingest_lines(rows: list[str]) -> None:
+    write_lines(rows)
+
+
+async def ingest_seq(rows: list[str]) -> None:
+    write_seq(rows)
+
+
+async def ingest_optional(text: str | None) -> None:
+    write_text_optional(text)
+
+
+async def ingest_flag(flag: bool) -> None:
+    write_flag(flag)
+"#,
+    )]);
+
+    let report = scan_path(&dir).unwrap();
+    let _ = fs::remove_dir_all(&dir);
+
+    let finding_entries: BTreeSet<&str> = report
+        .findings
+        .iter()
+        .map(|f| f.entry.name.as_str())
+        .collect();
+    assert_eq!(
+        finding_entries,
+        BTreeSet::from(["ingest_lines", "ingest_seq"]),
+        "concrete collection early-return/truthy guards must stay findings, not candidates: findings={:?} candidates={:?}",
+        report.findings,
+        report.candidates
+    );
+    let candidate_entries: BTreeSet<&str> = report
+        .candidates
+        .iter()
+        .map(|c| c.entry.name.as_str())
+        .collect();
+    assert_eq!(
+        candidate_entries,
+        BTreeSet::from(["ingest_flag", "ingest_optional"]),
+        "bool and Optional[str] guards must remain conditional candidates: candidates={:?}",
+        report.candidates
+    );
+}

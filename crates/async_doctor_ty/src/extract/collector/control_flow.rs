@@ -98,7 +98,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             return;
         }
         if !self.is_dead_branch_test(&if_stmt.test) {
-            let (guards, exact) = param_guards_from_test(&if_stmt.test, &self.locals.param_names);
+            let (guards, exact) = self.active_param_guards_from_test(&if_stmt.test);
             if exact && guards.len() == 1 {
                 self.push_unique_param_guard(guards[0].inverted());
             }
@@ -111,12 +111,110 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 break;
             }
             if !self.is_dead_branch_test(test) {
-                let (guards, exact) = param_guards_from_test(test, &self.locals.param_names);
+                let (guards, exact) = self.active_param_guards_from_test(test);
                 if exact && guards.len() == 1 {
                     self.push_unique_param_guard(guards[0].inverted());
                 }
             }
         }
+    }
+
+    /// Extract parameter guards from `test`, excluding parameters whose static
+    /// type is a concrete non-optional data/collection payload (`list`, `dict`,
+    /// `set`, `tuple`, `str`, `bytes`, `Sequence`, `Mapping`, ...).
+    ///
+    /// Guards like `if not lines: return` on `lines: list[str]` are defensive
+    /// empty-input checks, not boolean/optional mode toggles; `LiteralArg` can
+    /// never prune them as `False`/`None`, so recording a `ParamGuard` only
+    /// demotes real blocking findings into conditional candidates.
+    fn active_param_guards_from_test(
+        &self,
+        test: &Expr,
+    ) -> (Vec<async_doctor_core::ParamGuard>, bool) {
+        let (mut guards, exact) = param_guards_from_test(test, &self.locals.param_names);
+        if guards.is_empty() {
+            return (guards, false);
+        }
+        let orig_len = guards.len();
+        guards.retain(|g| !self.param_in_test_is_non_flag_data(test, g.index));
+        let is_exact = exact && orig_len == 1 && guards.len() == 1;
+        (guards, is_exact)
+    }
+
+    fn param_in_test_is_non_flag_data(&self, test: &Expr, param_index: u32) -> bool {
+        let Some(name) = self.locals.param_names.get(param_index as usize) else {
+            return false;
+        };
+        let Some(name_expr) = find_param_name_expr_in_test(test, name) else {
+            return false;
+        };
+        let Some(ty) = self.inferred_type_cached(name_expr) else {
+            return false;
+        };
+        let env = self.model.program_environment();
+        self.type_is_non_flag_data(ty, &env)
+    }
+
+    fn type_is_non_flag_data(
+        &self,
+        ty: ty_python_semantic::types::Type<'db>,
+        env: &ty_python_semantic::ProgramEnvironment<'db>,
+    ) -> bool {
+        if let Some(union) = ty.as_union() {
+            let mut saw_live = false;
+            for elem in union.elements(self.model.db()).iter() {
+                if matches!(elem, ty_python_semantic::types::Type::Never) {
+                    continue;
+                }
+                saw_live = true;
+                if !self.type_is_non_flag_data(*elem, env) {
+                    return false;
+                }
+            }
+            return saw_live;
+        }
+        if ty.is_none(self.model.db()) {
+            return false;
+        }
+        let Some(q) = self.type_to_instance_qualname(ty, env) else {
+            return false;
+        };
+        matches!(
+            q.as_str(),
+            "builtins.list"
+                | "builtins.tuple"
+                | "builtins.set"
+                | "builtins.frozenset"
+                | "builtins.dict"
+                | "builtins.str"
+                | "builtins.bytes"
+                | "builtins.bytearray"
+                | "builtins.memoryview"
+                | "collections.deque"
+                | "collections.abc.Sequence"
+                | "collections.abc.MutableSequence"
+                | "collections.abc.Mapping"
+                | "collections.abc.MutableMapping"
+                | "collections.abc.Set"
+                | "collections.abc.MutableSet"
+                | "collections.abc.Collection"
+                | "collections.abc.Iterable"
+                | "collections.abc.Sized"
+                | "typing.List"
+                | "typing.Tuple"
+                | "typing.Set"
+                | "typing.FrozenSet"
+                | "typing.Dict"
+                | "typing.Sequence"
+                | "typing.MutableSequence"
+                | "typing.Mapping"
+                | "typing.MutableMapping"
+                | "typing.AbstractSet"
+                | "typing.MutableSet"
+                | "typing.Collection"
+                | "typing.Iterable"
+                | "typing.Sized"
+        )
     }
 
     pub(crate) fn classify_early_exit(&self, if_stmt: &ast::StmtIf) -> Option<EarlyExitKind> {
@@ -287,7 +385,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         let (if_guards, if_exact) = if dead {
             (Vec::new(), false)
         } else {
-            param_guards_from_test(&if_stmt.test, &self.locals.param_names)
+            self.active_param_guards_from_test(&if_stmt.test)
         };
 
         if dead {
@@ -406,7 +504,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                     .unwrap_or_default()
             };
             let (elif_guards, elif_exact) = match clause.test.as_ref() {
-                Some(t) if !elif_dead => param_guards_from_test(t, &self.locals.param_names),
+                Some(t) if !elif_dead => self.active_param_guards_from_test(t),
                 _ => (Vec::new(), false),
             };
             if elif_dead {
@@ -540,5 +638,19 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             }
             self.invalidate_ext_qual_cache();
         }
+    }
+}
+
+fn find_param_name_expr_in_test<'a>(test: &'a Expr, target: &str) -> Option<&'a Expr> {
+    match test {
+        Expr::Name(n) if n.id.as_str() == target => Some(test),
+        Expr::UnaryOp(u) if matches!(u.op, ast::UnaryOp::Not) => {
+            find_param_name_expr_in_test(&u.operand, target)
+        }
+        Expr::BoolOp(b) if matches!(b.op, ast::BoolOp::And) => b
+            .values
+            .iter()
+            .find_map(|v| find_param_name_expr_in_test(v, target)),
+        _ => None,
     }
 }

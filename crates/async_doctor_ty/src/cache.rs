@@ -99,7 +99,11 @@ use serde::{Deserialize, Serialize};
 /// direct `functools.partial` calls, chained lambda `offload-stateful-session`,
 /// `self.<attr>` sync generators, concrete file `__iter__`/`json.load`/`tomllib.load`/
 /// `csv.reader`, `httpx.Client.stream` + sync response `iter_*`).
-pub const CACHE_SCHEMA_VERSION: u32 = 40;
+/// v41: non-flag data/collection parameter guards (`list`/`dict`/`str`/...) stay
+/// branch findings instead of conditional candidates; `unawaited-coroutine`
+/// strips only `DynamicType::Unknown` from explicitly-annotated `self.<attr>`
+/// unions on classes with unresolved external bases.
+pub const CACHE_SCHEMA_VERSION: u32 = 41;
 
 /// Tool version embedded in the cache path (from this crate's Cargo.toml).
 pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");
