@@ -192,7 +192,8 @@ cold/warm JSON parity).
 For detection rather than timing, the [paired PR corpus](bench/async-prs.md)
 locates one repair in each of 141 merged Python PRs. The separate
 [holdout](bench/holdout.md) adds 12 new repositories. Each PR runs 48 offline
-examples covering 11 rules, checking each entry and diagnostic tier.
+examples covering 11 rules, checking each entry and diagnostic tier. Weekly
+and manual CI runs replay all 153 pairs against a per-site baseline.
 
 ```sh
 cargo build --locked -p async_doctor

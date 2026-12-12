@@ -6,11 +6,11 @@ on:
   pull_request:
   workflow_dispatch:
   schedule:
-    # Weekly catch-up for the main-only stress job (also runs on every main push).
+    # Weekly pinned PR replay and cold-cache stress tests.
     - cron: "17 5 * * 1"
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -125,6 +125,38 @@ jobs:
 
       - name: cargo nextest (platform suite)
         run: cargo nextest run --workspace --profile ci
+
+  pr-replay:
+    name: Replay pinned Python repairs
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13.5'
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-replay
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo build --locked --release -p async_doctor
+      - name: Compare each changed site and control
+        run: python3 scripts/pr_corpus.py --all --out replay > replay.jsonl
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: pr-replay
+          path: |
+            replay/observations.csv
+            replay.jsonl
 
   stress:
     name: stress

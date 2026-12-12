@@ -1,3 +1,5 @@
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 import json
 import os
 import shutil
@@ -5,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from script_test_support import ROOT, diagnostic, executable, report, run_script, scanner
 
@@ -29,6 +32,32 @@ class PRCorpusTests(unittest.TestCase):
             pr_corpus.read_holdout({key.split("#")[0] + "#9999": {}})
         with self.assertRaises(ValueError):
             pr_corpus.read_holdout({"other/project#1": {"family": row["family"]}})
+
+    def test_batch_detects_swapped_sites_and_distinguishes_unmeasured_from_clean(self):
+        cases = {key: {"pr": key, "tier": "review", "rule": None} for key in ("o/r#1", "o/r#2")}
+        clean = {"atSite": {tier: [] for tier in pr_corpus.TIERS}}
+        hit = {"atSite": {**clean["atSite"], "findings": ["blocking-file"]}}
+        first = {"before": hit, "after": clean}
+        second = {"before": clean, "after": clean}
+        skipped = {"before": {"unmeasured": "incomplete", "skipped": ["template.py"]}, "after": clean}
+
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(StringIO()), redirect_stderr(StringIO()) as log:
+            root = Path(tmp)
+
+            def run(name, pairs, *, compare=True):
+                with patch.object(pr_corpus, "replay", side_effect=pairs):
+                    return pr_corpus.replay_batch(cases, None, None, root / name, compare=compare)
+
+            self.assertEqual(run("base", [first, second], compare=False), 0)
+            with patch.object(pr_corpus, "BASELINE", root / "base/observations.csv"):
+                self.assertEqual(run("same", [first, second]), 0)
+                self.assertEqual(run("swap", [second, first]), 1)
+                self.assertIn("2 differences from baseline", log.getvalue())
+                self.assertEqual(run("lost", [first, skipped]), 2)
+            with patch.object(pr_corpus, "BASELINE", root / "lost/observations.csv"):
+                self.assertEqual(run("known", [first, skipped]), 0)
+                self.assertEqual(run("recovered", [first, second]), 1)
+                self.assertEqual(run("error", [first, OSError("fetch failed")]), 2)
 
     def test_pair_checks_exact_tier_fixed_site_and_both_controls(self):
         row = {"tier": "candidate", "rule": "blocking-file", "control": {"rule": "dangling-task"}}

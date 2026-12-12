@@ -1,6 +1,6 @@
 # Paired repair holdout
 
-Use `--check-fixtures` on every change. Use `--holdout` to score the 12 original holdout repositories. **The first holdout run was blind. These cases now measure regressions.** Keep the next blind sample separate from both this set and the [141 development PRs](async-prs.md).
+Use `--check-fixtures` on every change. Use `--holdout` to score the 12 original holdout repositories and `--all` to [compare all 153 PRs](async-prs.md#compare-all-153-prs). **The first holdout run was blind. These cases now measure regressions.** Keep the next blind sample separate from both this set and the [141 development PRs](async-prs.md).
 
 ## CI checks each repair offline
 
@@ -32,7 +32,7 @@ Each JSON line names a family, PR, status and errors. Compare runs by `family`, 
 - `mismatch`: a measured site violates that contract. Inspect resolution and attribution before calling it a scanner bug.
 - `unmeasured`: a checkout, anchor or scan failed, a report was incomplete, or the target was excluded by Git, had limited inference, or the scan had no async entries. No credit for an absent alarm in these cases. A complete report alone cannot prove every import or entry resolved.
 
-`--holdout` exits 0 for all matches, 1 for mismatches, 2 if any pair was unmeasured. The initial replay exits **2**. Pull requests run only the offline suite.
+`--holdout` exits 0 for all matches, 1 for mismatches, 2 if any pair was unmeasured. The initial replay exits **2**. Pull requests run only the offline suite. Weekly and manual CI compare observations with the baseline, so a known miss does not continually fail CI.
 
 ## First observations: 10 matches, one miss, one excluded file
 
@@ -63,4 +63,4 @@ The offline examples all matched. They isolate the operation, so they do not tes
 1. Search merged Python PRs in a fresh time window (this set: January through June 2026). Search titles and bodies for operations and symptoms such as `thread.join`, `strong reference` and `missing await`. Select non-forks, one repository and one distinct repair family per case. A family identifies the operation and failure mechanism, not just `to_thread` or the rule ID. Exclude ports and backports. Check older unlabeled families manually.
 2. Read the patch and both pinned sources. Choose one production operation in the same `async def` on both sides, plus a different unchanged call and a specific forbidden rule. Confirm the merge's first parent actually contains the problem. For example, [AgentWatch#92](https://github.com/Shinraya-Tech-Labs/AgentWatch/pull/92) already had the fix in its parent, so only #86 counts.
 3. Record pins, side-specific anchors, rationale and tier in JSONL. Write a small original stdlib example named `<family>.py`. Keep the trigger and the nearest safe contrast. Document differences from upstream. Never vendor upstream code or snapshots of scanner output as labels.
-4. Run `python3 scripts/pr_corpus.py --verify 'owner/repo#number'` per PR. Freeze labels and environment before the first scan. Record misses and exclusions alongside matches. Once results inform a rule change, keep that case as a regression; use fresh repositories and repair families for the next blind measurement.
+4. Run `python3 scripts/pr_corpus.py --verify 'owner/repo#number'` per PR. Freeze labels and environment before the first scan. Record misses and exclusions alongside matches. Review new `--all` observations before adding the baseline rows, then run `python3 scripts/pr_corpus.py` to validate all pins offline. Once results inform a rule change, keep that case as a regression; use fresh repositories and repair families for the next blind measurement.

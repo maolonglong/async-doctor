@@ -2,7 +2,7 @@
 
 [The manifest](async-prs.jsonl) contains **141 merged PRs from 130 repositories**, dated September 2019 through December 2025. Each row points to one changed production Python call or context/iteration expression in the same `async def` before and after the fix. Use it to ask whether a particular diagnostic distinguishes the two versions. It is not a list of 141 findings or 141 reproduced runtime failures.
 
-Keep this development corpus separate from the [2026 holdout and offline regression suite](holdout.md). The selection and historical smoke results describe development PRs alone.
+Keep this development corpus separate from the [2026 holdout and offline regression suite](holdout.md). Only the [full comparison](#compare-all-153-prs) combines both manifests. The selection and historical smoke results describe development PRs alone.
 
 | Repair in the merged code | PRs | What the pair distinguishes |
 | --- | ---: | --- |
@@ -56,6 +56,25 @@ python3 scripts/pr_corpus.py 'Lightning-AI/LitServe#633' \
 Use a **new output directory** for each pair. Replay fetches the pinned trees, checks the first-parent relation and anchors, and uses a separate cold cache per side. It writes `before.json`, `after.json`, stderr and scanner exit codes. The `atSite`/optional `atControl` output groups rules by diagnostic tier when a chain step touches the exact file and side-specific line. Replay accepts scanner exit 0 or 1 and requires complete, untruncated, full-scope reports via `scripts/audit_compare.py`; command success alone does **not** mean the expected rule matched. Inspect the chain for multiline calls, worker boundaries and `open`/read/write findings attributed to the earlier `open`. An exact-line miss is not automatically a false negative.
 
 For a dependency-aware evaluation, supply a prepared, external environment for that project and record Python version, OS, dependency lock and scanner revision. If the repair changes dependencies, establish a compatible environment for both sides or document separate pins and the resulting confound. Treat absent dependencies, skipped files, timeouts and interrupted scans as unknown. To compare two scanner versions, keep the source side and environment fixed and run `python3 scripts/audit_compare.py diff old/before.json new/before.json --strict` (and separately for `after`). To measure timing or cold/warm parity, use `bench/run.sh` and `bench/repos.toml`; this corpus does not change that benchmark.
+
+## Compare all 153 PRs
+
+Weekly and manual CI replay 141 development PRs and 12 holdout PRs in an empty CPython 3.13.5 environment. To reproduce on Linux, use a new output directory and the release binary:
+
+```sh
+cargo build --locked --release -p async_doctor
+mkdir -p bench/.repos
+python3 scripts/pr_corpus.py --all --out bench/.repos/replay-1 > bench/.repos/replay-1.jsonl
+diff -u bench/async-prs-baseline.csv bench/.repos/replay-1/observations.csv
+```
+
+The [baseline](async-prs-baseline.csv) records observations, **not expected behavior**. Each PR has a fingerprint of its pins, labels and anchors. The comparison checks all rule/tier sets at each changed site and available control on both sides. It does not compare unrelated sites, messages, counts or full chains. A blank measured cell means no diagnostic at that anchor; a blank control cell may also mean the manifest has no control. `!` denotes an unmeasured side. The JSONL retains the reason and skipped files.
+
+`--all` exits 0 for unchanged observations, 1 for changes (including improvements), or 2 for newly unmeasured cases or execution failures. A failed fetch, lost anchor, invalid report or scanner process failure cannot be accepted as a baseline. Inspect the CI artifact `pr-replay`, reproduce differences individually, and update only reviewed rows. Keep the labels independent of scanner output. Offline validation checks the baseline fingerprints against both manifests.
+
+The first Linux x86-64 release run on 2026-12-12 produced **72 matches, 34 mismatches, 42 review cases and 5 unmeasured pairs**. Among 97 measured finding targets, 63 matched the expected tier alone, 31 lacked the target at the old anchor and three had both a finding and a candidate for the same rule there. All seven candidates, one advice case and one negative matched. No measured fixed anchor or unchanged control had diagnostics. Both sides of all 148 measured pairs had unresolved third-party imports. These counts measure changes in this environment, not general accuracy.
+
+Four pairs had incomplete reports (`Azure/azure-sdk-for-python#24370` and `#43606`, `nanome-ai/nanome-lib#262`, `Zeus-Eternal/AI-Karen#592`). Git ignored the target in `mholzi/beatify#526`. They receive no credit. A `review` row still participates in the comparison without assigning credit for a specific rule.
 
 ## Historical smoke observations
 

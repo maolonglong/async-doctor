@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "bench/async-prs.jsonl"
 HOLDOUT = ROOT / "bench/async-prs-holdout.jsonl"
 SELECTION = ROOT / "bench/async-prs-fixtures.csv"
+BASELINE = ROOT / "bench/async-prs-baseline.csv"
 FIXTURES = ROOT / "fixtures/paired_repairs"
 EXPECTED = {'finding': ['findings'], 'candidate': ['candidates'], 'advice': ['advice'], 'negative': []}
 RULES = set(re.findall(r"^## ([a-z-]+)$", (ROOT / "docs/rules.md").read_text(), re.M))
@@ -334,9 +335,24 @@ def snapshot(row, result):
     return record
 
 
-def replay_batch(cases, binary, python, output):
+def read_baseline():
+    baseline = {}
+    with BASELINE.open(encoding='utf-8', newline='') as file:
+        for old in csv.DictReader(file):
+            key = old['pr'].lower()
+            if key in baseline or '!error' in old.values():
+                raise ValueError(f'{key}: duplicate or failed baseline observation')
+            baseline[key] = old
+    return baseline
+
+
+def replay_batch(cases, binary, python, output, *, compare=False):
     output.mkdir(parents=True, exist_ok=False)
     counts = Counter()
+    changes = 0
+    failed = False
+    if compare:
+        baseline = read_baseline()
     with (output / 'observations.csv').open('w', encoding='utf-8', newline='') as file:
         columns = ['pr', 'pin', 'status', 'before', 'after', 'before_control', 'after_control']
         writer = csv.DictWriter(file, fieldnames=columns, lineterminator='\n')
@@ -348,8 +364,22 @@ def replay_batch(cases, binary, python, output):
             current = snapshot(row, result)
             writer.writerow(current)
             file.flush()
+            if not compare:
+                continue
+            old = baseline.pop(key, {})
+            delta = [f'{k}: {old.get(k)!r} -> {current.get(k, "")!r}' for k in columns
+                     if old.get(k) != current.get(k, '')]
+            if delta or 'before' not in result:
+                changes += 1
+                failed |= result['status'] == 'unmeasured'
+                print(f"{row['pr']}: {'; '.join(delta + result['errors'])}", file=sys.stderr)
     print(dict(counts), file=sys.stderr)
-    return 2 if counts['unmeasured'] else int(counts['mismatch'] > 0)
+    if not compare:
+        return 2 if counts['unmeasured'] else int(counts['mismatch'] > 0)
+    for key in baseline:
+        print(f'{key}: missing from manifests', file=sys.stderr)
+    print(f'{changes + len(baseline)} differences from baseline', file=sys.stderr)
+    return 2 if failed else int(bool(changes or baseline))
 
 
 def main():
@@ -358,6 +388,7 @@ def main():
     mode.add_argument('pr', nargs='?', help='owner/repo#number; omit for offline validation')
     mode.add_argument('--check-fixtures', action='store_true', help='scan paired examples offline')
     mode.add_argument('--holdout', action='store_true', help='replay and score all holdout PRs from GitHub')
+    mode.add_argument('--all', action='store_true', help='replay both corpora in an empty venv and compare to baseline')
     parser.add_argument('--verify', action='store_true', help='check GitHub metadata and source for one PR using gh')
     parser.add_argument('--binary', type=Path, default=ROOT / 'target/release/async-doctor')
     parser.add_argument('--python', type=Path, help='prepared external Python environment')
@@ -374,7 +405,18 @@ def main():
         return
     if args.check_fixtures:
         return check_fixtures(fixtures, args.binary.resolve(strict=True))
+    if args.all:
+        if not args.out or args.python or sys.version_info[:2] != (3, 13):
+            parser.error('--all requires Python 3.13 and --out; it creates its own empty venv')
+        with tempfile.TemporaryDirectory() as tmp:
+            python = Path(tmp) / 'env'
+            venv.create(python, with_pip=False)
+            return replay_batch(cases | holdout, args.binary.resolve(strict=True), python,
+                                args.out.resolve(), compare=True)
     if args.pr is None and not args.holdout:
+        pins = {key: row['pin'] for key, row in read_baseline().items()}
+        if pins != {key: case_pin(row) for key, row in (cases | holdout).items()}:
+            raise ValueError('baseline does not match the pinned cases; review --all differences')
         print(f'{len(cases)} PRs; {len({k.split("#")[0] for k in cases})} repositories')
         print(dict(Counter(row['change'] for row in cases.values())))
         print(f'{len(holdout)} holdout PRs with paired fixtures')
