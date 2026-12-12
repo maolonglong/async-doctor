@@ -13,7 +13,9 @@ The 48 [original examples](../fixtures/paired_repairs) cover 11 rules: 40 findin
 
 Keep the original label when reducing a PR to a small stdlib example. Three development PRs require review and have **fixture-only** expectations: `coroutine_condition` and `negated_check` supply a known coroutine in a boolean test, and `dual_context` implements both context manager protocols. Those examples do not relabel the original repositories.
 
-Each file defines `before`, `after` and `control`. Only `before` may produce the labeled rule, and only at the specified tier. `after` and `control` must stay clean. A `negative` example must stay clean throughout. The check compares sets of entry, tier and rule per file, ignoring duplicate paths to the same operation, line numbers, IDs and wording. Losing one finding and adding another in a different entry fails even if totals stay flat.
+Each file defines `before`, `after` and `control`. Only `before` may produce the labeled rule, and only at the specified tier. `after` and `control` must stay clean. A `negative` example must stay clean throughout. By default the check compares sets of entry, tier and rule per file, ignoring duplicate paths to the same operation, line numbers, IDs and wording. Losing one finding and adding another in a different entry fails even if totals stay flat.
+
+[`token_lock`](../fixtures/paired_repairs/token_lock.py) also has the [exact short-lock expectation](async-prs.md#reproduce-a-pair). The checker reads the `before` definition and its single `with` expression from the fixture AST. It requires exactly one `blocking-lock` candidate there, with `reason: "short-lock"` and `fix.hint: ""`. A second ID for that operation fails.
 
 ## Full replay measures one changed site and one unchanged control per PR
 

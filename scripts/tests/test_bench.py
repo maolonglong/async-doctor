@@ -80,6 +80,73 @@ class PRCorpusTests(unittest.TestCase):
                 self.assertTrue(pr_corpus.mismatches(row, pair))
                 pair[side][anchor][tier].clear()
 
+    def lock_cases(self, row, entry_line):
+        entry = {"file": row["path"], "line": entry_line, "name": row["function"]}
+        step = {"file": row["path"], "line": row["before_line"], "text": row["before_call"]}
+        item = dict(diagnostic(), rule="blocking-lock", reason="short-lock", fix={"hint": ""},
+                    entry=entry, chain=[step])
+        yield "valid", [item]
+        yield "missing", []
+        yield "wrong entry", [dict(item, entry=dict(entry, name="other"))]
+        yield "wrong entry file", [dict(item, entry=dict(entry, file="other.py"))]
+        yield "wrong entry line", [dict(item, entry=dict(entry, line=entry_line + 1))]
+        yield "wrong operation", [dict(item, chain=[dict(step, text="self.other")])]
+        yield "wrong reason", [dict(item, reason="thread-start-wait")]
+        yield "unsafe hint", [dict(item, fix={"hint": "use async with"})]
+        yield "missing hint", [dict(item, fix={})]
+        yield "duplicate operation", [item, dict(item, id="id-2")]
+
+    def test_token_lock_requires_one_direct_candidate_and_clean_fixed_and_control_entries(self):
+        development = pr_corpus.read_cases()
+        key = "fal-ai/fal#354"
+        row = pr_corpus.read_fixtures(development, pr_corpus.read_holdout(development))[key]
+        with patch.object(pr_corpus, "scan") as scan, redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            for case, items in self.lock_cases(row, row["entry_line"]):
+                with self.subTest(case=case):
+                    scan.return_value = report(candidates=items, asyncEntryCount=3)
+                    self.assertEqual(pr_corpus.check_fixtures({key: row}, None), int(case != "valid"))
+                if case == "valid":
+                    for name in ("after", "control"):
+                        with self.subTest(name=name):
+                            item = dict(diagnostic("extra"), entry={"name": name, "file": row["path"], "line": 1})
+                            scan.return_value = report(candidates=items, findings=[item], asyncEntryCount=3)
+                            self.assertEqual(pr_corpus.check_fixtures({key: row}, None), 1)
+
+    def test_real_lock_anchors_check_attribution_not_just_rule_sets(self):
+        development = pr_corpus.read_cases()
+        for key, entry_line in (("fal-ai/fal#354", 112), ("modelcontextprotocol/python-sdk#1151", 82),
+                                ("natekspencer/pylitterbot#182", 78)):
+            row = development[key]
+            for case, items in self.lock_cases(row, entry_line):
+                with self.subTest(key=key, case=case):
+                    pair = {}
+                    for side in ("before", "after"):
+                        data = report(candidates=items if side == "before" else [], findings=[diagnostic("other")])
+                        pair[side] = {name: pr_corpus.observations(site, side, data)
+                                      for name, site in pr_corpus.sites(row)}
+                    pair["before"]["entryLine"] = entry_line
+                    self.assertEqual(bool(pr_corpus.mismatches(row, pair)), case != "valid")
+                    if case == "valid":
+                        step = {"file": row["path"], "line": row["after_line"]}
+                        bad = dict(items[0], rule="blocking-file", chain=[step])
+                        pair["after"]["atSite"] = pr_corpus.observations(row, "after", report(findings=[bad]))
+                        self.assertTrue(pr_corpus.mismatches(row, pair))
+
+    def test_baselining_an_incorrect_lock_observation_does_not_waive_the_expectation(self):
+        key = "fal-ai/fal#354"
+        row = pr_corpus.read_cases()[key]
+        pair = {side: {name: pr_corpus.observations(site, side, report()) for name, site in pr_corpus.sites(row)}
+                for side in ("before", "after")}
+        pair["before"]["entryLine"] = 112
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(StringIO()), redirect_stderr(StringIO()) as log:
+            root = Path(tmp)
+            with patch.object(pr_corpus, "replay", return_value=pair):
+                self.assertEqual(pr_corpus.replay_batch({key: row}, None, None, root / "base"), 1)
+                with patch.object(pr_corpus, "BASELINE", root / "base/observations.csv"):
+                    self.assertEqual(pr_corpus.replay_batch({key: row}, None, None, root / "again", compare=True), 1)
+            self.assertIn("0 differences from baseline", log.getvalue())
+            self.assertIn("1 failed short-lock expectations", log.getvalue())
+
     def test_check_site_accepts_with_and_for_protocol_expressions(self):
         row = {
             "pr": "o/r#1",
@@ -97,6 +164,8 @@ class PRCorpusTests(unittest.TestCase):
         pr_corpus.check_site(row, "after", "async def run(self):\n    async with self._lock:\n        pass\n")
         with self.assertRaises(ValueError):
             pr_corpus.check_site(row, "before", "async def run(self):\n    with self._other:\n        pass\n")
+        with self.assertRaises(ValueError):
+            pr_corpus.check_site(row, "after", "async def run(self):\n    with self._lock:\n        pass\n")
 
         row.update(change="await-call", tier="finding", rule="unawaited-coroutine",
                    before_call="stream", after_call="stream")

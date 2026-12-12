@@ -29,6 +29,13 @@ EXPECTED = {'finding': ['findings'], 'candidate': ['candidates'], 'advice': ['ad
 RULES = set(re.findall(r"^## ([a-z-]+)$", (ROOT / "docs/rules.md").read_text(), re.M))
 
 
+def short_lock(row):
+    # The candidate lock pairs exercise direct `with threading.Lock` acquisitions,
+    # not the other blocking-lock operations (join, queue.get, acquire, ...).
+    return (row.get('tier') == 'candidate' and row['rule'] == 'blocking-lock'
+            and row.get('change', 'async-api') == 'async-api')
+
+
 def sites(row):
     yield 'atSite', row
     if 'control' in row:
@@ -115,13 +122,20 @@ def read_fixtures(development, holdout):
     families = {row['family'] for row in cases.values()}
     if len(families) != len(cases) or families != {path.stem for path in FIXTURES.glob('*.py')}:
         raise ValueError('expected one paired repair file per distinct family')
-    for family in sorted(families):
-        source = FIXTURES / f'{family}.py'
-        entries = [node.name for node in ast.parse(source.read_bytes()).body
+    for key, row in cases.items():
+        source = FIXTURES / f"{row['family']}.py"
+        entries = [node for node in ast.parse(source.read_bytes()).body
                    if isinstance(node, ast.AsyncFunctionDef)]
         for name in ('before', 'after', 'control'):
-            if entries.count(name) != 1:
+            if sum(node.name == name for node in entries) != 1:
                 raise ValueError(f'{source}: expected one async def {name}')
+        if short_lock(row):
+            before = next(node for node in entries if node.name == 'before')
+            locks = [item.context_expr for node in before.body if isinstance(node, ast.With) for item in node.items]
+            if len(locks) != 1:
+                raise ValueError(f'{source}: expected one direct lock context in before')
+            cases[key] = dict(row, path=source.name, function='before', entry_line=before.lineno,
+                              before_line=locks[0].lineno, before_call=ast.unparse(locks[0]))
     return cases
 
 
@@ -151,11 +165,14 @@ def check_site(row, side, source):
         elif row['tier'] == 'finding':
             calls = [call for call in calls if isinstance(parents[call], ast.Expr)
                      or (isinstance(parents[call], ast.AsyncFor) and parents[call].iter is call)]
+    if short_lock(row):
+        context = ast.With if side == 'before' else ast.AsyncWith
+        calls = [call for call in calls if isinstance(call, context)]
     if (not scopes or not isinstance(scopes[-1], ast.AsyncFunctionDef)
             or '.'.join(node.name for node in scopes) != row['function'] or not calls):
         raise ValueError(f"{row['pr']} {side}: expected {row['function']} / "
                          f"{row[side + '_call']} at {row['path']}:{line}")
-    return ast.dump(calls[0])
+    return scopes[-1].lineno, ast.dump(calls[0])
 
 
 def verify(row):
@@ -179,19 +196,36 @@ def verify(row):
             or commit['parents']['nodes'][0]['oid'] != row['before']):
         raise ValueError(f"{row['pr']}: merge metadata does not match")
     for name, site in sites(row):
-        before = check_site(site, 'before', data['before']['text'])
-        after = check_site(site, 'after', data['after']['text'])
+        _, before = check_site(site, 'before', data['before']['text'])
+        _, after = check_site(site, 'after', data['after']['text'])
         if name == 'atControl' and 'family' in row and before != after:
             raise ValueError(f"{row['pr']}: the control expression changed")
     print(f"{row['pr']}: verified merge, first parent and both source sites")
 
 
+def operation(tier, item):
+    entry = item['entry']
+    fix = item.get('fix')
+    return {'tier': tier, 'rule': item['rule'], 'entry': [entry['file'], entry['line'], entry.get('name')],
+            'chain': [[step['file'], step['line'], step.get('text')] for step in item.get('chain', [])],
+            'reason': item.get('reason'), 'hint': fix.get('hint') if isinstance(fix, dict) else None}
+
+
+def expected_lock(row, entry_line):
+    return {'tier': 'candidates', 'rule': 'blocking-lock', 'entry': [row['path'], entry_line, row['function']],
+            'chain': [[row['path'], row['before_line'], row['before_call']]], 'reason': 'short-lock', 'hint': ''}
+
+
 def observations(row, side, report):
     line = row[side + '_line']
-    return {tier: sorted({item['rule'] for item in report[tier]
-                          if any(step['file'] == row['path']
-                                 and step['line'] <= line <= step.get('endLine', step['line'])
-                                 for step in item.get('chain', []))}) for tier in TIERS}
+    hits = {tier: [item for item in report[tier]
+                   if any(step['file'] == row['path'] and step['line'] <= line <= step.get('endLine', step['line'])
+                          for step in item.get('chain', []))] for tier in TIERS}
+    result = {tier: sorted({item['rule'] for item in items}) for tier, items in hits.items()}
+    if short_lock(row):
+        # Keep multiplicity and attribution separate from the historical rule sets.
+        result['operations'] = [operation(tier, item) for tier, items in hits.items() for item in items]
+    return result
 
 
 def function_observations(row, report):
@@ -231,8 +265,7 @@ def replay(row, binary, python, output):
             subprocess.run([*git, 'checkout', '-q', '--detach', row[side]], check=True, timeout=180,
                            env=dict(os.environ, GIT_LFS_SKIP_SMUDGE='1'))
             source = (checkout / row['path']).read_bytes()
-            for _, site in sites(row):
-                check_site(site, side, source)
+            entry_lines = {name: check_site(site, side, source)[0] for name, site in sites(row)}
             try:
                 report = scan(binary, python, checkout, output / f'{side}.json', Path(tmp) / (side + '-cache'))
             except IncompleteReport as err:
@@ -245,6 +278,8 @@ def replay(row, binary, python, output):
                           **{name: observations(site, side, report) for name, site in sites(row)},
                           'inFunction': function_observations(row, report),
                           'environment': report['environment']}
+            if short_lock(row):
+                pair[side]['entryLine'] = entry_lines['atSite']
             # Discovery honors ignore patterns even for files tracked by Git.
             ignored = subprocess.run([*git, 'check-ignore', '--no-index', '-q', '--', row['path']])
             if ignored.returncode != 1:
@@ -260,7 +295,12 @@ def replay(row, binary, python, output):
 def mismatches(row, pair):
     errors = []
     for side in ('before', 'after'):
-        if row['tier'] != 'review':
+        if short_lock(row):
+            expected = [expected_lock(row, pair[side].get('entryLine'))] if side == 'before' else []
+            actual = pair[side]['atSite'].get('operations')
+            if actual != expected:
+                errors.append(f'{side} lock: expected {expected}, got {actual}')
+        elif row['tier'] != 'review':
             expected = EXPECTED[row['tier']] if side == 'before' else []
             actual = [tier for tier in TIERS if row['rule'] in pair[side]['atSite'][tier]]
             if actual != expected:
@@ -287,6 +327,14 @@ def check_fixtures(cases, binary):
         path = row['family'] + '.py'
         # These small programs have no unrelated operations. A new rule on a
         # fixed or control entry is a regression even if the target vanished.
+        if short_lock(row):
+            expected = [expected_lock(row, row['entry_line'])]
+            actual = [operation(tier, item) for tier in TIERS for item in report[tier]
+                      if item['entry']['file'] == path or any(s['file'] == path for s in item.get('chain', []))]
+            if actual != expected:
+                failed += 1
+                print(f"{path} ({row['pr']}): expected {expected}, got {actual}", file=sys.stderr)
+            continue
         expected = {('before', tier, row['rule']) for tier in EXPECTED[row['tier']]}
         actual = {(item['entry']['name'], tier, item['rule']) for tier in TIERS
                   for item in report[tier] if item['entry']['file'] == path}
@@ -350,6 +398,7 @@ def replay_batch(cases, binary, python, output, *, compare=False):
     output.mkdir(parents=True, exist_ok=False)
     counts = Counter()
     changes = 0
+    violations = 0
     failed = False
     if compare:
         baseline = read_baseline()
@@ -369,8 +418,13 @@ def replay_batch(cases, binary, python, output, *, compare=False):
             old = baseline.pop(key, {})
             delta = [f'{k}: {old.get(k)!r} -> {current.get(k, "")!r}' for k in columns
                      if old.get(k) != current.get(k, '')]
+            # An exact expectation cannot be waived by recording a miss in the baseline.
+            violation = short_lock(row) and result['status'] != 'match'
+            if violation:
+                violations += 1
             if delta or 'before' not in result:
                 changes += 1
+            if delta or violation or 'before' not in result:
                 failed |= result['status'] == 'unmeasured'
                 print(f"{row['pr']}: {'; '.join(delta + result['errors'])}", file=sys.stderr)
     print(dict(counts), file=sys.stderr)
@@ -379,7 +433,9 @@ def replay_batch(cases, binary, python, output, *, compare=False):
     for key in baseline:
         print(f'{key}: missing from manifests', file=sys.stderr)
     print(f'{changes + len(baseline)} differences from baseline', file=sys.stderr)
-    return 2 if failed else int(bool(changes or baseline))
+    if violations:
+        print(f'{violations} failed short-lock expectations', file=sys.stderr)
+    return 2 if failed else int(bool(changes or baseline or violations))
 
 
 def main():
@@ -430,7 +486,14 @@ def main():
     pair = replay(row, binary, args.python.absolute(), args.out.resolve())
     for result in pair.values():
         print(json.dumps(result, ensure_ascii=False))
-    return 2 if any('unmeasured' in result for result in pair.values()) else 0
+    if any('unmeasured' in result for result in pair.values()):
+        return 2
+    if short_lock(row):
+        errors = mismatches(row, pair)
+        for error in errors:
+            print(error, file=sys.stderr)
+        return int(bool(errors))
+    return 0
 
 
 if __name__ == '__main__':
