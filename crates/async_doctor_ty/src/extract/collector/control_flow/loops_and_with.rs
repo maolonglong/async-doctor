@@ -225,8 +225,12 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                     self.walk_call_children(call, is_offload);
                 }
                 if let Some(callee) = self.resolve_dunder(&item.context_expr, "__enter__")
-                    && (!matches!(item.context_expr, Expr::Call(_))
-                        || matches!(callee, CalleeRef::Project(_)))
+                    && match (&item.context_expr, &callee) {
+                        (Expr::Call(call), CalleeRef::External { qualname }) => {
+                            self.call_returns_existing_lock(call, qualname)
+                        }
+                        _ => true,
+                    }
                 {
                     let is_bound_call = matches!(callee, CalleeRef::Project(_));
                     self.push_edge(

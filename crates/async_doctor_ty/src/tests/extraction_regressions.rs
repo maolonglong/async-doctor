@@ -8,6 +8,90 @@ use crate::scan_path;
 use crate::tests::helpers::temp_project;
 
 #[test]
+fn socket_mode_belongs_to_one_stable_instance_field() {
+    let dir = temp_project(&[(
+        "app.py",
+        r#"
+import socket
+
+class Wakeup:
+    def __init__(self):
+        self.tx, self.rx = socket.socketpair()
+        self.tx.setblocking(False)
+        self.tx.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1)
+    def notify(self):
+        self.tx.send(b'x')
+
+class Client:
+    def __init__(self):
+        self.tx = socket.socket()
+        self.tx.settimeout(0.0)
+    def send(self): self.tx.send(b'x')
+    def resolve(self): self.tx.connect(('localhost', 80))
+
+class Mutable:
+    def __init__(self):
+        self.tx = socket.socket()
+        self.tx.setblocking(False)
+    def reset(self): self.tx.settimeout(1)
+    def send(self): self.tx.send(b'x')
+
+class Aliased:
+    def __init__(self):
+        self.tx = socket.socket()
+        self.tx.setblocking(False)
+        other = self.tx
+        other.setblocking(True)
+    def send(self): self.tx.send(b'x')
+
+class Conditional:
+    def __init__(self, flag):
+        self.tx = socket.socket()
+        if flag: self.tx.setblocking(False)
+    def send(self): self.tx.send(b'x')
+
+class Exposed:
+    def __init__(self):
+        self.sock = socket.socket()
+        self.sock.setblocking(False)
+    def send(self): self.sock.send(b'x')
+
+async def external(obj: Exposed):
+    obj.sock.setblocking(True)
+    obj.send()
+
+async def notify(w: Wakeup): w.notify()
+async def receive(w: Wakeup): w.rx.recv(1)
+async def send(c: Client): c.send()
+async def dns(c: Client): c.resolve()
+async def reset(m: Mutable): m.reset(); m.send()
+async def alias(a: Aliased): a.send()
+async def conditional(c: Conditional): c.send()
+"#,
+    )]);
+    let report = scan_path(&dir).unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    let mut entries: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule == "blocking-socket")
+        .map(|f| f.entry.name.as_str())
+        .collect();
+    entries.sort_unstable();
+    assert_eq!(
+        entries,
+        [
+            "alias",
+            "conditional",
+            "dns",
+            "external",
+            "receive",
+            "reset"
+        ]
+    );
+}
+
+#[test]
 fn bound_method_param_guard_and_method_callback_end_to_end() {
     let dir = temp_project(&[(
         "app.py",

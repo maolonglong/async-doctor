@@ -20,6 +20,7 @@ mod helpers;
 mod higher_order_and_narrowing;
 mod httpx2;
 mod llm_advice_rules;
+mod locks;
 mod offload;
 mod param_guards;
 mod path_ops;

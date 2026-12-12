@@ -260,6 +260,7 @@ fn stdlib_sink_map() -> &'static FxHashMap<&'static str, SinkHit> {
             ("Thread.join", "threading.Thread.join"),
             ("Queue.get", "queue.Queue.get"),
             ("Queue.put", "queue.Queue.put"),
+            ("_queue.SimpleQueue.get", "queue.SimpleQueue.get"),
             (
                 "concurrent.futures._base.Future.result",
                 "concurrent.futures.Future.result",

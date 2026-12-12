@@ -126,9 +126,12 @@ A contended lock, blocking queue get, `concurrent.futures.Future.result()` or\n\
 `exception()`, `Executor.map` consumption, or `wait()` on the event-loop thread\n\
 freezes every task sharing the loop while the wait lasts. Actual delay depends\n\
 on contention, queue state, and whether the awaited thread work is complete.\n\
-Completed Future reads and literal nonpositive-timeout polls do not wait for\n\
-completion; this does not make their receiver or argument evaluation safe.\n\
-Context-managed `with threading.Lock()` / `RLock()` acquisitions (`short-lock`) and `Thread.start()` (`thread-start-wait`) are downgraded to candidates.",
+Completed Future reads and Future polls with literal nonpositive timeouts do\n\
+not wait. A literal zero timeout also makes lock acquisition, `threading.Event.wait`,\n\
+`queue.Queue` get/put and `queue.SimpleQueue.get` immediate polls, whether passed\n\
+by position or keyword. Receiver and argument evaluation can still block.\n\
+Context-managed thread locks, semaphores and conditions (`short-lock`) and\n\
+`Thread.start()` (`thread-start-wait`) are candidates, not findings.",
         fix: "",
         check: "\
 - Which threads contend on the lock, queue, or future, and whether the awaited work can still be running when the loop reaches this call.",

@@ -61,6 +61,10 @@ pipe fds, blocking DNS (`getaddrinfo`, `gethostbyname*`, `gethostbyaddr`,
 `getnameinfo`, `getfqdn`), `SSLContext.wrap_socket` / `SSLSocket` handshakes
 and reads/writes, or sync `smtplib` / `imaplib` / `poplib` / `ftplib` clients
 on the loop thread (0-arg `ftplib.FTP()` without a host stays clean).
+The scanner recognizes non-blocking socket operations on local variables
+and stable instance fields created with `socket()` or `socketpair()` and
+immediately set to `setblocking(False)` or `settimeout(0)` in `__init__`.
+Reassignment, mode changes, and aliases in the class invalidate this proof.
 `FTP.mlsd()` returns a generator: `list(ftp.mlsd())` consumes it on the loop,
 while `await asyncio.to_thread(list, ftp.mlsd())` consumes it on a worker. Passing a
 literal non-IP hostname tuple (e.g. `("localhost", port)`) to non-blocking
@@ -197,28 +201,25 @@ blocking `input()` on the loop.
 
 ## blocking-lock
 
-Threading locks, `queue.Queue`, `threading.Thread.join` (and `Thread.start` as a
-`thread-start-wait` candidate), `multiprocessing` (`Process.join`, `Pipe`
+Threading locks, `queue.Queue`, `queue.SimpleQueue.get`, `threading.Thread.join`,
+`Thread.start` (`thread-start-wait` candidate), `multiprocessing` (`Process.join`, `Pipe`
 `Connection.{send*,recv*,poll(timeout>0)}`, `Queue`/`SimpleQueue`/`JoinableQueue`,
 `Pool.{apply,map,starmap,join,__exit__}`), blocking `concurrent.futures.Future.result` /
-`exception`, `Executor.{map,shutdown(wait=True),__exit__}`, `as_completed`, and
-`concurrent.futures.wait` on the loop. After an unconditional `wait` with no
-timeout and `ALL_COMPLETED`, the scanner recognizes futures in literal
-collections passed directly or assigned in the immediately preceding statement.
-Intervening code can remove a future or rebind its name. Futures yielded by
-`as_completed` are also complete.
+`exception`, `Executor.{map,shutdown(wait=True),__exit__}`, `as_completed`, and `concurrent.futures.wait` on the loop.
 
-**Notes:**
-
-- `with lock:` on `threading.Lock` (also `_thread.LockType`) yields a `short-lock`
-  candidate, not proof of contention. If the holder awaits, another task can block
-  the loop acquiring the lock. `RLock` allows reentry on the same thread;
-  `asyncio.Lock` protects tasks on one loop only.
-- Thread-identity off-loop guards drop blocking sites in that branch when the
-  other side looks like a loop-thread id (`loop_thread_id`,
-  `hass.loop_thread_id`, …) compared with `threading.get_ident()`, or
-  `current_thread() is not main_thread()` (and the complementary else of an
-  on-loop test). Arbitrary `owner != get_ident()` compares are not off-loop.
+- `with` on `threading.Lock` (also `_thread.LockType`), `RLock`, `Semaphore`, `BoundedSemaphore` or
+  `Condition` yields a `short-lock` candidate, not proof of contention. This includes typed accessors
+  (`with shared():`), not `with threading.Lock():`. Holding a lock across `await` risks deadlock.
+  `RLock` allows same-thread reentry; `asyncio.Lock` only protects tasks on one loop.
+- `lock.acquire(True, 0)`, `threading.Event.wait(0)`, `q.get(True, 0)`, `q.put(item, True, 0)` and
+  equivalent `timeout=0` calls are polls, as are `blocking=False` (locks) and `block=False` (queues).
+  `queue.SimpleQueue.put` never waits for space. Receivers and arguments are still analyzed.
+- An unconditional `wait` with `ALL_COMPLETED` and no timeout proves completion for literal collections
+  passed directly or assigned immediately before it; intervening code can remove or rebind a future.
+  Futures yielded by `as_completed` are also complete.
+- Off-loop guards include `threading.get_ident() != loop_thread_id` (also `hass.loop_thread_id`),
+  `current_thread() is not main_thread()` and the complementary `else` of an on-loop test.
+  Arbitrary `owner != get_ident()` comparisons do not prove off-loop execution.
 - Completion guards require the actual `concurrent.futures.Future.done` and
   `result` / `exception` methods, including inherited methods, not custom
   same-name methods.
@@ -226,14 +227,11 @@ Intervening code can remove a future or rebind its name. Futures yielded by
   `and`/`or`, and ternaries, including `if not future.done(): return`.
   Explicit receiver replacement invalidates the proof; deferred functions
   cannot inherit it, and only shared proofs survive continuing branches.
-- Direct literal nonpositive `timeout` values on the actual Future `result`
-  and `exception` methods are immediate polls, not completion waits. This
-  includes signed numeric zero/negative values and `False`, passed positionally
-  or by keyword on bound or unbound calls. Dynamic timeout values remain
-  unproven. Receiver and argument evaluation are still analyzed; custom methods
-  and asyncio Futures do not inherit the concurrent Future sink/exemption by
-  name. Negative-timeout polling is specific to Futures;
-  `Lock.acquire(timeout=-1)` can wait forever.
+- Future `result` and `exception` poll on literal nonpositive timeouts (signed numeric zero,
+  negatives or `False`, positional or keyword, bound or unbound). Dynamic values remain unproven.
+  Receiver and argument evaluation are still analyzed. Custom methods and asyncio Futures do not
+  inherit the concurrent Future sink/exemption by name. Negative-timeout polling is specific to
+  Futures; `Lock.acquire(timeout=-1)` can wait forever.
 - Completion analysis is local and structural, not a general heap/alias or
   arbitrary-call mutation model. It does not establish completion from
   cross-coroutine channel/portal coordination. A concurrent Future is not

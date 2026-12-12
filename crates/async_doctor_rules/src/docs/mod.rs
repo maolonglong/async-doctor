@@ -264,9 +264,9 @@ pub static CANDIDATE_REASON_DOCS: &[CandidateReasonDoc] = &[
     },
     CandidateReasonDoc {
         reason: "short-lock",
-        title: "Context-managed `threading.Lock` / `RLock` acquisition",
+        title: "Context-managed thread lock, semaphore, or condition acquisition",
         rules: &["blocking-lock"],
-        summary: "A `with` acquires a thread lock. Check who shares it and whether the holder suspends, including through a `@contextmanager` wrapper.",
+        summary: "A `with` acquires a `threading.Lock`, `RLock`, `Semaphore`, `BoundedSemaphore`, or `Condition`'s underlying lock. Check who shares it and whether the holder suspends, including through a `@contextmanager` wrapper.",
         body: "A candidate does not prove contention. If a task holds a `threading.Lock` across an `await`, another task acquiring it can block the loop that must resume the holder. An `RLock` allows reentry on the same thread, so it cannot exclude other tasks there. Use `asyncio.Lock` only for tasks on one loop. Keep thread synchronization for shared worker state; offload a blocking synchronous critical section as a unit.",
     },
     CandidateReasonDoc {

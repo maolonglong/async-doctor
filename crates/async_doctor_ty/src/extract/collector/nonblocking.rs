@@ -1,9 +1,12 @@
 //! Proven non-blocking variants of threading / queue / socket / `:memory:` SQLite sinks.
 //!
-//! - `acquire(blocking=False)`, `join(timeout=0)`, `put`/`get(block=False)`,
+//! - `acquire(blocking=False)`, `join(timeout=0)`, `Event.wait(0)`, `put`/`get(block=False)`,
 //!   `put_nowait` / `get_nowait`, and `put` on an unbounded `queue.Queue()`
 //! - `sqlite3.connect(":memory:")` and `uri=True` with `mode=memory` (plus `.cursor()`)
 //! - `sock.setblocking(False)` / `sock.settimeout(0 | 0.0)` non-blocking socket ops
+
+mod locks;
+mod socket_fields;
 
 use ruff_db::parsed::parsed_module;
 use ruff_python_ast::{self as ast, Expr};
@@ -55,15 +58,12 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             .map(|(_, m)| m)
             .unwrap_or(qualname);
         match method {
-            "acquire" if is_lock_or_semaphore_acquire(qualname) => acquire_is_nonblocking(call),
-            "join" if is_thread_join(qualname) => join_timeout_is_zero(call),
+            "acquire" | "wait" | "join" | "get" | "put" => {
+                self.lock_or_queue_is_nonblocking(qualname, call)
+            }
             "shutdown" if is_executor_shutdown(qualname) => executor_shutdown_is_nonblocking(call),
             "poll" if is_mp_connection_poll(qualname) => mp_connection_poll_is_nonblocking(call),
-            "get" | "put" if is_queue_get_or_put(qualname) => {
-                queue_call_is_nonblocking(call)
-                    || (method == "put" && self.receiver_is_unbounded_queue(call))
-            }
-            "get_nowait" | "put_nowait" if is_queue_family(qualname) => true,
+            "get_nowait" | "put_nowait" if qualname.contains("Queue.") => true,
             _ => false,
         }
     }
@@ -86,14 +86,9 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             return;
         };
         let var = recv_name.id.as_str();
-        let has_no_kwargs = call.arguments.keywords.is_empty();
-        let first_arg = (call.arguments.args.len() == 1).then(|| &call.arguments.args[0]);
-        let proven_nonblocking = match (method, first_arg, has_no_kwargs) {
-            ("setblocking", Some(arg), true) => expr_is_falsey_blocking_flag(arg),
-            ("settimeout", Some(arg), true) => expr_is_zero(arg),
-            _ => false,
-        };
-        if proven_nonblocking && self.is_socket_receiver_or_qual(&attr.value, func_ext_qual) {
+        if sets_nonblocking(method, call)
+            && self.is_socket_receiver_or_qual(&attr.value, func_ext_qual)
+        {
             self.inherited
                 .nonblocking_socket_vars
                 .insert(var.to_string());
@@ -123,27 +118,20 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         let Some((_, method)) = qualname.rsplit_once('.') else {
             return false;
         };
-        if !matches!(
-            method,
-            "recv"
-                | "recv_into"
-                | "send"
-                | "connect"
-                | "accept"
-                | "sendto"
-                | "recvfrom"
-                | "recvfrom_into"
-        ) {
+        if !socket_io_method(method) {
             return false;
         }
         let Expr::Attribute(attr) = call.func.as_ref() else {
             return false;
         };
-        if !matches!(
-            attr.value.as_ref(),
-            Expr::Name(n) if self.inherited.nonblocking_socket_vars.contains(n.id.as_str())
-        ) {
-            return false;
+        match attr.value.as_ref() {
+            Expr::Name(n)
+                if self
+                    .inherited
+                    .nonblocking_socket_vars
+                    .contains(n.id.as_str()) => {}
+            Expr::Attribute(field) if self.nonblocking_socket_field(field) => {}
+            _ => return false,
         }
         // Even with `setblocking(False)`, passing a hostname tuple `("localhost", port)`
         // to `sendto` or `connect` synchronously invokes libc `getaddrinfo` on the loop.
@@ -547,23 +535,6 @@ fn sqlite_connect_is_in_memory(call: &ast::ExprCall) -> bool {
             .is_some_and(|(_, query)| query.split('&').any(|kv| kv == "mode=memory"))
 }
 
-fn is_lock_or_semaphore_acquire(q: &str) -> bool {
-    let lower = q.to_ascii_lowercase();
-    if !lower.ends_with(".acquire") {
-        return false;
-    }
-    lower.starts_with("threading.")
-        || lower.starts_with("_thread.")
-        || lower.starts_with("multiprocessing.")
-}
-
-fn is_thread_join(q: &str) -> bool {
-    q.ends_with("Thread.join")
-        || (q.ends_with(".join") && q.contains("Thread"))
-        || q.ends_with("Process.join")
-        || q.ends_with("BaseProcess.join")
-}
-
 fn is_executor_shutdown(q: &str) -> bool {
     q.starts_with("concurrent.futures.") && q.ends_with(".shutdown")
 }
@@ -627,79 +598,29 @@ fn call_is_unconnected_ftp_ctor(qualname: &str, call: &ast::ExprCall) -> bool {
     }
 }
 
-fn is_queue_get_or_put(q: &str) -> bool {
-    q.ends_with("Queue.get")
-        || q.ends_with("Queue.put")
-        || q.ends_with("SimpleQueue.get")
-        || q.ends_with("SimpleQueue.put")
+fn socket_io_method(method: &str) -> bool {
+    matches!(
+        method,
+        "recv"
+            | "recv_into"
+            | "send"
+            | "connect"
+            | "accept"
+            | "sendto"
+            | "recvfrom"
+            | "recvfrom_into"
+    )
 }
 
-fn is_queue_family(q: &str) -> bool {
-    q.contains("Queue.") || q.contains("SimpleQueue.")
-}
-
-fn acquire_is_nonblocking(call: &ast::ExprCall) -> bool {
-    if let Some(arg) = call.arguments.args.first()
-        && expr_is_falsey_blocking_flag(arg)
-    {
-        return true;
+fn sets_nonblocking(method: &str, call: &ast::ExprCall) -> bool {
+    if !call.arguments.keywords.is_empty() {
+        return false;
     }
-    for kw in &call.arguments.keywords {
-        let Some(name) = kw.arg.as_ref() else {
-            continue;
-        };
-        if matches!(name.as_str(), "blocking" | "block") && expr_is_falsey_blocking_flag(&kw.value)
-        {
-            return true;
-        }
-        if name.as_str() == "timeout" && expr_is_zero(&kw.value) {
-            return true;
-        }
+    match (method, call.arguments.args.as_ref()) {
+        ("setblocking", [arg]) => expr_is_falsey_blocking_flag(arg),
+        ("settimeout", [arg]) => expr_is_zero(arg),
+        _ => false,
     }
-    false
-}
-
-fn join_timeout_is_zero(call: &ast::ExprCall) -> bool {
-    if let Some(arg) = call.arguments.args.first()
-        && expr_is_zero(arg)
-    {
-        return true;
-    }
-    for kw in &call.arguments.keywords {
-        if kw.arg.as_ref().is_some_and(|a| a.as_str() == "timeout") && expr_is_zero(&kw.value) {
-            return true;
-        }
-    }
-    false
-}
-
-fn queue_call_is_nonblocking(call: &ast::ExprCall) -> bool {
-    let func_is_put = matches!(
-        call.func.as_ref(),
-        Expr::Attribute(a) if a.attr.as_str() == "put"
-    );
-    if func_is_put {
-        if let Some(arg) = call.arguments.args.get(1)
-            && expr_is_falsey_blocking_flag(arg)
-        {
-            return true;
-        }
-    } else if let Some(arg) = call.arguments.args.first()
-        && expr_is_falsey_blocking_flag(arg)
-    {
-        return true;
-    }
-    for kw in &call.arguments.keywords {
-        let Some(name) = kw.arg.as_ref() else {
-            continue;
-        };
-        match name.as_str() {
-            "block" if expr_is_falsey_blocking_flag(&kw.value) => return true,
-            "timeout" if expr_is_zero(&kw.value) => return true,
-            _ => {}
-        }
-    }
-    false
 }
 
 fn expr_is_falsey_blocking_flag(expr: &Expr) -> bool {

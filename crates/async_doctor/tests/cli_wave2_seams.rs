@@ -21,6 +21,89 @@ fn shared_advice_venv() -> PathBuf {
 }
 
 #[test]
+fn followed_lock_candidate_survives_package_and_scan_caches_and_why() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("project");
+    let cache = tmp.path().join("cache");
+    let env = tmp.path().join("env");
+    let site = env.join("lib/python3.11/site-packages");
+    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(site.join("client")).unwrap();
+    fs::create_dir_all(site.join("client-1.0.dist-info")).unwrap();
+    fs::write(
+        env.join("pyvenv.cfg"),
+        "home = /usr/bin\nversion = 3.11.0\n",
+    )
+    .unwrap();
+    fs::write(
+        site.join("client-1.0.dist-info/METADATA"),
+        "Name: client\nVersion: 1.0\n",
+    )
+    .unwrap();
+    fs::write(
+        site.join("client/__init__.py"),
+        r#"import asyncio, socket, threading
+
+lock = threading.Lock()
+class Client:
+    def __init__(self):
+        self.tx, self.rx = socket.socketpair()
+        self.tx.setblocking(False)
+    async def refresh(self):
+        with lock:
+            self.tx.send(b'x')
+            await asyncio.sleep(0)
+"#,
+    )
+    .unwrap();
+    let source = "from client import Client\nasync def upload(c: Client):\n    await c.refresh()\n";
+    fs::write(project.join("app.py"), source).unwrap();
+    let run = |args: &[&str]| {
+        let out = bin()
+            .current_dir(&project)
+            .env("XDG_CACHE_HOME", &cache)
+            .env("ASYNC_DOCTOR_TIMING", "1")
+            .args(args)
+            .args(["--json", "--python"])
+            .arg(&env)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        out
+    };
+    let cold = run(&["."]);
+    let report: serde_json::Value = serde_json::from_slice(&cold.stdout).unwrap();
+    assert_eq!(report["complete"], true);
+    assert_eq!(report["environment"]["unresolvedThirdParty"], 0);
+    assert_eq!(
+        report["candidates"].as_array().unwrap().len(),
+        1,
+        "{report}"
+    );
+    let candidate = &report["candidates"][0];
+    assert_eq!(candidate["entry"]["name"], "upload");
+    assert_eq!(candidate["rule"], "blocking-lock");
+    assert_eq!(candidate["reason"], "short-lock");
+    assert_eq!(candidate["fix"]["hint"], "");
+    assert_eq!(candidate["chain"][1]["text"], "lock");
+
+    // Invalidate only the first-party scan, leaving library facts reusable.
+    fs::write(project.join("app.py"), format!("{source}# comment\n")).unwrap();
+    for state in ["scan_cache=miss", "scan_cache=hit"] {
+        let scan = run(&["."]);
+        assert!(
+            String::from_utf8_lossy(&scan.stderr).contains(state),
+            "{scan:?}"
+        );
+        assert_eq!(scan.stdout, cold.stdout);
+    }
+    let why = run(&["why", "app.py:3", "--path", "."]);
+    let explanation: serde_json::Value = serde_json::from_slice(&why.stdout).unwrap();
+    assert_eq!(explanation["candidates"], report["candidates"]);
+    assert_eq!(explanation["candidateReasons"][0]["reason"], "short-lock");
+}
+
+#[test]
 fn cli_python_flag_resolves_external_venv_and_twins_cold_and_warm() {
     let tmp = tempfile::tempdir().unwrap();
     let proj = tmp.path().join("proj");
