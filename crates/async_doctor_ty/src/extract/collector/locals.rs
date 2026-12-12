@@ -210,6 +210,9 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 }
             }
         }
+        if self.locals.current_fn.is_some() {
+            self.note_callback_source(name, value);
+        }
     }
 
     fn note_loop_handle_binding(&mut self, name: &str, value: &Expr) {

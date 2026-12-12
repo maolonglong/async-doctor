@@ -126,7 +126,8 @@ use serde::{Deserialize, Serialize};
 /// v53: include unresolved callback parameters in the default hidden count.
 /// v54: disambiguate unresolved calls at distinct sites with the same reason.
 /// v55: require a standalone asyncio loop probe for RuntimeError guards.
-pub const CACHE_SCHEMA_VERSION: u32 = 55;
+/// v56: follow locally bound asyncio schedulers and saved partial callbacks.
+pub const CACHE_SCHEMA_VERSION: u32 = 56;
 
 /// Tool version embedded in the cache path (from this crate's Cargo.toml).
 pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");

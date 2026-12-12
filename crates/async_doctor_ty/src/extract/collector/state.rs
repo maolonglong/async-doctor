@@ -230,6 +230,9 @@ pub(super) struct FnLocalState<'a> {
     pub(super) nonlocal_or_global_names: HashSet<String>,
     pub(super) stateful_sessions: FxHashSet<String>,
     pub(super) partials: FxHashMap<String, &'a Expr>,
+    /// Original scheduler, partial and lambda expressions indexed by RHS, not by
+    /// the latest name binding: a saved alias may still refer to an older value.
+    pub(super) callback_sources: FxHashMap<TextRange, &'a Expr>,
     pub(super) unshared_locks: FxHashMap<String, &'static str>,
     pub(super) loaded_names: FxHashSet<String>,
     /// True when the active function scope contains a loop-carried PEP 604 `|`

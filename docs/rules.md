@@ -41,10 +41,11 @@ where it creates a callable or deferred object.
 - Typed asyncio loop `call_soon`, `call_later`, `call_at`, and
   `call_soon_threadsafe`, plus asyncio Future/Task `add_done_callback`, run
   callbacks on the loop. `threadsafe` describes submission, not offloading.
-  Project callbacks, lambdas, bound methods, and inline `functools.partial`
-  bindings are followed; coroutine/generator bodies are not run by a plain
-  callback invocation. Local partial aliases and unrelated same-name methods
-  are not guessed.
+  Project callbacks, lambdas, bound methods, and `functools.partial` bindings
+  are followed, including local aliases of schedulers and partials with a
+  single reaching assignment. Ambiguous bindings and unrelated same-name
+  methods are not guessed. A plain callback invocation does not run a
+  coroutine or generator body.
 - Project `__enter__` / `__exit__` and `__aenter__` / `__aexit__` bodies are
   followed through the resolved type's method resolution order. Instance
   assignments do not replace implicit special-method lookup.
