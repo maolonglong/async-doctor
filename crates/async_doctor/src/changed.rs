@@ -11,6 +11,7 @@ mod git;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use anyhow::{Context, bail};
 use async_doctor_core::{Advice, Candidate, Finding, Report};
 
 use crate::paths::normalize_path;
@@ -75,6 +76,40 @@ pub fn resolve_staged(scan_path: &Path) -> ChangedSet {
     }
 }
 
+/// The staged filter uses index line numbers, but the analyzer reads the working
+/// tree, including helpers and stubs that need not have staged hunks themselves.
+pub fn check_staged_worktree(repo_root: &Path, scan_root: &Path) -> anyhow::Result<()> {
+    let repo_root = dunce::canonicalize(repo_root)?;
+    // Compare tracked files to the index (not HEAD), including deletions. Do
+    // not treat unrelated untracked files as partially staged edits.
+    let unstaged = git::git_stdout(
+        &repo_root,
+        &["diff", "--no-ext-diff", "--no-renames", "--name-only", "-z"],
+    )
+    .context("--staged: could not check for unstaged changes")?;
+    for rel in unstaged.split_terminator('\0') {
+        let abs = repo_root.join(rel);
+        let in_scan = abs.starts_with(scan_root);
+        let in_ancestor = abs.parent().is_some_and(|dir| scan_root.starts_with(dir));
+        if !in_scan && !in_ancestor {
+            continue;
+        }
+        let path = Path::new(rel);
+        // An unstaged ignore rule can hide a staged source from discovery.
+        let discovery_filter = matches!(
+            path.file_name().and_then(|s| s.to_str()),
+            Some(".gitignore" | ".ignore")
+        );
+        if (in_scan && is_python_source(path)) || is_python_config_path(path) || discovery_filter {
+            bail!(
+                "--staged analyzes the working tree, but `{rel}` has unstaged changes that \
+                 could affect the results; stage or stash those changes and retry"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Resolve changed files, degrading gracefully when git metadata is incomplete.
 pub fn resolve_changed(scan_path: &Path, git_ref: Option<&str>) -> ChangedSet {
     let Ok(repo_root) = repo_root_for(scan_path) else {
@@ -122,11 +157,16 @@ pub fn has_python_or_config_changes(files: &ChangedFiles) -> bool {
 
 fn is_python_or_config_path(rel_path: &str) -> bool {
     let path = Path::new(rel_path);
-    if let Some(ext) = path.extension().and_then(|e| e.to_str())
-        && (ext.eq_ignore_ascii_case("py") || ext.eq_ignore_ascii_case("pyi"))
-    {
-        return true;
-    }
+    is_python_source(path) || is_python_config_path(path)
+}
+
+fn is_python_source(path: &Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("py") || ext.eq_ignore_ascii_case("pyi"))
+}
+
+fn is_python_config_path(path: &Path) -> bool {
     let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
         return false;
     };
@@ -137,6 +177,7 @@ fn is_python_or_config_path(rel_path: &str) -> bool {
             | "ruff.toml"
             | ".ruff.toml"
             | "pyrightconfig.json"
+            | "pyrightconfig.toml"
             | "uv.lock"
             | "poetry.lock"
             | "pdm.lock"

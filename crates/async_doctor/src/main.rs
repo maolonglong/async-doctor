@@ -363,6 +363,9 @@ fn scan_single_target(
             }
             repo_root_for_sarif = Some(repo_root.clone());
             let status = if changed::has_python_or_config_changes(files) {
+                if staged {
+                    changed::check_staged_worktree(repo_root, &scan_root)?;
+                }
                 ScopeStatus::Analyzed
             } else {
                 ScopeStatus::Skipped

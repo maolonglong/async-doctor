@@ -314,6 +314,95 @@ fn staged_flag_filters_only_cached_hunks_and_skips_when_nothing_staged() {
 }
 
 #[test]
+fn staged_rejects_unstaged_analysis_inputs_but_not_unrelated_edits() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let svc = root.join("svc");
+    fs::create_dir(&svc).unwrap();
+    git(root, &["init", "-b", "main"]);
+    let app = svc.join("app.py");
+    let clean = "import time\nasync def main():\n    pass\n";
+    let blocking = "import time\nasync def main():\n    time.sleep(1)\n";
+    fs::write(&app, clean).unwrap();
+    fs::write(
+        svc.join("helper.py"),
+        "import time\ndef slow(): time.sleep(1)\n",
+    )
+    .unwrap();
+    fs::write(root.join("pyproject.toml"), "[project]\nname = 'svc'\n").unwrap();
+    fs::write(root.join(".gitignore"), "").unwrap();
+    fs::write(root.join("other.py"), clean).unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "init"]);
+
+    // Even a dirty tracked Python file must not block a docs-only commit.
+    fs::write(&app, blocking).unwrap();
+    fs::write(svc.join("README.md"), "staged docs\n").unwrap();
+    git(root, &["add", "svc/README.md"]);
+    let skipped = bin()
+        .args(["--staged", "--json"])
+        .arg(&svc)
+        .output()
+        .unwrap();
+    assert_eq!(skipped.status.code(), Some(0));
+    let doc: serde_json::Value = serde_json::from_slice(&skipped.stdout).unwrap();
+    assert_eq!(doc["scope"]["status"], "skipped");
+
+    // The index contains a finding, but the working tree matches HEAD.
+    git(root, &["add", "svc/app.py"]);
+    fs::write(&app, clean).unwrap();
+    let dirty = bin()
+        .args(["--staged", "--json", "--fail-on", "none"])
+        .arg(&app)
+        .output()
+        .unwrap();
+    assert_eq!(dirty.status.code(), Some(2));
+    assert!(dirty.stderr.is_empty());
+    let doc: serde_json::Value = serde_json::from_slice(&dirty.stdout).unwrap();
+    let error = doc["error"].as_str().unwrap();
+    assert!(
+        error.contains("--staged") && error.contains("unstaged"),
+        "{doc}"
+    );
+    assert!(
+        error.contains("svc/app.py") && error.contains("stash"),
+        "{doc}"
+    );
+
+    // Neither docs nor Python files outside the scan root affect this scan.
+    fs::write(&app, blocking).unwrap();
+    fs::write(svc.join("README.md"), "more docs\n").unwrap();
+    fs::write(root.join("other.py"), blocking).unwrap();
+    let out = bin()
+        .args(["--staged", "--json"])
+        .arg(&svc)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["findings"][0]["rule"], "blocking-sleep");
+
+    // Analysis also reads imported helpers and ancestor project configuration.
+    fs::write(&app, "from helper import slow\nasync def main(): slow()\n").unwrap();
+    git(root, &["add", "svc/app.py"]);
+    for file in ["svc/helper.py", "pyproject.toml", ".gitignore"] {
+        if file == ".gitignore" {
+            fs::write(root.join(file), "svc/app.py\n").unwrap();
+        } else {
+            fs::remove_file(root.join(file)).unwrap();
+        }
+        let out = bin().arg("--staged").arg(&svc).output().unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            error.contains("unstaged") && error.contains(file),
+            "{error}"
+        );
+        git(root, &["checkout", "--", file]);
+    }
+}
+
+#[test]
 fn multi_path_scans_shared_project_with_cross_module_resolution_and_disjoint_dirs() {
     // 1. Shared project: `a.py` calls helper in `helpers.py`; `c.py` is excluded.
     let shared = TempDir::new().unwrap();

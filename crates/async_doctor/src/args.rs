@@ -158,8 +158,9 @@ pub struct Cli {
 
     /// Report only findings whose call chain touches git staged (`--cached`) lines (or whole newly staged files).
     ///
-    /// Analysis still covers the whole project; only reporting is filtered to
-    /// entries/hops overlapping staged hunks. Useful in pre-commit hooks.
+    /// Analysis reads the working tree, not an index snapshot. Stage or stash
+    /// unstaged edits to tracked Python or configuration files affecting the
+    /// scan first (otherwise exits 2). Only reporting is filtered to staged hunks.
     #[arg(long, conflicts_with = "changed")]
     pub staged: bool,
 
