@@ -13,16 +13,34 @@ use crate::args::ColorWhen;
 /// Environment variables that indicate CI or a headless coding agent reading
 /// stdout directly, where plain deterministic text is cleaner than TTY chrome.
 const CI_OR_AGENT_ENV_VARS: &[&str] = &[
+    // CI runners
     "CI",
     "GITHUB_ACTIONS",
+    // Cross-agent standard (agentsmd/agents.md#136)
     "AI_AGENT",
+    // Agent-specific markers for harnesses without AI_AGENT, older releases, or PTY modes
     "CLAUDECODE",
+    "CLAUDE_CODE_CHILD_SESSION",
     "CODEX_CI",
     "CODEX_THREAD_ID",
+    "CODEX_SANDBOX",
     "CURSOR_AGENT",
     "OPENCODE",
     "AMP_THREAD_ID",
     "AMP_CURRENT_THREAD_ID",
+    "ANTIGRAVITY_AGENT",
+    "GEMINI_CLI",
+    "COPILOT_CLI",
+    "COPILOT_AGENT",
+    "PI_CODING_AGENT",
+    "PI_TOOL_CALL_ID",
+    "HERMES_AGENT",
+    "CLINE_ACTIVE",
+    "ROO_ACTIVE",
+    "GOOSE_TERMINAL",
+    "WINDSURF_CASCADE_TERMINAL",
+    "AUGMENT_AGENT",
+    "QWEN_CODE",
 ];
 
 #[derive(Debug, Clone, Copy)]
@@ -133,13 +151,141 @@ impl Palette {
     }
 }
 
+fn is_truthy(value: &str) -> bool {
+    let v = value.trim();
+    !v.is_empty()
+        && !v.eq_ignore_ascii_case("0")
+        && !v.eq_ignore_ascii_case("false")
+        && !v.eq_ignore_ascii_case("no")
+        && !v.eq_ignore_ascii_case("off")
+}
+
 fn env_is_truthy(name: &str) -> bool {
-    std::env::var(name).is_ok_and(|v| !v.is_empty() && v != "0" && v != "false")
+    std::env::var(name).is_ok_and(|v| is_truthy(&v))
+}
+
+fn is_ci_or_agent_env_with<F>(lookup: F) -> bool
+where
+    F: Fn(&str) -> Option<String>,
+{
+    if lookup("TERM").is_some_and(|t| t == "dumb") {
+        return true;
+    }
+    // OpenClaw sets `OPENCLAW_SHELL=exec` for agent tool calls and `tui-local`
+    // for human `!` commands, so require an exact match.
+    if lookup("OPENCLAW_SHELL").is_some_and(|v| v == "exec") {
+        return true;
+    }
+    CI_OR_AGENT_ENV_VARS
+        .iter()
+        .any(|k| lookup(k).is_some_and(|v| is_truthy(&v)))
 }
 
 pub(crate) fn is_ci_or_agent_env() -> bool {
-    if std::env::var("TERM").is_ok_and(|t| t == "dumb") {
-        return true;
+    is_ci_or_agent_env_with(|k| std::env::var(k).ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_ci_or_agent_env_with, is_truthy};
+
+    fn lookup_from<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |key| {
+            pairs
+                .iter()
+                .find_map(|(k, v)| (*k == key).then(|| (*v).to_string()))
+        }
     }
-    CI_OR_AGENT_ENV_VARS.iter().any(|k| env_is_truthy(k))
+
+    #[test]
+    fn clean_and_interactive_terminal_env_is_not_agent() {
+        assert!(!is_ci_or_agent_env_with(lookup_from(&[])));
+        assert!(!is_ci_or_agent_env_with(lookup_from(&[(
+            "TERM",
+            "xterm-256color",
+        )])));
+        assert!(is_ci_or_agent_env_with(lookup_from(&[("TERM", "dumb")])));
+    }
+
+    #[test]
+    fn falsy_and_blank_values_are_not_treated_as_active() {
+        for falsy in ["", "   ", "0", "false", "FALSE", "no", "NO", "off", "Off"] {
+            assert!(!is_truthy(falsy), "expected falsy: {falsy:?}");
+            assert!(
+                !is_ci_or_agent_env_with(lookup_from(&[("AI_AGENT", falsy)])),
+                "AI_AGENT={falsy:?} must not trigger agent mode"
+            );
+            assert!(
+                !is_ci_or_agent_env_with(lookup_from(&[("CI", falsy)])),
+                "CI={falsy:?} must not trigger agent mode"
+            );
+        }
+    }
+
+    #[test]
+    fn ai_agent_standard_values_trigger_detection() {
+        for value in [
+            "amp",
+            "fx",
+            "pi",
+            "hermes-agent",
+            "opencode",
+            "claude-code_2-1-337_agent",
+            "github_copilot_vscode_agent",
+            "devin@1",
+        ] {
+            assert!(
+                is_ci_or_agent_env_with(lookup_from(&[("AI_AGENT", value)])),
+                "AI_AGENT={value:?} should trigger agent mode"
+            );
+        }
+    }
+
+    #[test]
+    fn openclaw_shell_matches_exec_only() {
+        assert!(is_ci_or_agent_env_with(lookup_from(&[(
+            "OPENCLAW_SHELL",
+            "exec",
+        )])));
+        for non_agent in ["tui-local", "acp-client", "1", "EXEC", ""] {
+            assert!(
+                !is_ci_or_agent_env_with(lookup_from(&[("OPENCLAW_SHELL", non_agent)])),
+                "OPENCLAW_SHELL={non_agent:?} must not trigger agent mode"
+            );
+        }
+    }
+
+    #[test]
+    fn generic_agent_var_is_not_blindly_matched() {
+        assert!(!is_ci_or_agent_env_with(lookup_from(&[(
+            "AGENT",
+            "build-worker-01",
+        )])));
+    }
+
+    #[test]
+    fn agent_specific_markers_cover_pty_harnesses() {
+        for (key, value) in [
+            ("CLAUDE_CODE_CHILD_SESSION", "1"),
+            ("CODEX_SANDBOX", "seatbelt"),
+            ("ANTIGRAVITY_AGENT", "1"),
+            ("GEMINI_CLI", "1"),
+            ("COPILOT_CLI", "1"),
+            ("COPILOT_AGENT", "1"),
+            ("PI_CODING_AGENT", "true"),
+            ("PI_TOOL_CALL_ID", "tool_123"),
+            ("HERMES_AGENT", "true"),
+            ("CLINE_ACTIVE", "true"),
+            ("ROO_ACTIVE", "true"),
+            ("GOOSE_TERMINAL", "1"),
+            ("WINDSURF_CASCADE_TERMINAL", "1"),
+            ("AUGMENT_AGENT", "1"),
+            ("QWEN_CODE", "1"),
+        ] {
+            assert!(
+                is_ci_or_agent_env_with(lookup_from(&[(key, value)])),
+                "{key}={value:?} should trigger agent mode"
+            );
+        }
+    }
 }
