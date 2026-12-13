@@ -43,7 +43,7 @@ Cross-crate communication uses typed Rust enums instead of delimiter-encoded str
 
 Large Python monorepos can cause Salsa's memo tables to retain ASTs and inferred types across thousands of files. `async_doctor_ty` bounds peak RSS through:
 
-- **Wave-based Pass 2 & follow execution**: Files execute in bounded parallel waves; when `current_rss_bytes()` (measured via `/proc/self/status` `VmRSS:` on Linux, `proc_pidinfo` on macOS, `GetProcessMemoryInfo` on Windows) crosses the soft limit (`ASYNC_DOCTOR_RSS_LIMIT_MB`), the database resets between waves and invokes the allocator purge hook (`jemalloc` dirty-page purge on supported targets).
+- **Wave-based Pass 2 & follow execution**: Files execute in bounded parallel waves; when `current_rss_bytes()` (measured via `/proc/self/status` `VmRSS:` on Linux and Mach `task_info(..., MACH_TASK_BASIC_INFO, ...)` on macOS, with a fixed wave-count ceiling fallback on other targets) crosses the soft limit (`ASYNC_DOCTOR_RSS_LIMIT_MB`), the database resets between waves and invokes the allocator purge hook (`jemalloc` dirty-page purge on supported targets).
 - **Parsed-module clearing**: Individual parsed modules are cleared as soon as extraction finishes for a file.
 
 ## Caching & Cold/Warm Parity
@@ -51,7 +51,7 @@ Large Python monorepos can cause Salsa's memo tables to retain ASTs and inferred
 Two complementary caches live under the platform cache root (`XDG_CACHE_HOME` / `HOME/.cache` on Unix, `LOCALAPPDATA` / `USERPROFILE` on Windows):
 
 - **Whole-scan report cache** (`crates/async_doctor_ty/src/scan_cache.rs`): Keyed by a fingerprint of first-party file contents, environment layout, and options.
-- **Per-package follow cache** (`crates/async_doctor_ty/src/cache.rs`): Stores typed `CachedEdge` records (directly serializing `CachedCallee`, `CallKind`, `ConditionTag`, `LiteralArg`, `ParamGuard`, `OffloadKind`, and `AntiPatternSite`) keyed by package identity, build ID, and `CACHE_SCHEMA_VERSION`.
+- **Per-package follow cache** (`crates/async_doctor_ty/src/cache.rs`): Stores typed `CachedEdge` records (directly serializing `CachedCallee`, `CallKind`, `ConditionTag`, `LiteralArg`, `ParamGuard`, `OffloadKind`, and `AntiPatternSite`) plus synthetic helper functions, keyed by package identity/content fingerprint, `TOOL_VERSION`, and `CACHE_SCHEMA_VERSION`.
 
 Both caches enforce strict **cold/warm byte-identical JSON parity**. Any change to extraction semantics or cached edge structure must bump `CACHE_SCHEMA_VERSION` in `crates/async_doctor_ty/src/cache.rs`.
 

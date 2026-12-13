@@ -384,15 +384,17 @@ fails the exit code.",
         kind: RuleKind::Advice,
         actionability: Actionability::GuidedTradeoff,
         title: "Per-request or per-iteration async HTTP client (advice)",
-        summary: "`httpx.AsyncClient` / `httpx2.AsyncClient` / `aiohttp.ClientSession` is created and torn down per route call or loop turn.",
+        summary: "`httpx.AsyncClient` / `httpx2.AsyncClient` / `aiohttp.ClientSession` / `openai.AsyncOpenAI` / `anthropic.AsyncAnthropic` is created and torn down per route call or loop turn.",
         body: "\
-Opening and closing a fresh `httpx.AsyncClient`, `httpx2.AsyncClient`, or\n\
-`aiohttp.ClientSession` on every route invocation or loop iteration prevents reuse\n\
-of that client's connection pool across those calls. Repeated construction also\n\
-triggers repeated TCP/TLS handshakes and, for `httpx.AsyncClient(verify=True)`,\n\
-synchronous CA certificate loading (`ssl.create_default_context`) on the loop.\n\
-The scan does not measure connection reuse or establish the appropriate client\n\
-lifetime. This is performance advice and never fails the exit code.",
+Opening and closing a fresh `httpx.AsyncClient`, `httpx2.AsyncClient`,\n\
+`aiohttp.ClientSession`, `openai.AsyncOpenAI`, or `anthropic.AsyncAnthropic` on every\n\
+route invocation or loop iteration prevents reuse of that client's connection pool\n\
+across those calls (unless wrapping a shared `http_client=` / `transport=` / `connector=`).\n\
+Repeated construction also triggers repeated TCP/TLS handshakes and, for\n\
+`httpx.AsyncClient(verify=True)`, synchronous CA certificate loading\n\
+(`ssl.create_default_context`) on the loop. The scan does not measure connection\n\
+reuse or establish the appropriate client lifetime. This is performance advice and\n\
+never fails the exit code.",
         fix: "",
         check: "\
 - Whether a long-lived client already exists (app state, lifespan, dependency injection), and whether per-request settings (auth headers, cookies, base URL, proxies) require isolation.",

@@ -26,7 +26,7 @@ SELECTION = ROOT / "bench/async-prs-fixtures.csv"
 BASELINE = ROOT / "bench/async-prs-baseline.csv"
 FIXTURES = ROOT / "fixtures/paired_repairs"
 EXPECTED = {'finding': ['findings'], 'candidate': ['candidates'], 'advice': ['advice'], 'negative': []}
-RULES = set(re.findall(r"^## ([a-z-]+)$", (ROOT / "docs/rules.md").read_text(), re.M))
+RULES = set(re.findall(r"^## ([a-z-]+)$", (ROOT / "docs/rules.md").read_text(encoding="utf-8"), re.M))
 
 
 def short_lock(row):
@@ -239,7 +239,7 @@ def scan(binary, python, root, path, cache):
         proc = subprocess.run([binary, '--format', 'json', '--python', python, '.'],
                               cwd=root, stdout=out, stderr=err, timeout=1200,
                               env=dict(os.environ, XDG_CACHE_HOME=str(cache)))
-    path.with_suffix('.exit').write_text(f'{proc.returncode}\n')
+    path.with_suffix('.exit').write_text(f'{proc.returncode}\n', encoding="utf-8")
     if proc.returncode not in (0, 1):
         raise ValueError(f'{path.stem} scanner exited {proc.returncode}')
     report = load_report(path, strict=True)

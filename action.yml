@@ -67,20 +67,34 @@ runs:
 
         extra_args=()
         if [[ -n "$INPUT_ARGS" ]]; then
-          # Intentional word splitting for CLI flag string (inputs passed via env, not shell eval).
-          read -r -a extra_args <<< "$INPUT_ARGS"
+          # Intentional whitespace/newline word splitting without glob expansion.
+          set -f
+          # shellcheck disable=SC2206
+          extra_args=($INPUT_ARGS)
+          set +f
         fi
 
+        rc=0
         if [[ "$INPUT_SARIF" == "true" ]]; then
-          uvx --from "$pkg" async-doctor --format sarif "${extra_args[@]}" "$INPUT_PATH" > "$INPUT_SARIF_FILE"
-          rc=$?
-          echo "sarif-file=$INPUT_SARIF_FILE" >> "$GITHUB_OUTPUT"
+          uvx --from "$pkg" async-doctor --format sarif "${extra_args[@]}" "$INPUT_PATH" > "$INPUT_SARIF_FILE" || rc=$?
+          if [[ $rc -ne 2 ]]; then
+            echo "sarif-file=$INPUT_SARIF_FILE" >> "$GITHUB_OUTPUT"
+          fi
         else
-          uvx --from "$pkg" async-doctor "${extra_args[@]}" "$INPUT_PATH"
-          rc=$?
+          uvx --from "$pkg" async-doctor "${extra_args[@]}" "$INPUT_PATH" || rc=$?
         fi
 
-        if [[ "$INPUT_SUMMARY" == "true" && -n "${GITHUB_STEP_SUMMARY:-}" && " ${extra_args[*]} " != *" --format "* && " ${extra_args[*]} " != *" -f "* ]]; then
+        skip_summary=false
+        for arg in "${extra_args[@]}"; do
+          case "$arg" in
+            --format|--format=*|--json|--score|--write-baseline|--write-baseline=*)
+              skip_summary=true
+              break
+              ;;
+          esac
+        done
+
+        if [[ "$INPUT_SUMMARY" == "true" && -n "${GITHUB_STEP_SUMMARY:-}" && "$skip_summary" == "false" && $rc -ne 2 ]]; then
           uvx --from "$pkg" async-doctor --format markdown "${extra_args[@]}" "$INPUT_PATH" >> "$GITHUB_STEP_SUMMARY" || true
         fi
 

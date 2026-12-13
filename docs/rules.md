@@ -441,13 +441,7 @@ exception goes unobserved. Read/awaited/returned/retained tasks and
 
 **Advice (performance)** — never fails the exit code.
 
-`httpx.AsyncClient(...)`, `httpx2.AsyncClient(...)`, or
-`aiohttp.ClientSession(...)` is constructed and
-closed (`async with` or local `.aclose()` / `.close()`) per `Route` invocation
-or inside a loop, discarding connection pools and repeating DNS + TLS handshakes
-on every call. Lifespan entries, one-shot non-route scripts without loops, lazy
-singletons, and custom `transport=` / `mounts=` / `app=` / `connector=` wrappers
-are excluded.
+`httpx.AsyncClient(...)`, `httpx2.AsyncClient(...)`, `aiohttp.ClientSession(...)`, `openai.AsyncOpenAI(...)`, or `anthropic.AsyncAnthropic(...)` is constructed and closed (`async with` or local `.aclose()` / `.close()`) per `Route` invocation or inside a loop, discarding connection pools and repeating DNS + TLS handshakes on every call. Lifespan entries, one-shot non-route scripts without loops, lazy singletons, and custom `transport=` / `mounts=` / `app=` / `connector=` / `connector_owner=` / `http_client=` wrappers are excluded.
 
 ## shared-async-session
 

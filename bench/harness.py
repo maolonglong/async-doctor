@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import json
 import os
-import resource
+try:
+    import resource
+except ImportError:  # Windows has no POSIX resource module.
+    resource = None  # type: ignore[assignment]
 import subprocess
 import sys
 from pathlib import Path
@@ -40,22 +43,28 @@ def run_timed(bin_path: str, scan_path: str, out_json: str, venv_dir: str) -> No
     env = os.environ.copy()
     env["VIRTUAL_ENV"] = venv_dir
     t0 = __import__("time").perf_counter()
-    usage_before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    usage_before = (
+        resource.getrusage(resource.RUSAGE_CHILDREN) if resource is not None else None
+    )
     proc = subprocess.run(
         [bin_path, "--format", "json", scan_path],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
         env=env,
     )
     elapsed = __import__("time").perf_counter() - t0
-    usage_after = resource.getrusage(resource.RUSAGE_CHILDREN)
-    rss_scale = 1024 if sys.platform == "darwin" else 1
-    before_kib = usage_before.ru_maxrss // rss_scale
-    after_kib = usage_after.ru_maxrss // rss_scale
-    peak_kib = max(0, after_kib - before_kib)
-    if peak_kib == 0:
-        peak_kib = after_kib
+    if resource is not None and usage_before is not None:
+        usage_after = resource.getrusage(resource.RUSAGE_CHILDREN)
+        rss_scale = 1024 if sys.platform == "darwin" else 1
+        before_kib = usage_before.ru_maxrss // rss_scale
+        after_kib = usage_after.ru_maxrss // rss_scale
+        peak_kib = max(0, after_kib - before_kib)
+        if peak_kib == 0:
+            peak_kib = after_kib
+    else:
+        peak_kib = 0
 
     Path(out_json).write_text(proc.stdout, encoding="utf-8")
     if proc.returncode not in (0, 1):
@@ -99,7 +108,7 @@ def run_timed(bin_path: str, scan_path: str, out_json: str, venv_dir: str) -> No
 
 
 def parse_repos(toml_path: str) -> None:
-    text = Path(toml_path).read_text()
+    text = Path(toml_path).read_text(encoding="utf-8")
     repos: list[dict] = []
     cur: dict | None = None
     for raw in text.splitlines():
@@ -141,7 +150,7 @@ def emit_table(results_json: str, results_tsv: str) -> None:
     out = Path(results_json)
     tsv = Path(results_tsv)
     rows = []
-    for line in tsv.read_text().splitlines():
+    for line in tsv.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if not line:
             continue
@@ -172,7 +181,7 @@ def emit_table(results_json: str, results_tsv: str) -> None:
             }
         )
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(rows, indent=2) + "\n")
+    out.write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
 
     def fmt_s(v: float) -> str:
         if v < 10:
