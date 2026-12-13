@@ -220,7 +220,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         }
         if record_edge {
             let caller = self.locals.current_fn?;
-            let draft = super::CallEdgeDraft {
+            let mut draft = super::CallEdgeDraft {
                 positional_literals: arguments
                     .args
                     .iter()
@@ -248,6 +248,12 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 callee_is_coroutine: Some(false),
                 ..Default::default()
             };
+            let param_len = self.function(fid).param_names.len();
+            if param_len
+                > arguments.args.len().saturating_sub(offset) + usize::from(draft.is_bound_call)
+            {
+                self.bind_literal_defaults_with_offset(func, arguments, offset, &mut draft);
+            }
             self.push_edge(
                 caller,
                 CalleeRef::Project(fid),

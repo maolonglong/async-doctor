@@ -25,13 +25,14 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                     continue;
                 }
             } else if fast_is_known_stdlib_module(module) {
-                self.note_resolved_third_party_if_applicable(head);
                 continue;
             }
-            if self.model.resolve_module(Some(module), 0).is_none() {
-                self.classify_failed_import(alias.range(), module, /*relative=*/ false);
+            if let Some(resolved) = self.model.resolve_module(Some(module), 0) {
+                if !self.resolved_module_is_stdlib(&resolved, head) {
+                    self.note_resolved_third_party_if_applicable(head);
+                }
             } else {
-                self.note_resolved_third_party_if_applicable(head);
+                self.classify_failed_import(alias.range(), module, /*relative=*/ false);
             }
         }
     }
@@ -54,7 +55,6 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                         return;
                     }
                 } else if fast_is_known_stdlib_module(m) {
-                    self.note_resolved_third_party_if_applicable(head);
                     return;
                 }
             }
@@ -65,11 +65,14 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 return;
             }
         }
-        if self.model.resolve_module(module, level).is_some() {
+        if let Some(resolved) = self.model.resolve_module(module, level) {
             if level == 0
                 && let Some(m) = module
             {
-                self.note_resolved_third_party_if_applicable(head_module(m));
+                let head = head_module(m);
+                if !self.resolved_module_is_stdlib(&resolved, head) {
+                    self.note_resolved_third_party_if_applicable(head);
+                }
             }
             return;
         }
@@ -168,6 +171,23 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         self.facts
             .unresolved_third_party_modules
             .push(head.to_string());
+    }
+
+    fn resolved_module_is_stdlib(
+        &self,
+        resolved: &ty_module_resolver::Module<'db>,
+        head: &str,
+    ) -> bool {
+        if fast_is_known_stdlib_module(head) {
+            return true;
+        }
+        let db = self.model.db();
+        resolved
+            .search_path(db)
+            .is_some_and(|sp| sp.is_standard_library())
+            || resolved
+                .file(db)
+                .is_some_and(|f| matches!(f.path(db), ruff_db::files::FilePath::Vendored(_)))
     }
 
     fn note_resolved_third_party_if_applicable(&mut self, head: &str) {

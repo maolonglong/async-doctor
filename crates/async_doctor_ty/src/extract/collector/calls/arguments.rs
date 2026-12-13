@@ -62,16 +62,54 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             .collect()
     }
 
+    pub(in crate::extract::collector) fn call_keyword_literals_refs(
+        &self,
+        keywords: &[&ast::Keyword],
+    ) -> Vec<(String, Option<LiteralArg>)> {
+        keywords
+            .iter()
+            .filter_map(|kw| {
+                Some((
+                    kw.arg.as_ref()?.as_str().to_string(),
+                    self.call_arg_literal(&kw.value),
+                ))
+            })
+            .collect()
+    }
+
     /// Bind omitted flags by name so ordinary and forwarded guards see the
     /// same literal as an explicit argument. Unpacking can override defaults.
     pub(super) fn bind_literal_defaults(&self, call: &ast::ExprCall, draft: &mut CallEdgeDraft) {
-        let args = &call.arguments;
-        if args.keywords.iter().any(|kw| kw.arg.is_none())
-            || args.args.iter().any(|arg| matches!(arg, Expr::Starred(_)))
-        {
+        self.bind_literal_defaults_for_call_like(call, 0, draft);
+    }
+
+    pub(in crate::extract::collector) fn bind_literal_defaults_with_offset(
+        &self,
+        func: &Expr,
+        args: &ast::Arguments,
+        arg_offset: usize,
+        draft: &mut CallEdgeDraft,
+    ) {
+        let arg_refs: Vec<&Expr> = args.args.iter().collect();
+        let kw_refs: Vec<&ast::Keyword> = args.keywords.iter().collect();
+        let view = crate::extract::collector::state::UnwrappedCall {
+            func,
+            args: &arg_refs,
+            keywords: &kw_refs,
+        };
+        self.bind_literal_defaults_for_call_like(&view, arg_offset, draft);
+    }
+
+    pub(in crate::extract::collector) fn bind_literal_defaults_for_call_like(
+        &self,
+        call: &impl crate::extract::collector::state::CallLike,
+        arg_offset: usize,
+        draft: &mut CallEdgeDraft,
+    ) {
+        if call.has_kw_unpack() || call.has_star_arg_from(arg_offset) {
             return;
         }
-        let defs = self.resolved_defs_cached(&call.func);
+        let defs = self.resolved_defs_cached(call.func_expr());
         let [Some(def)] = defs.as_slice() else { return };
         let db = self.model.db();
         let DefinitionKind::Function(f) = def.kind(db) else {
@@ -82,7 +120,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         if !node.decorator_list.is_empty() || node.parameters.vararg.is_some() {
             return;
         }
-        let supplied = args.args.len() + usize::from(draft.is_bound_call);
+        let supplied = call.arg_len().saturating_sub(arg_offset) + usize::from(draft.is_bound_call);
         for param in node.parameters.iter_non_variadic_params().skip(supplied) {
             let Some(value @ (Expr::BooleanLiteral(_) | Expr::NoneLiteral(_))) =
                 param.default.as_deref()
@@ -90,7 +128,9 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 continue;
             };
             let name = param.parameter.name.as_str();
-            if args.find_keyword(name).is_none() {
+            if call.find_kw_value(name).is_none()
+                && !draft.keyword_literals.iter().any(|(k, _)| k == name)
+            {
                 draft
                     .keyword_literals
                     .push((name.to_owned(), self.call_arg_literal(value)));
@@ -206,13 +246,19 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     }
 
     /// Unwrap `functools.partial(...)` (including `partial(ctx.run, fn, ...)`)
-    /// and `local_partials` aliases down to the underlying callable expression.
+    /// and unambiguous single-reaching-assignment aliases down to the underlying callable.
     pub(crate) fn unwrap_callable_expr(&mut self, mut expr: &'a Expr) -> Option<&'a Expr> {
         for _ in 0..8 {
             match expr {
-                Expr::Name(n) => {
-                    if let Some(inner) = self.locals.partials.get(n.id.as_str()).copied() {
-                        expr = inner;
+                Expr::Name(_) => {
+                    if let Some(source) = self.saved_callback(expr)
+                        && !matches!(source, Expr::Attribute(_))
+                    {
+                        if matches!(source, Expr::Call(_)) && self.partial_keywords_exposed(source)
+                        {
+                            return None;
+                        }
+                        expr = source;
                         continue;
                     }
                     return Some(expr);
@@ -247,12 +293,14 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         self.unwrap_callable_expr(raw)
     }
 
-    /// Inspect an inline or locally-bound lambda expression: returns `Some(lam)` when
-    /// `expr` is `Expr::Lambda` or a `Name` bound in `local_lambdas`.
+    /// Inspect an inline or unambiguously-bound local lambda expression.
     pub(crate) fn resolve_lambda_expr(&self, expr: &'a Expr) -> Option<&'a ast::ExprLambda> {
         match expr {
             Expr::Lambda(lam) => Some(lam),
-            Expr::Name(n) => self.locals.lambdas.get(n.id.as_str()).copied(),
+            Expr::Name(_) => match self.saved_callback(expr) {
+                Some(Expr::Lambda(lam)) => Some(lam),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -445,7 +493,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         if matches!(
             attr.attr.as_str(),
             "metadata" | "version" | "requires" | "files" | "entry_points"
-        ) && let Some(recv_ty) = self.type_instance_qualname(&attr.value)
+        ) && let Some(recv_ty) = self.type_nominal_instance_qualname(&attr.value)
             && (recv_ty.starts_with("importlib.metadata.")
                 || recv_ty.starts_with("importlib_metadata."))
             && recv_ty.ends_with("Distribution")

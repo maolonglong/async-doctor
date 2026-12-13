@@ -261,7 +261,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             }
         }
 
-        if let Some(ty_qual) = self.type_instance_qualname(expr)
+        if let Some(ty_qual) = self.type_nominal_instance_qualname(expr)
             && is_known_async_only_cm_qual(&ty_qual)
         {
             return true;

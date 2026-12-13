@@ -215,21 +215,35 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         &mut self,
         id: FunctionId,
         param_names: Vec<String>,
-        body: &[ast::Stmt],
+        func: &'a ast::StmtFunctionDef,
+        enclosing_classes: &[&'a ast::StmtClassDef],
     ) {
+        let body = &func.body;
+        let returned = visit::names_returned_by(body);
         self.locals = FnLocalState {
             current_fn: Some(id),
             unmodified_params: visit::compute_unmodified_params(&param_names, body),
-            param_names,
+            nonlocal_or_global_names: concurrency_anti_patterns::nonlocal_or_global_names(body),
+            loaded_names: async_anti_patterns::collect_loaded_names(body),
+            param_names: param_names.clone(),
             disable_ty_inference: self.is_union_scope(body),
             ..FnLocalState::default()
         };
         self.depths = ControlDepths::default();
         self.inherited = InheritedBindings::default();
-        self.class_stack.clear();
-        self.class_def_stack.clear();
+        self.class_stack = enclosing_classes
+            .iter()
+            .map(|c| c.name.as_str().to_string())
+            .collect();
+        self.class_def_stack = enclosing_classes.to_vec();
         self.fn_stack.clear();
+        self.fn_stack.push(func.name.as_str().to_string());
         self.fn_scopes.clear();
+        self.fn_scopes.push(FnScope {
+            fid: Some(id),
+            params: param_names,
+            returned,
+        });
         self.in_callee_position = false;
         self.in_lambda = false;
         self.skip_lambda_body = false;
@@ -243,6 +257,12 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         self.genexpr_expand_visits = 0;
         self.occurrence_counter.clear();
         self.memo.reset_per_function();
+    }
+
+    pub(crate) fn def_map(
+        &self,
+    ) -> &std::collections::HashMap<crate::extract::ctx::DefKey, FunctionId> {
+        self.def_map
     }
 
     pub(crate) fn guard_union_loops(&mut self, body: &[ast::Stmt]) -> bool {

@@ -153,6 +153,8 @@ fn materialize_cached_functions_loads_only_wanted_keys() {
             invokes_params: vec![],
             is_offload_wrapper: false,
             decorator_quals: vec![],
+            offload_wrapper_quals: vec![],
+            helpers: vec![],
             edges: vec![CachedEdge {
                 callee: CachedCallee::ThirdParty {
                     qualname: "liba.core.a1".into(),
@@ -195,6 +197,8 @@ fn materialize_cached_functions_loads_only_wanted_keys() {
             invokes_params: vec![],
             is_offload_wrapper: false,
             decorator_quals: vec![],
+            offload_wrapper_quals: vec![],
+            helpers: vec![],
             edges: vec![CachedEdge {
                 callee: CachedCallee::External {
                     qualname: "time.sleep".into(),

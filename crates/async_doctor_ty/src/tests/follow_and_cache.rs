@@ -667,6 +667,8 @@ fn m2_cache_fingerprint_invalidates_on_content_change() {
             invokes_params: vec![],
             is_offload_wrapper: false,
             decorator_quals: vec![],
+            offload_wrapper_quals: vec![],
+            helpers: vec![],
             edges: vec![],
         },
     );

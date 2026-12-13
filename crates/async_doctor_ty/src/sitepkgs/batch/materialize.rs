@@ -189,46 +189,33 @@ pub(crate) fn materialize_cached_functions_with_deferred(
         let Some(cf) = cache.functions.get(q) else {
             continue;
         };
-        let key = DefKey {
-            file: cf.file.clone(),
-            name_start: cf.name_start,
-        };
         // Charge each requested qualname to the follow budget, but restore the
-        // definition and its outgoing edges only once, even across mixed waves.
+        // definition, its synthetic helpers, and outgoing edges only once.
         loaded.push(q.clone());
-        if let Some(&id) = def_map.get(&key) {
-            qual_to_id.insert(q.clone(), id);
-            continue;
-        }
-        let id = FunctionId(facts.functions.len() as u32);
-        def_map.insert(key, id);
-        facts.functions.push(FunctionFact {
-            id,
-            file: cf.file.clone(),
-            line: cf.line,
-            end_line: cf.line,
-            module: cf.module.clone(),
-            qualname: cf.qualname.clone(),
-            is_async: cf.is_async,
-            is_generator: cf.is_generator,
-            label: EntryLabel::Other,
-            is_sync_route: false,
-            param_names: cf.param_names.clone(),
-            is_third_party: true,
-            package_name: Some(package.to_string()),
-            package_version: Some(version.to_string()),
-            invokes_params: cf.invokes_params.clone(),
-            is_offload_wrapper: cf.is_offload_wrapper,
-            offload_decorator: None,
-        });
-        facts.decorator_refs.entry(id).or_default().extend(
-            cf.decorator_quals
-                .iter()
-                .map(|q| async_doctor_core::DecoratorRef::External(q.clone())),
+        restore_cached_fn(
+            cf,
+            q,
+            package,
+            version,
+            facts,
+            def_map,
+            qual_to_id,
+            id_to_external_key,
+            &mut pending_edges,
         );
-        qual_to_id.insert(q.clone(), id);
-        id_to_external_key.insert(id, q.clone());
-        pending_edges.push((id, cf.edges.clone()));
+        for helper in &cf.helpers {
+            restore_cached_fn(
+                helper,
+                &helper.key,
+                package,
+                version,
+                facts,
+                def_map,
+                qual_to_id,
+                id_to_external_key,
+                &mut pending_edges,
+            );
+        }
     }
 
     pending_edges.sort_by(|a, b| {
@@ -310,6 +297,66 @@ pub(crate) fn materialize_cached_functions_with_deferred(
     loaded
 }
 
+#[allow(clippy::too_many_arguments)]
+fn restore_cached_fn(
+    cf: &crate::cache::CachedFunction,
+    ext_key: &str,
+    package: &str,
+    version: &str,
+    facts: &mut ProjectFacts,
+    def_map: &mut HashMap<DefKey, FunctionId>,
+    qual_to_id: &mut BTreeMap<String, FunctionId>,
+    id_to_external_key: &mut HashMap<FunctionId, String>,
+    pending_edges: &mut Vec<(FunctionId, Vec<CachedEdge>)>,
+) {
+    let key = DefKey {
+        file: cf.file.clone(),
+        name_start: cf.name_start,
+    };
+    if let Some(&id) = def_map.get(&key) {
+        qual_to_id.insert(ext_key.to_string(), id);
+        return;
+    }
+    let id = FunctionId(facts.functions.len() as u32);
+    def_map.insert(key, id);
+    facts.functions.push(FunctionFact {
+        id,
+        file: cf.file.clone(),
+        line: cf.line,
+        end_line: cf.line,
+        module: cf.module.clone(),
+        qualname: cf.qualname.clone(),
+        is_async: cf.is_async,
+        is_generator: cf.is_generator,
+        label: EntryLabel::Other,
+        is_sync_route: false,
+        param_names: cf.param_names.clone(),
+        is_third_party: true,
+        package_name: Some(package.to_string()),
+        package_version: Some(version.to_string()),
+        invokes_params: cf.invokes_params.clone(),
+        is_offload_wrapper: cf.is_offload_wrapper,
+        offload_decorator: None,
+    });
+    if !cf.decorator_quals.is_empty() {
+        facts.decorator_refs.entry(id).or_default().extend(
+            cf.decorator_quals
+                .iter()
+                .map(|q| async_doctor_core::DecoratorRef::External(q.clone())),
+        );
+    }
+    if !cf.offload_wrapper_quals.is_empty() {
+        facts.offload_wrapper_refs.entry(id).or_default().extend(
+            cf.offload_wrapper_quals
+                .iter()
+                .map(|q| async_doctor_core::DecoratorRef::External(q.clone())),
+        );
+    }
+    qual_to_id.insert(ext_key.to_string(), id);
+    id_to_external_key.insert(id, ext_key.to_string());
+    pending_edges.push((id, cf.edges.clone()));
+}
+
 fn reachable_quals_from_wanted(cache: &PackageCache, wanted: &[String]) -> BTreeSet<String> {
     let mut visited_fns: BTreeSet<String> = BTreeSet::new();
     let mut queue: Vec<String> = Vec::new();
@@ -323,7 +370,11 @@ fn reachable_quals_from_wanted(cache: &PackageCache, wanted: &[String]) -> BTree
         let Some(cf) = cache.functions.get(&fn_key) else {
             continue;
         };
-        for edge in &cf.edges {
+        for edge in cf
+            .edges
+            .iter()
+            .chain(cf.helpers.iter().flat_map(|h| &h.edges))
+        {
             for_each_edge_target_qual(edge, |target_q| {
                 reachable.insert(target_q.to_string());
                 if cache.functions.contains_key(target_q)

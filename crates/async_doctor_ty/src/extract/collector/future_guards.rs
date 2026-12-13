@@ -64,25 +64,26 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         }
     }
 
-    pub(crate) fn call_is_nonblocking_future_wait(&self, call: &ast::ExprCall) -> bool {
-        let Expr::Attribute(attr) = call.func.as_ref() else {
+    pub(crate) fn call_is_nonblocking_future_wait(
+        &self,
+        call: &impl super::state::CallLike,
+    ) -> bool {
+        let Expr::Attribute(attr) = call.func_expr() else {
             return false;
         };
         if !matches!(attr.attr.as_str(), "result" | "exception") {
             return false;
         }
-        let bound = self.expr_is_external_bound_call(&call.func);
+        let bound = self.expr_is_external_bound_call(call.func_expr());
         let receiver = if bound {
             Some(attr.value.as_ref())
         } else {
-            call.arguments.find_argument_value("self", 0)
+            call.find_arg_value("self", 0)
         };
         let complete = receiver
             .and_then(expr_attr_path)
             .is_some_and(|path| self.locals.future_done_receivers.contains(&path));
-        let timeout = call
-            .arguments
-            .find_argument_value("timeout", usize::from(!bound));
+        let timeout = call.find_arg_value("timeout", usize::from(!bound));
         (complete || timeout.is_some_and(timeout_literal_is_nonpositive))
             && self.is_concurrent_future_method(attr)
     }

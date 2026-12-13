@@ -1,6 +1,6 @@
 //! In-memory buffer / archive receivers.
 
-use ruff_python_ast::{self as ast, Expr};
+use ruff_python_ast::Expr;
 use ty_python_semantic::types::{Type, TypeDefinition};
 
 use super::CallCollector;
@@ -10,14 +10,17 @@ use crate::extract::helpers::{
 };
 
 impl<'a, 'db> CallCollector<'a, 'db> {
-    pub(crate) fn first_arg_is_in_memory_buffer(&mut self, call: &ast::ExprCall) -> bool {
-        if let Some(arg) = call.arguments.args.first()
+    pub(crate) fn first_arg_is_in_memory_buffer(
+        &mut self,
+        call: &impl super::state::CallLike,
+    ) -> bool {
+        if let Some(arg) = call.arg_at(0)
             && self.expr_is_in_memory_buffer(arg)
         {
             return true;
         }
         // PIL fp=/file=; tarfile fileobj=; zipfile file=.
-        let kw = call.arguments.keywords.iter().find(|k| {
+        let kw = (0..call.kw_len()).map(|i| call.kw_at(i)).find(|k| {
             k.arg
                 .as_ref()
                 .is_some_and(|a| matches!(a.as_str(), "fp" | "file" | "filename" | "fileobj"))
@@ -180,15 +183,15 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     /// report even on BytesIO receivers.
     pub(crate) fn call_is_in_memory_archive(
         &mut self,
-        call: &ast::ExprCall,
+        call: &impl super::state::CallLike,
         func_ext_qual: Option<&str>,
     ) -> bool {
-        if self.call_is_archive_ctor_with_qual(&call.func, func_ext_qual)
+        if self.call_is_archive_ctor_with_qual(call.func_expr(), func_ext_qual)
             && self.first_arg_is_in_memory_buffer(call)
         {
             return true;
         }
-        let Expr::Attribute(attr) = call.func.as_ref() else {
+        let Expr::Attribute(attr) = call.func_expr() else {
             return false;
         };
         let method = attr.attr.as_str();
@@ -238,17 +241,11 @@ impl<'a, 'db> CallCollector<'a, 'db> {
 
     /// On an already-proven in-memory `TarFile`, `addfile(tarinfo, fileobj=None)`
     /// is non-blocking iff `fileobj` is omitted, `None`, or an in-memory buffer.
-    fn tarfile_addfile_fileobj_is_in_memory(&mut self, call: &ast::ExprCall) -> bool {
-        if call.arguments.keywords.iter().any(|kw| kw.arg.is_none()) {
+    fn tarfile_addfile_fileobj_is_in_memory(&mut self, call: &impl super::state::CallLike) -> bool {
+        if call.has_kw_unpack() {
             return false;
         }
-        let fileobj = call.arguments.args.get(1).or_else(|| {
-            call.arguments
-                .keywords
-                .iter()
-                .find(|kw| kw.arg.as_ref().is_some_and(|a| a.as_str() == "fileobj"))
-                .map(|kw| &kw.value)
-        });
+        let fileobj = call.arg_at(1).or_else(|| call.find_kw_value("fileobj"));
         match fileobj {
             None | Some(Expr::NoneLiteral(_)) => true,
             Some(expr) => self.expr_is_in_memory_buffer(expr),

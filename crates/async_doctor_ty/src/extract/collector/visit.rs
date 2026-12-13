@@ -20,8 +20,14 @@ impl<'a, 'db> Visitor<'a> for CallCollector<'a, 'db> {
                 self.invalidate_future_done_receiver(func.name.as_str());
                 let qualname =
                     scope_qualname(&self.class_stack, &self.fn_stack, func.name.as_str());
-                let fid = self.qual_get(&(self.ctx.module.clone(), qualname));
+                let fid = self
+                    .qual_get(&(self.ctx.module.clone(), qualname.clone()))
+                    .or_else(|| {
+                        (!self.index.first_party_only_defs && self.locals.current_fn.is_some())
+                            .then(|| self.ensure_nested_followed_fn_fact(func, qualname))
+                    });
                 let prev_locals = std::mem::take(&mut self.locals);
+                self.locals.callback_sources = prev_locals.callback_sources.clone();
                 let prev_inherited = self.inherited.clone();
                 let mut ext_state_changed = !prev_locals.async_with_receivers.is_empty()
                     || !prev_locals.narrowed_locals.is_empty();
@@ -498,7 +504,7 @@ pub(super) fn compute_unmodified_params(
 
 /// Names `return`ed by a def body — recursive into if/for/while/with/try/match
 /// bodies but never into nested defs, classes, or lambdas.
-fn names_returned_by(body: &[Stmt]) -> std::collections::HashSet<String> {
+pub(super) fn names_returned_by(body: &[Stmt]) -> std::collections::HashSet<String> {
     let mut out = std::collections::HashSet::new();
     fn walk(stmts: &[Stmt], out: &mut std::collections::HashSet<String>) {
         for stmt in stmts {

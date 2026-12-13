@@ -240,3 +240,89 @@ pub(super) struct FnLocalState<'a> {
     /// `ty_python_semantic`'s exponential `UnionTypeInstance` blowup.
     pub(super) disable_ty_inference: bool,
 }
+
+/// Zero-copy view over either a direct [`ast::ExprCall`] or an unwrapped
+/// `functools.partial` / callback / `iter(fn, sentinel)` invocation so every
+/// `&Expr` retains its original AST `NodeIndex` and pointer identity.
+pub(crate) trait CallLike {
+    fn func_expr(&self) -> &Expr;
+    fn arg_len(&self) -> usize;
+    fn arg_at(&self, idx: usize) -> Option<&Expr>;
+    fn kw_len(&self) -> usize;
+    fn kw_at(&self, idx: usize) -> &ast::Keyword;
+
+    fn arg_last(&self) -> Option<&Expr> {
+        self.arg_len().checked_sub(1).and_then(|i| self.arg_at(i))
+    }
+
+    fn has_kw_unpack(&self) -> bool {
+        (0..self.kw_len()).any(|i| self.kw_at(i).arg.is_none())
+    }
+
+    fn has_star_arg_from(&self, offset: usize) -> bool {
+        (offset..self.arg_len()).any(|i| matches!(self.arg_at(i), Some(Expr::Starred(_))))
+    }
+
+    fn find_kw_value(&self, name: &str) -> Option<&Expr> {
+        (0..self.kw_len()).find_map(|i| {
+            let kw = self.kw_at(i);
+            (kw.arg.as_ref().map(|a| a.as_str()) == Some(name)).then_some(&kw.value)
+        })
+    }
+
+    /// Match `ast::Arguments::find_argument_value(name, position)`: positional
+    /// before any `*args` unpacking, otherwise keyword `name`.
+    fn find_arg_value(&self, name: &str, position: usize) -> Option<&Expr> {
+        let mut i = 0;
+        while i <= position {
+            match self.arg_at(i) {
+                Some(Expr::Starred(_)) | None => break,
+                Some(expr) if i == position => return Some(expr),
+                Some(_) => i += 1,
+            }
+        }
+        self.find_kw_value(name)
+    }
+}
+
+impl CallLike for ast::ExprCall {
+    fn func_expr(&self) -> &Expr {
+        &self.func
+    }
+    fn arg_len(&self) -> usize {
+        self.arguments.args.len()
+    }
+    fn arg_at(&self, idx: usize) -> Option<&Expr> {
+        self.arguments.args.get(idx)
+    }
+    fn kw_len(&self) -> usize {
+        self.arguments.keywords.len()
+    }
+    fn kw_at(&self, idx: usize) -> &ast::Keyword {
+        &self.arguments.keywords[idx]
+    }
+}
+
+pub(crate) struct UnwrappedCall<'s> {
+    pub(crate) func: &'s Expr,
+    pub(crate) args: &'s [&'s Expr],
+    pub(crate) keywords: &'s [&'s ast::Keyword],
+}
+
+impl CallLike for UnwrappedCall<'_> {
+    fn func_expr(&self) -> &Expr {
+        self.func
+    }
+    fn arg_len(&self) -> usize {
+        self.args.len()
+    }
+    fn arg_at(&self, idx: usize) -> Option<&Expr> {
+        self.args.get(idx).copied()
+    }
+    fn kw_len(&self) -> usize {
+        self.keywords.len()
+    }
+    fn kw_at(&self, idx: usize) -> &ast::Keyword {
+        self.keywords[idx]
+    }
+}

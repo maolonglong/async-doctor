@@ -5,7 +5,7 @@ use ruff_db::parsed::parsed_module;
 use ruff_python_ast::Expr;
 use rustc_hash::FxHashSet;
 use ty_python_core::definition::{Definition, DefinitionKind};
-use ty_python_semantic::types::{Type, TypeDefinition};
+use ty_python_semantic::types::{DynamicType, Type, TypeDefinition};
 use ty_python_semantic::{
     ImportAliasResolution, SemanticModel, definitions_for_attribute, definitions_for_name,
 };
@@ -58,6 +58,18 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         Some(name)
     }
 
+    /// Like [`Self::type_instance_qualname`], but rejects class objects,
+    /// `type[T]`, and generic aliases so bare class attributes / class literals
+    /// are never mistaken for constructed instances.
+    pub(crate) fn type_nominal_instance_qualname(&self, expr: &Expr) -> Option<String> {
+        if let Some(ty) = self.inferred_type_cached(expr)
+            && type_has_non_instance_class_literal(self.model.db(), ty)
+        {
+            return None;
+        }
+        self.type_instance_qualname(expr)
+    }
+
     /// Resolve a concrete instance qualname, including union receivers.
     ///
     /// For `Pipeline | ClusterPipeline` (all asyncio redis) → asyncio Pipeline.
@@ -71,20 +83,18 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         if let Some(union) = ty.as_union() {
             let mut names: Vec<String> = Vec::new();
             for elem in union.elements(self.model.db()).iter() {
-                // Skip trivial None/Never noise in Optional unions.
-                if matches!(elem, Type::Never) {
+                // Skip trivial None/Never noise in Optional unions and gradual
+                // `Unknown` arms injected by `ty` on unannotated class methods;
+                // explicit `Any` or conflicting concrete classes still abort.
+                if matches!(elem, Type::Never | Type::Dynamic(DynamicType::Unknown))
+                    || elem.is_none(self.model.db())
+                {
                     continue;
                 }
-                if let Some(n) = self.type_to_instance_qualname(*elem, env) {
-                    names.push(n);
-                } else if elem.definition(self.model.db(), env).is_some() {
-                    // Element has a definition we couldn't name — treat as opaque.
-                    names.push(String::new());
-                }
+                names.push(self.type_to_instance_qualname(*elem, env)?);
             }
             names.sort();
             names.dedup();
-            names.retain(|n| !n.is_empty());
             if names.is_empty() {
                 return None;
             }
@@ -104,21 +114,25 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                 return None;
             }
             if names.len() == 1 {
-                return Some(names.into_iter().next().unwrap());
+                return names.into_iter().next();
             }
-            // Only collapse a multi-arm non-redis union when every arm comes
-            // from the same root package and agrees on async-ness (e.g.
-            // `PosixPath | WindowsPath` or `Redis | RedisCluster`). Mixed
-            // sync/async or cross-package unions (`Client | AsyncClient`) must
-            // not guess a sync arm.
-            let is_async_arm =
-                |s: &str| s.contains("Async") || s.contains("aio") || s.contains("asyncio");
-            let first_root = names[0].split('.').next().unwrap_or("");
-            let first_async = is_async_arm(&names[0]);
-            let homogeneous = names.iter().all(|n| {
-                n.split('.').next().unwrap_or("") == first_root && is_async_arm(n) == first_async
-            });
-            if homogeneous {
+            // Only collapse multi-arm unions across proven IO-equivalent
+            // platform/cluster/disk-stream variants — never unrelated classes
+            // that merely share a top-level package (`FileIO | StringIO`,
+            // `asyncio.Lock | asyncio.Runner`, `httpx.Client | httpx.Headers`).
+            if names.iter().all(|n| is_concrete_os_path_qual(n)) {
+                return Some("pathlib.Path".to_string());
+            }
+            if names
+                .iter()
+                .all(|n| is_sync_redis_type(n) && !n.contains("Pipeline"))
+            {
+                return Some("redis.client.Redis".to_string());
+            }
+            if names.iter().all(|n| is_sync_valkey_client_qual(n)) {
+                return Some("valkey.client.Valkey".to_string());
+            }
+            if names.iter().all(|n| is_concrete_disk_io_qual(n)) {
                 return names.into_iter().next();
             }
             return None;
@@ -602,4 +616,59 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             _ => false,
         }
     }
+}
+
+fn type_has_non_instance_class_literal<'db>(
+    db: &'db dyn ty_python_semantic::Db,
+    ty: Type<'db>,
+) -> bool {
+    if matches!(
+        ty,
+        Type::ClassLiteral(_) | Type::SubclassOf(_) | Type::GenericAlias(_)
+    ) {
+        return true;
+    }
+    if let Some(union) = ty.as_union() {
+        return union
+            .elements(db)
+            .iter()
+            .any(|elem| type_has_non_instance_class_literal(db, *elem));
+    }
+    false
+}
+
+fn is_concrete_os_path_qual(q: &str) -> bool {
+    matches!(
+        q,
+        "pathlib.Path"
+            | "pathlib.PosixPath"
+            | "pathlib.WindowsPath"
+            | "pathlib._local.Path"
+            | "pathlib._local.PosixPath"
+            | "pathlib._local.WindowsPath"
+    )
+}
+
+fn is_sync_valkey_client_qual(q: &str) -> bool {
+    q.starts_with("valkey.")
+        && !q.contains("asyncio")
+        && !q.contains("Async")
+        && !q.contains("Pipeline")
+        && (q.ends_with(".Valkey") || q.ends_with(".ValkeyCluster"))
+}
+
+fn is_concrete_disk_io_qual(q: &str) -> bool {
+    matches!(
+        q,
+        "io.FileIO"
+            | "_io.FileIO"
+            | "io.BufferedReader"
+            | "_io.BufferedReader"
+            | "io.BufferedWriter"
+            | "_io.BufferedWriter"
+            | "io.BufferedRandom"
+            | "_io.BufferedRandom"
+            | "io.TextIOWrapper"
+            | "_io.TextIOWrapper"
+    )
 }

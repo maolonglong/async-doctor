@@ -205,12 +205,14 @@ fn decode_utf16(bytes: &[u8], little_endian: bool) -> Result<String, String> {
         return Err("truncated UTF-16 source".to_string());
     }
     let units: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|c| {
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&[b0, b1]| {
             if little_endian {
-                u16::from_le_bytes([c[0], c[1]])
+                u16::from_le_bytes([b0, b1])
             } else {
-                u16::from_be_bytes([c[0], c[1]])
+                u16::from_be_bytes([b0, b1])
             }
         })
         .collect();

@@ -128,7 +128,10 @@ use serde::{Deserialize, Serialize};
 /// v55: require a standalone asyncio loop probe for RuntimeError guards.
 /// v56: follow locally bound asyncio schedulers and saved partial callbacks.
 /// v57: refine synchronization, queue and stable socket field execution edges.
-pub const CACHE_SCHEMA_VERSION: u32 = 57;
+/// v58: canonical defining qualnames on cached aliases, persisted third-party
+/// synthetic/nested helpers and offload-wrapper refs, non-blocking partial/
+/// callback/iter proofs, and strict union/class-literal resolution.
+pub const CACHE_SCHEMA_VERSION: u32 = 58;
 
 /// Tool version embedded in the cache path (from this crate's Cargo.toml).
 pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -180,8 +183,8 @@ fn fnv1a64_bytes(data: &[u8]) -> u64 {
     let mut h2: u64 = 0x4b95f51d84222325;
     let mut h3: u64 = 0x9e3779b97f4a7c15;
 
-    let mut chunks = data.chunks_exact(32);
-    for chunk in &mut chunks {
+    let (chunks, remainder) = data.as_chunks::<32>();
+    for chunk in chunks {
         let w0 = u64::from_le_bytes(chunk[0..8].try_into().unwrap());
         let w1 = u64::from_le_bytes(chunk[8..16].try_into().unwrap());
         let w2 = u64::from_le_bytes(chunk[16..24].try_into().unwrap());
@@ -196,7 +199,7 @@ fn fnv1a64_bytes(data: &[u8]) -> u64 {
         .wrapping_add(h1.rotate_left(27))
         .wrapping_add(h2.rotate_left(41))
         .wrapping_add(h3.rotate_left(53));
-    for &b in chunks.remainder() {
+    for &b in remainder {
         h ^= u64::from(b);
         h = h.wrapping_mul(PRIME);
     }
@@ -309,6 +312,12 @@ pub struct CachedFunction {
     /// `DecoratorRef::External` on materialization.
     #[serde(default)]
     pub decorator_quals: Vec<String>,
+    /// Forwarded offload-wrapper refs persisted as `module.qual` keys.
+    #[serde(default)]
+    pub offload_wrapper_quals: Vec<String>,
+    /// Synthetic lambdas and nested defs created inside this function body.
+    #[serde(default)]
+    pub helpers: Vec<CachedFunction>,
     pub edges: Vec<CachedEdge>,
 }
 
@@ -562,6 +571,25 @@ pub fn load_package_cache(
     Some(cache)
 }
 
+pub(crate) fn write_atomic_bytes(tmp: &Path, dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let res = opts
+        .open(tmp)
+        .and_then(|mut f| f.write_all(bytes).and_then(|()| f.flush()))
+        .and_then(|()| fs::rename(tmp, dest));
+    if res.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    res
+}
+
 /// Persist a package summary atomically (temp file + rename).
 pub fn save_package_cache(
     root: &Path,
@@ -575,11 +603,7 @@ pub fn save_package_cache(
     let data = serde_json::to_string(cache)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     let tmp = unique_tmp_path(&path);
-    if let Err(err) = fs::write(&tmp, &data).and_then(|()| fs::rename(&tmp, &path)) {
-        let _ = fs::remove_file(&tmp);
-        return Err(err);
-    }
-    Ok(())
+    write_atomic_bytes(&tmp, &path, data.as_bytes())
 }
 
 /// True when `path` looks like a file under a `site-packages` tree.

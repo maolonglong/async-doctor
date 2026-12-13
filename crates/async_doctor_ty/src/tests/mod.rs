@@ -27,5 +27,6 @@ mod path_ops;
 mod prerelease;
 mod python_flag_and_seams;
 mod recall;
+mod review_regressions;
 mod scan_cache;
 mod search_paths_and_editables;

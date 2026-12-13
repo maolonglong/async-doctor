@@ -22,6 +22,8 @@ fn cache_roundtrip_atomic_and_keyed() {
             invokes_params: vec![],
             is_offload_wrapper: false,
             decorator_quals: vec![],
+            offload_wrapper_quals: vec![],
+            helpers: vec![],
             edges: vec![CachedEdge {
                 callee: CachedCallee::External {
                     qualname: "time.sleep".into(),

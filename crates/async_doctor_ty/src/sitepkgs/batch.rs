@@ -177,6 +177,7 @@ impl PackageCacheBatch {
     }
 
     /// Record one analyzed third-party function under its External qualname key.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn upsert_function(
         &mut self,
@@ -191,55 +192,73 @@ impl PackageCacheBatch {
         follow_targets: &HashMap<String, FollowTarget>,
         decorator_quals: Vec<String>,
     ) {
-        let cache = self.cache_mut(package, version, fingerprint);
-        let mut cached_edges: Vec<CachedEdge> = edges
-            .iter()
-            .filter(|e| e.caller == func.id)
-            .map(|e| edge_to_cached(e, id_to_external_key))
-            .collect();
-        cached_edges.sort_by(|a, b| {
-            (a.line, a.occurrence, a.callee.sort_key(), a.text.as_str()).cmp(&(
-                b.line,
-                b.occurrence,
-                b.callee.sort_key(),
-                b.text.as_str(),
-            ))
-        });
-        for e in &cached_edges {
-            for_each_edge_target_qual(e, |qual| {
-                if let Some(t) = follow_targets.get(qual) {
-                    cache.follow_targets.insert(
-                        qual.to_string(),
-                        CachedFollowTarget {
-                            qualname: t.qualname.clone(),
-                            path: t.path.as_str().to_string(),
-                            name_start: t.name_start,
-                            package_name: t.package_name.clone(),
-                            package_version: t.package_version.clone(),
-                            package_fingerprint: t.package_fingerprint.clone(),
-                        },
-                    );
-                }
-            });
-        }
-        cache.functions.insert(
-            external_key.to_string(),
-            CachedFunction {
-                key: external_key.to_string(),
-                qualname: func.qualname.clone(),
-                module: func.module.clone(),
-                file: func.file.clone(),
-                name_start,
-                line: func.line,
-                is_async: func.is_async,
-                is_generator: func.is_generator,
-                param_names: func.param_names.clone(),
-                invokes_params: func.invokes_params.clone(),
-                is_offload_wrapper: func.is_offload_wrapper,
-                decorator_quals,
-                edges: cached_edges,
-            },
+        self.upsert_function_with_helpers(
+            package,
+            version,
+            fingerprint,
+            external_key,
+            name_start,
+            func,
+            edges,
+            id_to_external_key,
+            follow_targets,
+            decorator_quals,
+            Vec::new(),
+            &[],
         );
+    }
+
+    /// Record one analyzed third-party function along with any synthetic
+    /// lambdas / nested defs and forwarded offload-wrapper refs created inside it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_function_with_helpers(
+        &mut self,
+        package: &str,
+        version: &str,
+        fingerprint: &str,
+        external_key: &str,
+        name_start: u32,
+        func: &FunctionFact,
+        edges: &[CallEdge],
+        id_to_external_key: &HashMap<FunctionId, String>,
+        follow_targets: &HashMap<String, FollowTarget>,
+        decorator_quals: Vec<String>,
+        offload_wrapper_quals: Vec<String>,
+        helpers: &[(&FunctionFact, u32, Vec<String>, Vec<String>)],
+    ) {
+        let cache = self.cache_mut(package, version, fingerprint);
+        let mut cached_helpers = Vec::with_capacity(helpers.len());
+        for (hfunc, hstart, hdecos, hoffloads) in helpers {
+            let hkey = id_to_external_key
+                .get(&hfunc.id)
+                .cloned()
+                .unwrap_or_else(|| format!("{}::__syn_{hstart}", hfunc.module));
+            cached_helpers.push(build_cached_fn(
+                &hkey,
+                *hstart,
+                hfunc,
+                edges,
+                id_to_external_key,
+                follow_targets,
+                &mut cache.follow_targets,
+                hdecos.clone(),
+                hoffloads.clone(),
+                Vec::new(),
+            ));
+        }
+        let main_fn = build_cached_fn(
+            external_key,
+            name_start,
+            func,
+            edges,
+            id_to_external_key,
+            follow_targets,
+            &mut cache.follow_targets,
+            decorator_quals,
+            offload_wrapper_quals,
+            cached_helpers,
+        );
+        cache.functions.insert(external_key.to_string(), main_fn);
     }
 
     /// Atomically write every dirty package cache once, unioning any compatible
@@ -264,7 +283,11 @@ impl PackageCacheBatch {
             }
             let mut referenced: BTreeSet<String> = BTreeSet::new();
             for f in to_save.functions.values() {
-                for e in &f.edges {
+                for e in f
+                    .edges
+                    .iter()
+                    .chain(f.helpers.iter().flat_map(|h| &h.edges))
+                {
                     for_each_edge_target_qual(e, |q| {
                         referenced.insert(q.to_string());
                     });
@@ -274,6 +297,68 @@ impl PackageCacheBatch {
             let _ = save_package_cache(&self.root, &to_save, &key.2);
             race_gap_after_package_write();
         }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_cached_fn(
+    external_key: &str,
+    name_start: u32,
+    func: &FunctionFact,
+    edges: &[CallEdge],
+    id_to_external_key: &HashMap<FunctionId, String>,
+    follow_targets: &HashMap<String, FollowTarget>,
+    cached_follow_targets: &mut BTreeMap<String, CachedFollowTarget>,
+    decorator_quals: Vec<String>,
+    offload_wrapper_quals: Vec<String>,
+    helpers: Vec<CachedFunction>,
+) -> CachedFunction {
+    let mut cached_edges: Vec<CachedEdge> = edges
+        .iter()
+        .filter(|e| e.caller == func.id)
+        .map(|e| edge_to_cached(e, id_to_external_key))
+        .collect();
+    cached_edges.sort_by(|a, b| {
+        (a.line, a.occurrence, a.callee.sort_key(), a.text.as_str()).cmp(&(
+            b.line,
+            b.occurrence,
+            b.callee.sort_key(),
+            b.text.as_str(),
+        ))
+    });
+    for e in &cached_edges {
+        for_each_edge_target_qual(e, |qual| {
+            if let Some(t) = follow_targets.get(qual) {
+                cached_follow_targets.insert(
+                    qual.to_string(),
+                    CachedFollowTarget {
+                        qualname: t.qualname.clone(),
+                        path: t.path.as_str().to_string(),
+                        name_start: t.name_start,
+                        package_name: t.package_name.clone(),
+                        package_version: t.package_version.clone(),
+                        package_fingerprint: t.package_fingerprint.clone(),
+                    },
+                );
+            }
+        });
+    }
+    CachedFunction {
+        key: external_key.to_string(),
+        qualname: func.qualname.clone(),
+        module: func.module.clone(),
+        file: func.file.clone(),
+        name_start,
+        line: func.line,
+        is_async: func.is_async,
+        is_generator: func.is_generator,
+        param_names: func.param_names.clone(),
+        invokes_params: func.invokes_params.clone(),
+        is_offload_wrapper: func.is_offload_wrapper,
+        decorator_quals,
+        offload_wrapper_quals,
+        helpers,
+        edges: cached_edges,
     }
 }
 

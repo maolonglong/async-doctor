@@ -171,7 +171,7 @@ fn fn_body_returns_only_non_callable_literals(body: &[Stmt]) -> bool {
 }
 
 fn class_node_is_non_callable_instance(class_node: &ast::StmtClassDef) -> bool {
-    if !class_node.bases().is_empty() {
+    if !class_node.bases().is_empty() || !class_node.decorator_list.is_empty() {
         return false;
     }
     if class_node
@@ -181,22 +181,38 @@ fn class_node_is_non_callable_instance(class_node: &ast::StmtClassDef) -> bool {
     {
         return false;
     }
-    for stmt in &class_node.body {
+    !class_body_may_define_call(&class_node.body)
+}
+
+fn class_body_may_define_call(stmts: &[ast::Stmt]) -> bool {
+    for stmt in stmts {
         match stmt {
             Stmt::FunctionDef(f) if matches!(f.name.as_str(), "__call__" | "__new__") => {
-                return false;
+                return true;
             }
             Stmt::Assign(a)
                 if a.targets
                     .iter()
                     .any(|t| matches!(t, Expr::Name(n) if n.id.as_str() == "__call__")) =>
             {
-                return false;
+                return true;
+            }
+            Stmt::AnnAssign(a) if matches!(a.target.as_ref(), Expr::Name(n) if n.id.as_str() == "__call__") =>
+            {
+                return true;
+            }
+            Stmt::If(i)
+                if class_body_may_define_call(&i.body)
+                    || i.elif_else_clauses
+                        .iter()
+                        .any(|c| class_body_may_define_call(&c.body)) =>
+            {
+                return true;
             }
             _ => {}
         }
     }
-    true
+    false
 }
 
 impl<'a, 'db> CallCollector<'a, 'db> {
@@ -290,8 +306,8 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             return true;
         }
         let file = def.file(self.model.db());
-        if let FilePath::System(sys) = file.path(self.model.db())
-            && sys.extension() == Some("pyi")
+        if file.is_stub(self.model.db())
+            || matches!(file.path(self.model.db()), FilePath::Vendored(_))
         {
             return false;
         }

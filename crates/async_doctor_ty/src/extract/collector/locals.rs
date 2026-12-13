@@ -276,6 +276,18 @@ impl<'a, 'db> CallCollector<'a, 'db> {
                     .collect()
             })
             .unwrap_or_default();
+        let (is_third_party, package_name, package_version) = self
+            .locals
+            .current_fn
+            .map(|pid| {
+                let pf = self.function(pid);
+                (
+                    pf.is_third_party,
+                    pf.package_name.clone(),
+                    pf.package_version.clone(),
+                )
+            })
+            .unwrap_or((false, None, None));
         self.def_map.insert(key, id);
         self.qual_map
             .insert((self.ctx.module.clone(), qualname.clone()), id);
@@ -291,9 +303,9 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             label: EntryLabel::Other,
             is_sync_route: false,
             param_names,
-            is_third_party: false,
-            package_name: None,
-            package_version: None,
+            is_third_party,
+            package_name,
+            package_version,
             invokes_params: Vec::new(),
             is_offload_wrapper: false,
             offload_decorator: None,
@@ -319,6 +331,64 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         self.locals.future_done_receivers = prev_done;
         self.locals.active_param_guards = prev_guards;
         self.depths = prev_depths;
+        id
+    }
+
+    /// Ensure a nested `def` inside a followed third-party function has a
+    /// [`FunctionFact`] so inner calls and decorator-factory offload wrappers
+    /// record edges and persist across warm `PackageCache` materialization.
+    pub(crate) fn ensure_nested_followed_fn_fact(
+        &mut self,
+        func: &'a ast::StmtFunctionDef,
+        qualname: String,
+    ) -> FunctionId {
+        let key = DefKey {
+            file: self.ctx.rel.clone(),
+            name_start: u32::from(func.name.range.start()),
+        };
+        if let Some(id) = self.def_get(&key) {
+            return id;
+        }
+        let id = self.next_function_id();
+        let (is_third_party, package_name, package_version) = self
+            .locals
+            .current_fn
+            .map(|pid| {
+                let pf = self.function(pid);
+                (
+                    pf.is_third_party,
+                    pf.package_name.clone(),
+                    pf.package_version.clone(),
+                )
+            })
+            .unwrap_or((true, None, None));
+        let param_names: Vec<String> = func
+            .parameters
+            .iter_non_variadic_params()
+            .map(|a| a.parameter.name.as_str().to_string())
+            .collect();
+        self.def_map.insert(key, id);
+        self.qual_map
+            .insert((self.ctx.module.clone(), qualname.clone()), id);
+        self.facts.functions.push(FunctionFact {
+            id,
+            file: self.ctx.rel.clone(),
+            line: self.ctx.line_of(func.name.range.start()),
+            end_line: self.ctx.line_of(func.range.end()),
+            module: self.ctx.module.clone(),
+            qualname,
+            is_async: func.is_async,
+            is_generator: crate::extract::constants::body_has_yield(&func.body),
+            label: EntryLabel::Other,
+            is_sync_route: false,
+            param_names,
+            is_third_party,
+            package_name,
+            package_version,
+            invokes_params: Vec::new(),
+            is_offload_wrapper: false,
+            offload_decorator: None,
+        });
         id
     }
 }

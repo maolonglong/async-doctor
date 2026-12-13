@@ -23,9 +23,7 @@ use crate::sitepkgs::{
 
 use super::ctx::DefKey;
 use super::pass2::{pass_thread_count, should_roll_wave_for_rss};
-use extract_fn::{
-    IsolatedFollowGroup, extract_third_party_file_group, extract_third_party_file_group_isolated,
-};
+use extract_fn::{IsolatedFollowGroup, extract_third_party_file_group_isolated};
 use merge::{
     collect_non_sink_external_edges, merge_isolated_follow_group,
     rewrite_external_to_project_indexed, upsert_cached_follow_item,
@@ -227,6 +225,15 @@ pub(crate) fn follow_third_party(
                     *wave_candidates.entry(qualname.clone()).or_insert(0) += 1;
                 }
             }
+            if let Some(refs) = facts.offload_wrapper_refs.get(&fid) {
+                for r in refs {
+                    if let async_doctor_core::DecoratorRef::External(qualname) = r
+                        && is_followable_candidate(qualname, &qual_to_id, follow_targets, &sinks)
+                    {
+                        *wave_candidates.entry(qualname.clone()).or_insert(0) += 1;
+                    }
+                }
+            }
         }
         for patch in &deferred_callables {
             let Some(edge) = facts.edges.get(patch.edge_index) else {
@@ -421,48 +428,6 @@ fn run_file_groups(
     if groups.is_empty() {
         return 0;
     }
-    if groups.len() == 1 {
-        if *uncached_since_reset >= FOLLOW_DB_RESET_INTERVAL || should_roll_wave_for_rss() {
-            db.clear_parsed_modules_only();
-            *db = db.fresh_empty();
-            crate::memory::release_freed_memory();
-            *uncached_since_reset = 0;
-        }
-        let group = &groups[0];
-        let group_edge_before = facts.edges.len();
-        let extracted = extract_third_party_file_group(
-            db,
-            facts,
-            def_map,
-            qual_map,
-            qual_to_id,
-            id_to_external_key,
-            follow_targets,
-            package_meta,
-            followable_extra_roots,
-            group,
-        );
-        if extracted.is_empty() {
-            return 0;
-        }
-        extend_edges_by_caller(facts, by_caller, group_edge_before);
-        let mut total_extracted = 0usize;
-        for item in extracted {
-            reachable_fns.insert(item.id);
-            total_extracted += 1;
-            if item.newly_extracted {
-                *uncached_since_reset += 1;
-            }
-            upsert_cached_follow_item(
-                facts,
-                &item,
-                id_to_external_key,
-                follow_targets,
-                cache_batch,
-            );
-        }
-        return total_extracted;
-    }
 
     let mut total_extracted = 0usize;
     for chunk in groups.chunks(FOLLOW_DB_RESET_INTERVAL) {
@@ -473,48 +438,139 @@ fn run_file_groups(
             *uncached_since_reset = 0;
         }
         let base_fn_len = facts.functions.len();
-        let nthreads = pass_thread_count(chunk.len());
-        let queue =
-            std::sync::Mutex::new((0..chunk.len()).collect::<std::collections::VecDeque<_>>());
-        let mut indexed: Vec<(usize, IsolatedFollowGroup)> = Vec::with_capacity(chunk.len());
-        let db_ref = &*db;
-        let base_functions = &facts.functions;
-        let base_def_map = &*def_map;
-        let base_qual_map = &*qual_map;
-        let pkg_meta_ref = &*package_meta;
-        std::thread::scope(|scope| {
-            let mut handles = Vec::with_capacity(nthreads);
-            let queue_ref = &queue;
-            for _ in 0..nthreads {
-                let worker_db = db_ref.clone();
-                handles.push(scope.spawn(move || {
-                    let mut out = Vec::new();
-                    loop {
-                        let Some(i) = queue_ref.lock().unwrap().pop_front() else {
-                            break;
-                        };
-                        let res = extract_third_party_file_group_isolated(
-                            &worker_db,
-                            base_functions,
-                            base_def_map,
-                            base_qual_map,
-                            pkg_meta_ref,
-                            followable_extra_roots,
-                            &chunk[i],
-                        );
-                        out.push((i, res));
+        let indexed: Vec<(usize, IsolatedFollowGroup)> = if chunk.len() == 1 {
+            let watchdog = super::timeout::FileWatchdog::start(1);
+            let token = watchdog.arm(0, db);
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                extract_third_party_file_group_isolated(
+                    db,
+                    &facts.functions,
+                    def_map,
+                    qual_map,
+                    package_meta,
+                    followable_extra_roots,
+                    &chunk[0],
+                )
+            }));
+            watchdog.disarm(0);
+            let group_rel = chunk[0]
+                .first()
+                .map(|(_, t)| third_party_module_and_rel(&t.path, followable_extra_roots).1)
+                .unwrap_or_else(|| "<third-party>".to_string());
+            let res = match outcome {
+                Ok(r) => {
+                    if token.as_ref().is_some_and(|t| t.is_cancelled()) {
+                        *db = db.clone();
                     }
-                    drop(worker_db);
-                    out
-                }));
-            }
-            for h in handles {
-                indexed.extend(h.join().expect("follow worker"));
-            }
-        });
-        indexed.sort_by_key(|(i, _)| *i);
+                    r
+                }
+                Err(payload) if super::timeout::is_salsa_cancelled(&payload) => {
+                    *db = db.clone();
+                    IsolatedFollowGroup::skipped(
+                        &group_rel,
+                        &format!("type inference timed out after {}ms", watchdog.timeout_ms()),
+                    )
+                }
+                Err(payload) => {
+                    *db = db.fresh_empty();
+                    IsolatedFollowGroup::skipped(
+                        &group_rel,
+                        &super::panic_util::panic_message(&payload),
+                    )
+                }
+            };
+            drop(watchdog);
+            vec![(0, res)]
+        } else {
+            let nthreads = pass_thread_count(chunk.len());
+            let watchdog = super::timeout::FileWatchdog::start(nthreads);
+            let watchdog_ref = &watchdog;
+            let queue =
+                std::sync::Mutex::new((0..chunk.len()).collect::<std::collections::VecDeque<_>>());
+            let mut out_indexed: Vec<(usize, IsolatedFollowGroup)> =
+                Vec::with_capacity(chunk.len());
+            let db_ref = &*db;
+            let base_functions = &facts.functions;
+            let base_def_map = &*def_map;
+            let base_qual_map = &*qual_map;
+            let pkg_meta_ref = &*package_meta;
+            std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(nthreads);
+                let queue_ref = &queue;
+                for slot in 0..nthreads {
+                    let mut worker_db = db_ref.clone();
+                    handles.push(scope.spawn(move || {
+                        let mut out = Vec::new();
+                        loop {
+                            let Some(i) = queue_ref.lock().unwrap().pop_front() else {
+                                break;
+                            };
+                            let token = watchdog_ref.arm(slot, &worker_db);
+                            let outcome =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    extract_third_party_file_group_isolated(
+                                        &worker_db,
+                                        base_functions,
+                                        base_def_map,
+                                        base_qual_map,
+                                        pkg_meta_ref,
+                                        followable_extra_roots,
+                                        &chunk[i],
+                                    )
+                                }));
+                            watchdog_ref.disarm(slot);
+                            let group_rel = chunk[i]
+                                .first()
+                                .map(|(_, t)| {
+                                    third_party_module_and_rel(&t.path, followable_extra_roots).1
+                                })
+                                .unwrap_or_else(|| "<third-party>".to_string());
+                            let res = match outcome {
+                                Ok(r) => {
+                                    if token.as_ref().is_some_and(|t| t.is_cancelled()) {
+                                        worker_db = worker_db.clone();
+                                    }
+                                    r
+                                }
+                                Err(payload) if super::timeout::is_salsa_cancelled(&payload) => {
+                                    worker_db = worker_db.clone();
+                                    IsolatedFollowGroup::skipped(
+                                        &group_rel,
+                                        &format!(
+                                            "type inference timed out after {}ms",
+                                            watchdog_ref.timeout_ms()
+                                        ),
+                                    )
+                                }
+                                Err(payload) => {
+                                    worker_db = worker_db.fresh_empty();
+                                    IsolatedFollowGroup::skipped(
+                                        &group_rel,
+                                        &super::panic_util::panic_message(&payload),
+                                    )
+                                }
+                            };
+                            out.push((i, res));
+                        }
+                        drop(worker_db);
+                        out
+                    }));
+                }
+                for h in handles {
+                    out_indexed.extend(h.join().expect("follow worker"));
+                }
+            });
+            drop(watchdog);
+            out_indexed.sort_by_key(|(i, _)| *i);
+            out_indexed
+        };
 
         for (_, group_out) in indexed {
+            if let Some(reason) = group_out.skip_reason {
+                facts.complete = false;
+                facts.skipped.push(reason);
+                continue;
+            }
             #[cfg(test)]
             if group_out.parsed_file {
                 extract_fn::record_third_party_file_parse();

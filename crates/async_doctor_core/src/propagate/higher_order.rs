@@ -259,6 +259,17 @@ fn materialize_higher_order_in_place(out: &mut ProjectFacts) {
                 continue;
             };
             let param_edge = &out.edges[pei];
+            let target_fn = &out.functions[fid.index()];
+            if target_fn.is_generator
+                && !matches!(
+                    param_edge.kind,
+                    crate::graph::CallKind::GeneratorConsume
+                        | crate::graph::CallKind::ForIter
+                        | crate::graph::CallKind::WithEnter
+                )
+            {
+                continue;
+            }
             let already = by_caller
                 .get(callee_id.index())
                 .into_iter()
@@ -281,17 +292,17 @@ fn materialize_higher_order_in_place(out: &mut ProjectFacts) {
                 conditions: param_edge.conditions.clone(),
                 occurrence: param_edge.occurrence,
                 is_offload_wrapper: false,
-                positional_literals: vec![],
-                keyword_literals: vec![],
-                positional_callables: vec![],
+                positional_literals: param_edge.positional_literals.clone(),
+                keyword_literals: param_edge.keyword_literals.clone(),
+                positional_callables: param_edge.positional_callables.clone(),
                 positional_externals: vec![],
                 positional_constructed_receivers: vec![],
-                keyword_callables: vec![],
+                keyword_callables: param_edge.keyword_callables.clone(),
                 param_guards: param_edge.param_guards.clone(),
                 is_awaited: param_edge.is_awaited,
-                callee_is_coroutine: param_edge.callee_is_coroutine,
+                callee_is_coroutine: Some(target_fn.is_async),
                 is_eager_offload_arg: param_edge.is_eager_offload_arg,
-                is_bound_call: false,
+                is_bound_call: param_edge.is_bound_call,
                 // Only valid when reverse-walk came from this exact call site.
                 context_from_caller: Some(out.edges[ei].caller),
                 context_from_edge: Some(ei),

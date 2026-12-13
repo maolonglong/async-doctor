@@ -11,7 +11,6 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use async_doctor_core::{AnalyzeOptions, Report};
@@ -134,12 +133,7 @@ fn touch_and_gc_root_entries(scan_dir: &Path, prefix: &str, stem: &str, evict: b
         }
     }
     let tmp = unique_tmp_path(&order_path);
-    if fs::write(&tmp, ordered.join("\n"))
-        .and_then(|()| fs::rename(&tmp, &order_path))
-        .is_err()
-    {
-        let _ = fs::remove_file(&tmp);
-    }
+    let _ = crate::cache::write_atomic_bytes(&tmp, &order_path, ordered.join("\n").as_bytes());
 }
 
 /// Load a cached report when present and compatible with this tool/schema.
@@ -178,17 +172,9 @@ pub fn save_scan_report(root: &Path, fingerprint: &str, report: &Report) -> std:
         item_spans: &report.item_spans,
     };
     let tmp = unique_tmp_path(&path);
-    let write_res = (|| -> std::io::Result<()> {
-        let f = fs::File::create(&tmp)?;
-        let mut writer = std::io::BufWriter::with_capacity(64 * 1024, f);
-        serde_json::to_writer(&mut writer, &cached)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        writer.flush()
-    })();
-    if let Err(err) = write_res.and_then(|()| fs::rename(&tmp, &path)) {
-        let _ = fs::remove_file(&tmp);
-        return Err(err);
-    }
+    let data = serde_json::to_vec(&cached)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    crate::cache::write_atomic_bytes(&tmp, &path, &data)?;
     let sanitized = sanitize_component(fingerprint);
     if let (Some(scan_dir), Some(prefix)) = (path.parent(), fingerprint_root_prefix(&sanitized)) {
         touch_and_gc_root_entries(scan_dir, prefix, &sanitized, true);
@@ -330,8 +316,13 @@ pub(crate) fn scan_input_fingerprint_with_python(
         Some(prefix) => {
             let canon = prefix.canonicalize().unwrap_or_else(|_| prefix.clone());
             blob.push_str(&format!("venv:{env_kind:?}:{}\n", canon.display()));
+            push_file_content(&mut blob, "pyvenv", &canon.join("pyvenv.cfg"));
         }
         None => blob.push_str("venv:\n"),
+    }
+    for sr in &site_roots {
+        let canon = sr.canonicalize().unwrap_or_else(|_| sr.clone());
+        blob.push_str(&format!("site:{}\n", canon.display()));
     }
     if !pkgs.is_empty() {
         pkgs.sort();
@@ -351,13 +342,23 @@ pub(crate) fn scan_input_fingerprint_with_python(
             .iter()
             .filter_map(|p| ruff_db::system::SystemPathBuf::from_path_buf(p.clone()).ok())
             .collect();
-        let extra_roots = discover_extra_paths(&sys_root, &sys_sites, &existing);
-        for (extra_idx, extra_sys) in extra_roots.iter().enumerate() {
-            let extra_path = extra_sys.as_std_path();
+        let mut extra_dirs: Vec<PathBuf> = discover_extra_paths(&sys_root, &sys_sites, &existing)
+            .into_iter()
+            .map(|p| p.into_std_path_buf())
+            .collect();
+        if root_canon.join("__init__.py").is_file()
+            && let Some(parent) = root_canon.parent()
+            && is_safe_fingerprint_dir(parent)
+        {
+            extra_dirs.push(parent.to_path_buf());
+        }
+        collect_pth_target_dirs(&site_roots, &mut extra_dirs);
+        let mut seen_extra = std::collections::BTreeSet::new();
+        for (extra_idx, extra_path) in extra_dirs.iter().enumerate() {
             let extra_canon = extra_path
                 .canonicalize()
                 .unwrap_or_else(|_| extra_path.to_path_buf());
-            if extra_canon.starts_with(&root_canon) {
+            if extra_canon.starts_with(&root_canon) || !seen_extra.insert(extra_canon.clone()) {
                 continue;
             }
             blob.push_str(&format!(
@@ -463,6 +464,7 @@ fn fingerprint_site_packages(site_roots: &[PathBuf]) -> Vec<String> {
         let mut dists: Vec<PathBuf> = Vec::new();
         let mut pths_and_finders: Vec<PathBuf> = Vec::new();
         let mut loose_py: Vec<(String, u64, u64, u32)> = Vec::new();
+        let mut subdirs: Vec<(String, PathBuf)> = Vec::new();
         for ent in entries.flatten() {
             let p = ent.path();
             let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
@@ -479,6 +481,31 @@ fn fingerprint_site_packages(site_roots: &[PathBuf]) -> Vec<String> {
             {
                 let (secs, nanos) = mtime_stamp(&meta);
                 loose_py.push((name.to_string(), meta.len(), secs, nanos));
+            } else if name != "__pycache__"
+                && !name.starts_with('.')
+                && ent.file_type().is_ok_and(|ft| ft.is_dir())
+            {
+                subdirs.push((name.to_string(), p));
+            }
+        }
+        let mut covered_roots = std::collections::HashSet::new();
+        for dist in &dists {
+            if let Ok(rec) = fs::read_to_string(dist.join("RECORD")) {
+                for line in rec.lines() {
+                    if let Some(first) = line.split(',').next()
+                        && let Some(top) = first.split('/').next()
+                        && !top.is_empty()
+                        && !top.ends_with(".dist-info")
+                    {
+                        covered_roots.insert(top.to_string());
+                    }
+                }
+            } else if let Some(stem) = dist
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.split('-').next())
+            {
+                covered_roots.insert(stem.to_string());
             }
         }
         dists.sort();
@@ -515,8 +542,116 @@ fn fingerprint_site_packages(site_roots: &[PathBuf]) -> Vec<String> {
         for (name, len, secs, nanos) in loose_py {
             out.push(format!("loose_py:{name}:{len}:{secs}.{nanos}"));
         }
+        subdirs.sort_by(|a, b| a.0.cmp(&b.0));
+        for (name, dir) in subdirs {
+            if covered_roots.contains(&name) {
+                continue;
+            }
+            let fp = unpackaged_dir_fingerprint(&dir);
+            out.push(format!("unpackaged:{name}:{fp}"));
+        }
     }
     out
+}
+
+fn is_safe_fingerprint_dir(dir: &Path) -> bool {
+    if dir.parent().is_none() || !dir.is_dir() {
+        return false;
+    }
+    let canon = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let temp = std::env::temp_dir()
+        .canonicalize()
+        .unwrap_or_else(|_| std::env::temp_dir());
+    if canon == temp {
+        return false;
+    }
+    if let Some(home) = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+    {
+        let canon_home = home.canonicalize().unwrap_or(home);
+        if canon == canon_home {
+            return false;
+        }
+    }
+    true
+}
+
+fn collect_pth_target_dirs(site_roots: &[PathBuf], out: &mut Vec<PathBuf>) {
+    for site in site_roots {
+        let Ok(entries) = fs::read_dir(site) else {
+            continue;
+        };
+        let site_canon = site.canonicalize().unwrap_or_else(|_| site.clone());
+        for ent in entries.flatten() {
+            let p = ent.path();
+            if p.extension().and_then(|e| e.to_str()) != Some("pth") {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(&p) else {
+                continue;
+            };
+            for raw in text.lines() {
+                let line = raw.trim();
+                if line.is_empty()
+                    || line.starts_with('#')
+                    || line.starts_with("import ")
+                    || line.starts_with("import\t")
+                {
+                    continue;
+                }
+                let target = if Path::new(line).is_absolute() {
+                    PathBuf::from(line)
+                } else {
+                    site.join(line)
+                };
+                if !is_safe_fingerprint_dir(&target) {
+                    continue;
+                }
+                let target_canon = target.canonicalize().unwrap_or_else(|_| target.clone());
+                if !target_canon.starts_with(&site_canon) {
+                    out.push(target_canon);
+                }
+            }
+        }
+    }
+}
+
+fn unpackaged_dir_fingerprint(root: &Path) -> String {
+    let mut records = Vec::new();
+    fn walk(base: &Path, dir: &Path, records: &mut Vec<String>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for ent in entries.flatten() {
+            let p = ent.path();
+            let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if name == "__pycache__" || name.starts_with('.') {
+                continue;
+            }
+            let Ok(ft) = ent.file_type() else {
+                continue;
+            };
+            if ft.is_dir() {
+                walk(base, &p, records);
+            } else if (name.ends_with(".py") || name.ends_with(".pyi"))
+                && let Ok(meta) = ent.metadata()
+            {
+                let rel = p
+                    .strip_prefix(base)
+                    .unwrap_or(&p)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let (secs, nanos) = mtime_stamp(&meta);
+                records.push(format!("{rel}:{}:{secs}.{nanos}", meta.len()));
+            }
+        }
+    }
+    walk(root, root, &mut records);
+    records.sort();
+    short_hash(records.join("\n").as_bytes())
 }
 
 #[cfg(test)]

@@ -21,7 +21,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     pub(super) fn is_proven_nonblocking_lock_call(
         &mut self,
         qualname: &str,
-        call: &ast::ExprCall,
+        call: &impl super::state::CallLike,
     ) -> bool {
         if self.call_is_in_memory_sqlite(qualname, call) {
             return true;
@@ -34,9 +34,8 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         }
         // Omitting executable uses sys.executable; an explicit falsy value skips `file`.
         if qualname == "platform.architecture"
-            && let Some(arg) = call.arguments.find_argument("executable", 0)
+            && let Some(value) = call.find_arg_value("executable", 0)
         {
-            let value = arg.value();
             return matches!(value, Expr::NoneLiteral(_))
                 || matches!(value, Expr::StringLiteral(s) if s.value.to_str().is_empty())
                 || expr_is_falsey_blocking_flag(value);
@@ -108,7 +107,11 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         })
     }
 
-    fn call_is_nonblocking_socket_op(&self, qualname: &str, call: &ast::ExprCall) -> bool {
+    fn call_is_nonblocking_socket_op(
+        &self,
+        qualname: &str,
+        call: &impl super::state::CallLike,
+    ) -> bool {
         if !(qualname.starts_with("socket.")
             || qualname.starts_with("_socket.")
             || qualname.starts_with("ssl."))
@@ -121,7 +124,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         if !socket_io_method(method) {
             return false;
         }
-        let Expr::Attribute(attr) = call.func.as_ref() else {
+        let Expr::Attribute(attr) = call.func_expr() else {
             return false;
         };
         match attr.value.as_ref() {
@@ -136,8 +139,8 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         // Even with `setblocking(False)`, passing a hostname tuple `("localhost", port)`
         // to `sendto` or `connect` synchronously invokes libc `getaddrinfo` on the loop.
         let addr_arg = match method {
-            "sendto" => call.arguments.args.last(),
-            "connect" => call.arguments.args.first(),
+            "sendto" => call.arg_last(),
+            "connect" => call.arg_at(0),
             _ => None,
         };
         if addr_arg.is_some_and(addr_arg_has_literal_hostname) {
@@ -149,46 +152,45 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     /// `os.waitpid(pid, WNOHANG)` only polls — never suspends the loop.
     /// Options may arrive positionally, as `options=`, or inside a `|` mask.
     /// Bare integer literals stay blocking: flag values are platform-specific.
-    fn call_is_wnohang_waitpid(&mut self, qualname: &str, call: &ast::ExprCall) -> bool {
+    fn call_is_wnohang_waitpid(
+        &mut self,
+        qualname: &str,
+        call: &impl super::state::CallLike,
+    ) -> bool {
         if !is_os_qual(qualname, "waitpid") {
             return false;
         }
-        let options = call.arguments.args.get(1).or_else(|| {
-            call.arguments
-                .keywords
-                .iter()
-                .find(|kw| kw.arg.as_ref().is_some_and(|a| a.as_str() == "options"))
-                .map(|kw| &kw.value)
-        });
+        let options = call.arg_at(1).or_else(|| call.find_kw_value("options"));
         options.is_some_and(|e| self.expr_contains_os_flag(e, "WNOHANG"))
     }
 
     /// `os.read` / `os.write` on a pipe fd already proven non-blocking.
     /// Regular files never qualify — `O_NONBLOCK` on disk still blocks.
-    fn call_is_nonblocking_fd_op(&self, qualname: &str, call: &ast::ExprCall) -> bool {
+    fn call_is_nonblocking_fd_op(
+        &self,
+        qualname: &str,
+        call: &impl super::state::CallLike,
+    ) -> bool {
         if !(is_os_qual(qualname, "read") || is_os_qual(qualname, "write")) {
             return false;
         }
         matches!(
-            call.arguments.args.first(),
+            call.arg_at(0),
             Some(Expr::Name(n)) if self.inherited.nonblocking_fd_vars.contains(n.id.as_str())
         )
     }
 
     /// `shutil.copyfileobj` between two in-memory buffers performs no disk IO.
-    fn call_is_in_memory_copyfileobj(&mut self, qualname: &str, call: &ast::ExprCall) -> bool {
+    fn call_is_in_memory_copyfileobj(
+        &mut self,
+        qualname: &str,
+        call: &impl super::state::CallLike,
+    ) -> bool {
         if qualname != "shutil.copyfileobj" {
             return false;
         }
-        let arg_or_kw = |idx: usize, name: &str| {
-            call.arguments.args.get(idx).or_else(|| {
-                call.arguments
-                    .keywords
-                    .iter()
-                    .find(|kw| kw.arg.as_ref().is_some_and(|a| a.as_str() == name))
-                    .map(|kw| &kw.value)
-            })
-        };
+        let arg_or_kw =
+            |idx: usize, name: &str| call.arg_at(idx).or_else(|| call.find_kw_value(name));
         let (Some(src), Some(dst)) = (arg_or_kw(0, "fsrc"), arg_or_kw(1, "fdst")) else {
             return false;
         };
@@ -200,20 +202,20 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     /// Prove-only: suppress unless the stream argument is a concrete disk file
     /// stream (`io.TextIOWrapper`, `BufferedReader`, `BufferedRandom`, `FileIO`,
     /// `tempfile._TemporaryFileWrapper`) or a direct `open(...)` call.
-    fn call_is_non_disk_stream_reader(&mut self, qualname: &str, call: &ast::ExprCall) -> bool {
+    fn call_is_non_disk_stream_reader(
+        &mut self,
+        qualname: &str,
+        call: &impl super::state::CallLike,
+    ) -> bool {
         let is_reader = matches!(qualname, "json.load" | "tomllib.load" | "csv.reader");
         if !is_reader {
             return false;
         }
-        let stream_arg = call.arguments.args.first().or_else(|| {
+        let stream_arg = call.arg_at(0).or_else(|| {
             if qualname == "csv.reader" {
                 return None;
             }
-            call.arguments
-                .keywords
-                .iter()
-                .find(|kw| kw.arg.as_ref().is_some_and(|a| a.as_str() == "fp"))
-                .map(|kw| &kw.value)
+            call.find_kw_value("fp")
         });
         let Some(stream) = stream_arg else {
             return true;
@@ -234,7 +236,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         {
             return true;
         }
-        self.type_instance_qualname(expr).is_some_and(|ty| {
+        self.type_nominal_instance_qualname(expr).is_some_and(|ty| {
             matches!(
                 ty.as_str(),
                 "io.TextIOWrapper"
@@ -418,14 +420,18 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         }
     }
 
-    fn call_is_in_memory_sqlite(&mut self, qualname: &str, call: &ast::ExprCall) -> bool {
+    fn call_is_in_memory_sqlite(
+        &mut self,
+        qualname: &str,
+        call: &impl super::state::CallLike,
+    ) -> bool {
         if !(qualname.starts_with("sqlite3.") || qualname.starts_with("_sqlite3.")) {
             return false;
         }
         if is_sqlite_connect_call(call, Some(qualname)) && sqlite_connect_is_in_memory(call) {
             return true;
         }
-        let Expr::Attribute(attr) = call.func.as_ref() else {
+        let Expr::Attribute(attr) = call.func_expr() else {
             return false;
         };
         self.expr_produces_in_memory_sqlite(&attr.value)
@@ -452,8 +458,8 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         }
     }
 
-    fn receiver_is_unbounded_queue(&self, call: &ast::ExprCall) -> bool {
-        let Expr::Attribute(attr) = call.func.as_ref() else {
+    fn receiver_is_unbounded_queue(&self, call: &impl super::state::CallLike) -> bool {
+        let Expr::Attribute(attr) = call.func_expr() else {
             return false;
         };
         match attr.value.as_ref() {
@@ -484,7 +490,7 @@ fn is_os_qual(qualname: &str, name: &str) -> bool {
     qualname == format!("os.{name}") || qualname == format!("posix.{name}")
 }
 
-fn is_sqlite_connect_call(call: &ast::ExprCall, ext_qual: Option<&str>) -> bool {
+fn is_sqlite_connect_call(call: &impl super::state::CallLike, ext_qual: Option<&str>) -> bool {
     if let Some(q) = ext_qual
         && matches!(
             q,
@@ -494,24 +500,18 @@ fn is_sqlite_connect_call(call: &ast::ExprCall, ext_qual: Option<&str>) -> bool 
         return true;
     }
     matches!(
-        call.func.as_ref(),
+        call.func_expr(),
         Expr::Attribute(a)
             if a.attr.as_str() == "connect"
                 && matches!(a.value.as_ref(), Expr::Name(n) if n.id.as_str() == "sqlite3")
     )
 }
 
-fn sqlite_connect_is_in_memory(call: &ast::ExprCall) -> bool {
-    if call.arguments.keywords.iter().any(|kw| kw.arg.is_none()) {
+fn sqlite_connect_is_in_memory(call: &impl super::state::CallLike) -> bool {
+    if call.has_kw_unpack() {
         return false;
     }
-    let db_arg = call.arguments.args.first().or_else(|| {
-        call.arguments
-            .keywords
-            .iter()
-            .find(|kw| kw.arg.as_ref().is_some_and(|a| a.as_str() == "database"))
-            .map(|kw| &kw.value)
-    });
+    let db_arg = call.arg_at(0).or_else(|| call.find_kw_value("database"));
     let Some(Expr::StringLiteral(s)) = db_arg else {
         return false;
     };
@@ -519,10 +519,9 @@ fn sqlite_connect_is_in_memory(call: &ast::ExprCall) -> bool {
     if db_str == ":memory:" {
         return true;
     }
-    let uri_true = call.arguments.keywords.iter().any(|kw| {
-        kw.arg.as_ref().is_some_and(|a| a.as_str() == "uri")
-            && matches!(&kw.value, Expr::BooleanLiteral(b) if b.value)
-    });
+    let uri_true = call
+        .find_kw_value("uri")
+        .is_some_and(|v| matches!(v, Expr::BooleanLiteral(b) if b.value));
     if !uri_true {
         return false;
     }
@@ -539,16 +538,14 @@ fn is_executor_shutdown(q: &str) -> bool {
     q.starts_with("concurrent.futures.") && q.ends_with(".shutdown")
 }
 
-fn executor_shutdown_is_nonblocking(call: &ast::ExprCall) -> bool {
-    if let Some(arg) = call.arguments.args.first()
+fn executor_shutdown_is_nonblocking(call: &impl super::state::CallLike) -> bool {
+    if let Some(arg) = call.arg_at(0)
         && expr_is_falsey_blocking_flag(arg)
     {
         return true;
     }
-    call.arguments.keywords.iter().any(|kw| {
-        kw.arg.as_ref().is_some_and(|a| a.as_str() == "wait")
-            && expr_is_falsey_blocking_flag(&kw.value)
-    })
+    call.find_kw_value("wait")
+        .is_some_and(expr_is_falsey_blocking_flag)
 }
 
 fn is_mp_connection_poll(q: &str) -> bool {
@@ -557,17 +554,11 @@ fn is_mp_connection_poll(q: &str) -> bool {
 
 /// `multiprocessing.connection.Connection.poll(timeout=0.0)` defaults to `0.0`
 /// (immediate non-blocking poll); only positive or `None` timeouts block.
-fn mp_connection_poll_is_nonblocking(call: &ast::ExprCall) -> bool {
-    if call.arguments.keywords.iter().any(|kw| kw.arg.is_none()) {
+fn mp_connection_poll_is_nonblocking(call: &impl super::state::CallLike) -> bool {
+    if call.has_kw_unpack() {
         return false;
     }
-    let timeout = call.arguments.args.first().or_else(|| {
-        call.arguments
-            .keywords
-            .iter()
-            .find(|kw| kw.arg.as_ref().is_some_and(|a| a.as_str() == "timeout"))
-            .map(|kw| &kw.value)
-    });
+    let timeout = call.arg_at(0).or_else(|| call.find_kw_value("timeout"));
     match timeout {
         None => true,
         Some(expr) => expr_is_zero(expr),
@@ -576,20 +567,14 @@ fn mp_connection_poll_is_nonblocking(call: &ast::ExprCall) -> bool {
 
 /// `ftplib.FTP()` / `ftplib.FTP_TLS()` only open a socket when a non-empty
 /// `host` argument is supplied; 0-arg construction performs no network I/O.
-fn call_is_unconnected_ftp_ctor(qualname: &str, call: &ast::ExprCall) -> bool {
+fn call_is_unconnected_ftp_ctor(qualname: &str, call: &impl super::state::CallLike) -> bool {
     if !matches!(qualname, "ftplib.FTP" | "ftplib.FTP_TLS") {
         return false;
     }
-    if call.arguments.keywords.iter().any(|kw| kw.arg.is_none()) {
+    if call.has_kw_unpack() {
         return false;
     }
-    let host = call.arguments.args.first().or_else(|| {
-        call.arguments
-            .keywords
-            .iter()
-            .find(|kw| kw.arg.as_ref().is_some_and(|a| a.as_str() == "host"))
-            .map(|kw| &kw.value)
-    });
+    let host = call.arg_at(0).or_else(|| call.find_kw_value("host"));
     match host {
         None => true,
         Some(Expr::StringLiteral(s)) => s.value.to_str().is_empty(),

@@ -36,7 +36,7 @@ fn is_nested_event_loop_qual_ty(qualname: &str) -> bool {
 }
 
 /// True when `qualname` can seed a sink or special finding in `async_doctor_core`.
-pub(super) fn external_is_sink_or_special(qualname: &str) -> bool {
+pub(in crate::extract::collector) fn external_is_sink_or_special(qualname: &str) -> bool {
     if is_nested_event_loop_qual_ty(qualname) {
         return true;
     }
@@ -76,6 +76,9 @@ impl<'a, 'db> CallCollector<'a, 'db> {
     /// IDE name navigation includes all scope bindings, not just the bindings
     /// reaching this expression. Execution proofs need the actual use-def map.
     pub(super) fn local_definition_at_use(&self, name: &ast::ExprName) -> Option<Definition<'db>> {
+        if self.locals.disable_ty_inference {
+            return None;
+        }
         let db = self.model.db();
         let scope = self
             .model
@@ -99,6 +102,49 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             name_start: u32::from(start),
         };
         (self.def_get(&key) == self.locals.current_fn).then_some(def)
+    }
+
+    /// Like [`Self::local_definition_at_use`], and also accepts an unambiguous
+    /// single-definition binding from an enclosing function scope for closures.
+    pub(super) fn reaching_callback_definition_at_use(
+        &self,
+        name: &ast::ExprName,
+    ) -> Option<Definition<'db>> {
+        if self.locals.disable_ty_inference {
+            return None;
+        }
+        if let Some(def) = self.local_definition_at_use(name) {
+            return Some(def);
+        }
+        let resolved = ty_python_semantic::definitions_for_name(
+            self.model,
+            name.id.as_str(),
+            name.into(),
+            ty_python_semantic::ImportAliasResolution::ResolveAliases,
+        );
+        let [item] = resolved.as_slice() else {
+            return None;
+        };
+        let def = item.definition()?;
+        let db = self.model.db();
+        if def.file(db) != self.model.file() {
+            return None;
+        }
+        let parsed = parsed_module(db, def.python_file(db)).load(db);
+        let start = match def.scope(db).node(db) {
+            NodeWithScopeKind::Function(f) => f.node(&parsed).name.range.start(),
+            NodeWithScopeKind::Lambda(l) => l.node(&parsed).range.start(),
+            _ => return None,
+        };
+        let key = DefKey {
+            file: self.ctx.rel.clone(),
+            name_start: u32::from(start),
+        };
+        let def_fid = self.def_get(&key);
+        (def_fid.is_some()
+            && (def_fid == self.locals.current_fn
+                || self.fn_scopes.iter().any(|s| s.fid == def_fid)))
+        .then_some(def)
     }
 
     pub(super) fn push_edge(

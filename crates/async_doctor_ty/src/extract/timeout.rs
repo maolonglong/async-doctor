@@ -264,7 +264,27 @@ impl<'a> UnionLoops<'a> {
 }
 
 impl<'a> Visitor<'a> for UnionLoops<'a> {
-    fn visit_expr(&mut self, _: &'a Expr) {}
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        match expr {
+            Expr::Named(n) => {
+                self.assign(&n.target, &n.value);
+                ruff_python_ast::visitor::walk_expr(self, expr);
+            }
+            Expr::ListComp(c) => {
+                self.visit_comp_generators(&c.generators, Some(c.elt.as_ref()), None)
+            }
+            Expr::SetComp(c) => {
+                self.visit_comp_generators(&c.generators, Some(c.elt.as_ref()), None)
+            }
+            Expr::Generator(c) => {
+                self.visit_comp_generators(&c.generators, Some(c.elt.as_ref()), None)
+            }
+            Expr::DictComp(c) => {
+                self.visit_comp_generators(&c.generators, c.key.as_deref(), Some(c.value.as_ref()))
+            }
+            _ => ruff_python_ast::visitor::walk_expr(self, expr),
+        }
+    }
 
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
         match stmt {
@@ -295,21 +315,49 @@ impl<'a> Visitor<'a> for UnionLoops<'a> {
                 self.in_loop = outer;
             }
             Stmt::Assign(a) => {
+                self.visit_expr(&a.value);
                 for target in &a.targets {
                     self.assign(target, &a.value);
                 }
             }
             Stmt::AnnAssign(a) => {
                 if let Some(value) = &a.value {
+                    self.visit_expr(value);
                     self.assign(&a.target, value);
                 }
             }
             Stmt::AugAssign(a) if self.in_loop && a.op == ast::Operator::BitOr => {
+                self.visit_expr(&a.value);
                 self.limited |=
                     matches!(a.target.as_ref(), Expr::Name(_)) && self.carries_types(&a.value);
             }
             _ => walk_stmt(self, stmt),
         }
+    }
+}
+
+impl<'a> UnionLoops<'a> {
+    fn visit_comp_generators(
+        &mut self,
+        generators: &'a [ast::Comprehension],
+        elt1: Option<&'a Expr>,
+        elt2: Option<&'a Expr>,
+    ) {
+        let outer = std::mem::replace(&mut self.in_loop, true);
+        for g in generators {
+            self.visit_expr(&g.iter);
+            self.assign(&g.target, &g.iter);
+            for cond in &g.ifs {
+                self.visit_expr(cond);
+            }
+        }
+        if let Some(e) = elt1 {
+            self.visit_expr(e);
+        }
+        if let Some(e) = elt2 {
+            self.visit_expr(e);
+        }
+        self.in_loop = outer;
     }
 }
 

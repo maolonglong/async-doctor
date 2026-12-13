@@ -26,7 +26,19 @@ pub(super) fn upsert_cached_follow_item(
             Some((start, end)) => &facts.edges[start..end],
             None => &facts.edges[..],
         };
-        cache_batch.upsert_function(
+        let helpers: Vec<_> = item
+            .helper_defs
+            .iter()
+            .map(|&(hid, hstart)| {
+                (
+                    &facts.functions[hid.index()],
+                    hstart,
+                    decorator_quals_for(facts, hid),
+                    offload_wrapper_quals_for(facts, hid),
+                )
+            })
+            .collect();
+        cache_batch.upsert_function_with_helpers(
             &pn,
             &pv,
             &pfp,
@@ -37,6 +49,8 @@ pub(super) fn upsert_cached_follow_item(
             id_to_external_key,
             follow_targets,
             decorator_quals_for(facts, item.id),
+            offload_wrapper_quals_for(facts, item.id),
+            &helpers,
         );
     }
 }
@@ -90,6 +104,20 @@ pub(super) fn merge_isolated_follow_group(
             .or_default()
             .extend(refs.into_iter().map(remap_ref));
     }
+    for fid in group.base_offload_wrappers {
+        if let Some(f) = facts.functions.get_mut(fid.index()) {
+            f.is_offload_wrapper = true;
+        }
+    }
+    for (fid, idxs) in group.base_invokes_params {
+        if let Some(f) = facts.functions.get_mut(fid.index()) {
+            for idx in idxs {
+                if !f.invokes_params.contains(&idx) {
+                    f.invokes_params.push(idx);
+                }
+            }
+        }
+    }
     let edge_offset = facts.edges.len();
     for mut edge in group.edges {
         if let Some(&id) = remap.get(&edge.caller) {
@@ -136,6 +164,13 @@ pub(super) fn merge_isolated_follow_group(
         item.edge_range = item
             .edge_range
             .map(|(s, e)| (s + edge_offset, e + edge_offset));
+        for (hid, hstart) in &mut item.helper_defs {
+            *hid = remap.get(hid).copied().unwrap_or(*hid);
+            let hmod = &facts.functions[hid.index()].module;
+            let hkey = format!("{hmod}::__syn_{hstart}");
+            qual_to_id.insert(hkey.clone(), *hid);
+            id_to_external_key.insert(*hid, hkey);
+        }
         qual_to_id.insert(item.qualname.clone(), final_id);
         if item.newly_extracted {
             id_to_external_key.insert(final_id, item.qualname.clone());
@@ -217,23 +252,28 @@ fn patch_deferred_callables(
 }
 
 fn decorator_quals_for(facts: &ProjectFacts, id: FunctionId) -> Vec<String> {
-    facts
-        .decorator_refs
-        .get(&id)
-        .map(|refs| {
-            refs.iter()
-                .map(|r| match r {
-                    DecoratorRef::External(q) => q.clone(),
-                    DecoratorRef::Function(dfid) => {
-                        let f = &facts.functions[dfid.index()];
-                        if f.module.is_empty() {
-                            f.qualname.clone()
-                        } else {
-                            format!("{}.{}", f.module, f.qualname)
-                        }
+    refs_to_quals(facts, facts.decorator_refs.get(&id))
+}
+
+fn offload_wrapper_quals_for(facts: &ProjectFacts, id: FunctionId) -> Vec<String> {
+    refs_to_quals(facts, facts.offload_wrapper_refs.get(&id))
+}
+
+fn refs_to_quals(facts: &ProjectFacts, refs: Option<&Vec<DecoratorRef>>) -> Vec<String> {
+    refs.map(|refs| {
+        refs.iter()
+            .map(|r| match r {
+                DecoratorRef::External(q) => q.clone(),
+                DecoratorRef::Function(dfid) => {
+                    let f = &facts.functions[dfid.index()];
+                    if f.module.is_empty() {
+                        f.qualname.clone()
+                    } else {
+                        format!("{}.{}", f.module, f.qualname)
                     }
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+                }
+            })
+            .collect()
+    })
+    .unwrap_or_default()
 }
