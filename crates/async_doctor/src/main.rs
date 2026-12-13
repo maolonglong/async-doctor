@@ -190,8 +190,12 @@ fn run_scan(cli: Cli) -> anyhow::Result<ExitCode> {
         )?
     } else {
         match multi::plan_multi_scan(&abs_paths) {
-            MultiScanPlan::SharedRoot { root, targets } => scan_single_target(
-                &root,
+            MultiScanPlan::SharedRoot {
+                root,
+                display_root,
+                targets,
+            } => scan_single_target(
+                &display_root,
                 &root,
                 &scan_opts,
                 cli.python.as_deref(),
@@ -404,6 +408,12 @@ fn scan_single_target(
                 scan_opts.analyze.include_non_production,
             );
 
+            let mut filtered = false;
+            if let Some(targets) = target_filters {
+                report = multi::filter_report_to_targets(report, &scan_root, targets);
+                filtered = true;
+            }
+
             if !report.complete {
                 for skipped in &report.skipped {
                     eprintln!("warning: skipped {skipped}");
@@ -413,8 +423,38 @@ fn scan_single_target(
                 }
             }
 
-            let suppress_out = suppress::apply_scoped(report, &scan_root, single_file)?;
+            let changed_filter = match &pre_changed {
+                Some(ChangedSet::Filter {
+                    files, repo_root, ..
+                }) => Some((files, repo_root)),
+                _ => None,
+            };
+            let suppress_out = if let Some((files, repo_root)) = changed_filter {
+                let pred = |entry_file: &str,
+                            entry_line: u32,
+                            chain: &[async_doctor_core::ChainStep],
+                            id: &str,
+                            spans: &std::collections::BTreeMap<String, Vec<(String, u32, u32)>>| {
+                    changed::diagnostic_touches_changed(
+                        (entry_file, entry_line),
+                        chain,
+                        id,
+                        spans,
+                        files,
+                        &scan_root,
+                        repo_root,
+                    )
+                };
+                suppress::apply_scoped_counted(report, &scan_root, single_file, Some(&pred))?
+            } else {
+                suppress::apply_scoped(report, &scan_root, single_file)?
+            };
             for m in &suppress_out.missing_reason {
+                if target_filters
+                    .is_some_and(|targets| !multi::file_in_targets(&scan_root, targets, &m.file))
+                {
+                    continue;
+                }
                 eprintln!(
                     "warning: {}:{}: `# async-doctor: ignore[{}]` requires a reason \
                      (`# async-doctor: ignore[{}]: <why>`)",
@@ -423,16 +463,12 @@ fn scan_single_target(
             }
             let suppressed_by_ignore = suppress_out.suppressed_findings;
             let mut report = suppress_out.report;
-            let mut filtered = false;
-
             if let Some(targets) = target_filters {
-                report = multi::filter_report_to_targets(report, &scan_root, targets);
-                filtered = true;
+                report
+                    .unused_suppressions
+                    .retain(|u| multi::file_in_targets(&scan_root, targets, &u.file));
             }
-            if let Some(ChangedSet::Filter {
-                files, repo_root, ..
-            }) = &pre_changed
-            {
+            if let Some((files, repo_root)) = changed_filter {
                 report = changed::filter_report(report, files, &scan_root, repo_root);
                 filtered = true;
             }

@@ -66,9 +66,27 @@ pub fn apply(report: Report, root: &Path) -> anyhow::Result<SuppressOutcome> {
 /// are read, and `unused_suppressions` / `missing_reason` are reported strictly
 /// for `target`.
 pub fn apply_scoped(
+    report: Report,
+    root: &Path,
+    single_file: Option<&Path>,
+) -> anyhow::Result<SuppressOutcome> {
+    apply_scoped_counted(report, root, single_file, None)
+}
+
+type DiagnosticInScopeFn<'a> = dyn Fn(
+        &str,
+        u32,
+        &[async_doctor_core::ChainStep],
+        &str,
+        &std::collections::BTreeMap<String, Vec<(String, u32, u32)>>,
+    ) -> bool
+    + 'a;
+
+pub fn apply_scoped_counted(
     mut report: Report,
     root: &Path,
     single_file: Option<&Path>,
+    in_scope: Option<&DiagnosticInScopeFn<'_>>,
 ) -> anyhow::Result<SuppressOutcome> {
     let single_target = single_file.map(|f| {
         let canon = dunce::canonicalize(f).unwrap_or_else(|_| f.to_path_buf());
@@ -136,6 +154,10 @@ pub fn apply_scoped(
         });
     }
 
+    let item_spans_snapshot = report.item_spans.clone();
+    let counts = |file: &str, line: u32, chain: &[async_doctor_core::ChainStep], id: &str| {
+        in_scope.is_none_or(|pred| pred(file, line, chain, id, &item_spans_snapshot))
+    };
     let mut used: HashSet<(String, u32, String)> = HashSet::new();
     let mut findings = Vec::new();
     let mut suppressed_findings = 0u32;
@@ -144,7 +166,9 @@ pub fn apply_scoped(
             matching_suppression(&f.rule, &f.entry.file, f.entry.line, &f.chain, &by_file)
         {
             used.insert((sup.file.clone(), sup.line, sup.rule.clone()));
-            suppressed_findings += 1;
+            if counts(&f.entry.file, f.entry.line, &f.chain, &f.id) {
+                suppressed_findings += 1;
+            }
             continue;
         }
         findings.push(f);
@@ -156,7 +180,9 @@ pub fn apply_scoped(
             matching_suppression(&c.rule, &c.entry.file, c.entry.line, &c.chain, &by_file)
         {
             used.insert((sup.file.clone(), sup.line, sup.rule.clone()));
-            suppressed_candidates += 1;
+            if counts(&c.entry.file, c.entry.line, &c.chain, &c.id) {
+                suppressed_candidates += 1;
+            }
             continue;
         }
         candidates.push(c);
@@ -168,7 +194,9 @@ pub fn apply_scoped(
             matching_suppression(&a.rule, &a.entry.file, a.entry.line, &a.chain, &by_file)
         {
             used.insert((sup.file.clone(), sup.line, sup.rule.clone()));
-            suppressed_advice += 1;
+            if counts(&a.entry.file, a.entry.line, &a.chain, &a.id) {
+                suppressed_advice += 1;
+            }
             continue;
         }
         advice.push(a);

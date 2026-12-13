@@ -98,11 +98,13 @@ fn shorten_climbing_relative(path: &Path, relative: &str) -> String {
                 return name.to_string_lossy().replace('\\', "/");
             }
             // cwd is a child of the symlink's parent: produce a short relative
-            // from cwd up to parent then down to the leaf.
+            // from cwd up to parent then down to the leaf (never an absolute path).
             let via_parent = relative_from(&parent_abs.join(name), &cwd);
-            let via = via_parent.display().to_string().replace('\\', "/");
-            if via.matches("..").count() < relative.matches("..").count() {
-                return via;
+            if !via_parent.is_absolute() {
+                let via = via_parent.display().to_string().replace('\\', "/");
+                if via.matches("..").count() < relative.matches("..").count() {
+                    return via;
+                }
             }
         }
     }

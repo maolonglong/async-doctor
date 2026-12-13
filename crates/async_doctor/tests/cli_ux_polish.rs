@@ -59,6 +59,8 @@ fn help_includes_examples_and_version_flags_print_version() {
 #[test]
 fn color_always_and_no_color_control_rich_tty_chrome_and_osc8_links() {
     let tmp = TempDir::new().unwrap();
+    fs::create_dir_all(tmp.path().join(".venv/lib/python3.12/site-packages")).unwrap();
+    fs::write(tmp.path().join(".venv/pyvenv.cfg"), "home = /usr/bin\n").unwrap();
     fs::write(
         tmp.path().join("app.py"),
         concat!(

@@ -210,11 +210,7 @@ pub fn run_why(
 
     let mut matches = findings_at(&report, &file, line);
     let mut surfaced_from_hidden_unresolved = false;
-    if matches.findings.is_empty()
-        && matches.candidates.is_empty()
-        && matches.advice.is_empty()
-        && !show_unresolved
-    {
+    if !show_unresolved && report.hidden_unresolved_candidates > 0 {
         let fallback_opts = async_doctor_ty::ScanOptions {
             analyze: AnalyzeOptions {
                 include_non_production,
@@ -231,9 +227,13 @@ pub fn run_why(
                 crate::suppress::apply_scoped(fallback_report, &scan_root, single_file)
             {
                 let fallback_matches = findings_at(&suppressed.report, &file, line);
-                if !fallback_matches.candidates.is_empty() {
-                    matches.candidates = fallback_matches.candidates;
-                    surfaced_from_hidden_unresolved = true;
+                let existing_ids: HashSet<String> =
+                    matches.candidates.iter().map(|c| c.id.clone()).collect();
+                for c in fallback_matches.candidates {
+                    if !existing_ids.contains(&c.id) {
+                        matches.candidates.push(c);
+                        surfaced_from_hidden_unresolved = true;
+                    }
                 }
             }
         }

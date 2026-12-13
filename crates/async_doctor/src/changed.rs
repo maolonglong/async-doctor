@@ -266,7 +266,50 @@ pub fn filter_report(
             &mut rel_cache,
         )
     });
+    if !report.unresolved_summary.is_empty() {
+        report.unresolved_summary = crate::multi::recompute_unresolved_summary(&report.candidates);
+    }
     report
+}
+
+/// True when a diagnostic's entry, chain, or spans touch `changed`.
+pub fn diagnostic_touches_changed(
+    entry: (&str, u32),
+    chain: &[async_doctor_core::ChainStep],
+    id: &str,
+    item_spans: &BTreeMap<String, Vec<(String, u32, u32)>>,
+    changed: &ChangedFiles,
+    scan_root: &Path,
+    repo_root: &Path,
+) -> bool {
+    let canon_repo = repo_root
+        .canonicalize()
+        .unwrap_or_else(|_| repo_root.to_path_buf());
+    let mut rel_cache: HashMap<String, Option<String>> = HashMap::new();
+    loc_in_changed(
+        entry.0,
+        entry.1,
+        changed,
+        scan_root,
+        &canon_repo,
+        &mut rel_cache,
+    ) || chain.iter().any(|s| {
+        loc_in_changed(
+            &s.file,
+            s.line,
+            changed,
+            scan_root,
+            &canon_repo,
+            &mut rel_cache,
+        )
+    }) || spans_touch(
+        id,
+        item_spans,
+        changed,
+        scan_root,
+        &canon_repo,
+        &mut rel_cache,
+    )
 }
 
 fn finding_touches(

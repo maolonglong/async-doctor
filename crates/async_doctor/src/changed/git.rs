@@ -45,7 +45,12 @@ pub(super) fn collect_changed_files(
         .with_context(|| format!("canonicalize {}", repo_root.display()))?;
 
     let base = match git_ref {
-        Some(r) if !r.is_empty() && r != "AUTO" => r.to_string(),
+        Some(r) if !r.is_empty() && r != "AUTO" => {
+            if r.starts_with('-') {
+                bail!("invalid git ref `{r}`: ref must not start with `-`");
+            }
+            r.to_string()
+        }
         _ => default_merge_base(&repo_root)?,
     };
 
@@ -62,6 +67,7 @@ pub(super) fn collect_changed_files(
             "--dst-prefix=b/",
             "-U0",
             "--diff-filter=ACMR",
+            "--end-of-options",
             base.as_str(),
         ][..],
         &[
@@ -105,36 +111,57 @@ fn collect_diff_ranges(
     let mut ranges: Vec<(u32, u32)> = Vec::new();
     let mut hunks = 0usize;
     let mut malformed = false;
-    let flush = |file: &mut String, ranges: &mut Vec<(u32, u32)>, files: &mut ChangedFiles| {
+    let mut in_header = false;
+    let flush = |file: &mut String,
+                 ranges: &mut Vec<(u32, u32)>,
+                 hunks: usize,
+                 malformed: bool,
+                 files: &mut ChangedFiles| {
         if file.is_empty() {
+            ranges.clear();
             return;
         }
-        let entry = ChangedLines::Ranges(std::mem::take(ranges));
+        let entry = if malformed || hunks == 0 {
+            ranges.clear();
+            ChangedLines::Whole
+        } else {
+            ChangedLines::Ranges(std::mem::take(ranges))
+        };
         files
             .entry(std::mem::take(file))
             .and_modify(|e| merge_changed_lines(e, &entry))
             .or_insert(entry);
     };
     for line in out.lines() {
-        if line.starts_with("diff --git") {
-            if malformed {
-                files.insert(std::mem::take(&mut file), ChangedLines::Whole);
-            } else {
-                flush(&mut file, &mut ranges, files);
-            }
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            flush(&mut file, &mut ranges, hunks, malformed, files);
             hunks = 0;
             malformed = false;
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix("+++ ") {
-            if let Some(path) = rest.strip_prefix("b/") {
-                file = normalize_path(path);
+            in_header = true;
+            if let Some(b_path) = parse_identical_diff_git_path(rest) {
+                file = normalize_path(b_path);
             }
             continue;
+        }
+        if in_header {
+            if let Some(rest) = line
+                .strip_prefix("rename to ")
+                .or_else(|| line.strip_prefix("copy to "))
+            {
+                file = normalize_path(rest);
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("+++ ") {
+                if let Some(path) = rest.strip_prefix("b/") {
+                    file = normalize_path(path);
+                }
+                continue;
+            }
         }
         if !line.starts_with("@@") {
             continue;
         }
+        in_header = false;
         hunks += 1;
         let Some((start, count)) = parse_hunk_new_side(line) else {
             malformed = true;
@@ -147,15 +174,18 @@ fn collect_diff_ranges(
             ranges.push((start, start + count - 1));
         }
     }
-    if malformed {
-        files.insert(file, ChangedLines::Whole);
-    } else if !file.is_empty() && hunks == 0 {
-        // Rename-only / mode-only / binary section: no NEW-side ranges.
-        files.insert(file, ChangedLines::Whole);
-    } else {
-        flush(&mut file, &mut ranges, files);
-    }
+    flush(&mut file, &mut ranges, hunks, malformed, files);
     Ok(())
+}
+
+/// Extract `<path>` from `a/<path> b/<path>` when both sides are identical
+/// (e.g. `new file mode` on an empty file or mode-only change with zero hunks).
+fn parse_identical_diff_git_path(rest: &str) -> Option<&str> {
+    let without_a = rest.strip_prefix("a/")?;
+    let mid = without_a.len().checked_sub(3)? / 2;
+    let (left, right) = without_a.split_at(mid);
+    let right_path = right.strip_prefix(" b/")?;
+    (left == right_path && !left.is_empty()).then_some(right_path)
 }
 
 /// Merge `incoming` into `existing`; `Whole` dominates.
@@ -198,7 +228,10 @@ fn default_merge_base(repo_root: &Path) -> anyhow::Result<String> {
         );
     }
     for branch in &candidates {
-        match git_stdout(repo_root, &["merge-base", "HEAD", branch]) {
+        match git_stdout(
+            repo_root,
+            &["merge-base", "--end-of-options", "HEAD", branch],
+        ) {
             Ok(out) => {
                 let mb = out.trim();
                 if mb.is_empty() {
@@ -255,9 +288,14 @@ fn candidate_base_refs(repo_root: &Path) -> Vec<String> {
 
     if let Ok(base) = std::env::var("GITHUB_BASE_REF") {
         let base = base.trim();
-        if !base.is_empty() {
+        if !base.is_empty() && !base.starts_with('-') {
             for candidate in [format!("origin/{base}"), base.to_string()] {
-                if git_stdout(repo_root, &["rev-parse", "--verify", &candidate]).is_ok() {
+                if git_stdout(
+                    repo_root,
+                    &["rev-parse", "--verify", "--end-of-options", &candidate],
+                )
+                .is_ok()
+                {
                     out.push(candidate);
                 }
             }

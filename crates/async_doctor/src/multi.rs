@@ -1,10 +1,12 @@
 //! Multi-path scan planning, target filtering, and disjoint report merging.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::bail;
-use async_doctor_core::{Advice, Candidate, Finding, Report};
+use async_doctor_core::{
+    Advice, Candidate, Finding, Report, ScanScope, ScopeMode, ScopeStatus, UnresolvedPattern,
+};
 
 use crate::changed;
 
@@ -14,6 +16,8 @@ pub enum MultiScanPlan {
     /// for full cross-module resolution, then filter to items touching `targets`.
     SharedRoot {
         root: PathBuf,
+        /// Non-canonical common root when all targets share a symlinked ancestor.
+        display_root: PathBuf,
         targets: Vec<PathBuf>,
     },
     /// Targets are disjoint (e.g. separate projects or different drives): scan
@@ -27,13 +31,46 @@ pub fn plan_multi_scan(abs_paths: &[PathBuf]) -> MultiScanPlan {
         return MultiScanPlan::Separate(abs_paths.to_vec());
     };
     if is_safe_shared_root(&common, abs_paths) {
+        let display_root = deepest_common_dir_nofollow(abs_paths)
+            .filter(|p| dunce::canonicalize(p).map(|c| c == common).unwrap_or(false))
+            .unwrap_or_else(|| common.clone());
         MultiScanPlan::SharedRoot {
             root: common,
+            display_root,
             targets: abs_paths.to_vec(),
         }
     } else {
         MultiScanPlan::Separate(abs_paths.to_vec())
     }
+}
+
+fn target_dir_nofollow(path: &Path) -> PathBuf {
+    if path.is_file() {
+        path.parent().unwrap_or(path).to_path_buf()
+    } else {
+        path.to_path_buf()
+    }
+}
+
+fn deepest_common_dir_nofollow(paths: &[PathBuf]) -> Option<PathBuf> {
+    let mut iter = paths.iter().map(|p| target_dir_nofollow(p));
+    let first = iter.next()?;
+    let mut common: Vec<Component<'_>> = first.components().collect();
+    let others: Vec<PathBuf> = iter.collect();
+    for other in &others {
+        let comps: Vec<Component<'_>> = other.components().collect();
+        let len = common
+            .iter()
+            .zip(comps.iter())
+            .take_while(|(a, b)| a == b)
+            .count();
+        common.truncate(len);
+        if common.is_empty() {
+            return None;
+        }
+    }
+    let out: PathBuf = common.into_iter().collect();
+    (!out.as_os_str().is_empty()).then_some(out)
 }
 
 fn target_dir(path: &Path) -> PathBuf {
@@ -154,6 +191,20 @@ pub fn filter_report_to_targets(
         .advice
         .retain(|a| advice_in_targets(a, &matches_file));
     report.unused_suppressions.retain(|u| matches_file(&u.file));
+    report
+        .environment
+        .limited_inference_files
+        .retain(|f| matches_file(f));
+    report.skipped.retain(|s| {
+        let rel = s.split_once(": ").map(|(f, _)| f).unwrap_or(s.as_str());
+        matches_file(rel)
+    });
+    if report.skipped.is_empty() {
+        report.complete = true;
+    }
+    if !report.unresolved_summary.is_empty() {
+        report.unresolved_summary = recompute_unresolved_summary(&report.candidates);
+    }
 
     let retained_ids: HashSet<String> = report
         .findings
@@ -165,6 +216,53 @@ pub fn filter_report_to_targets(
     report.item_spans.retain(|id, _| retained_ids.contains(id));
 
     report
+}
+
+/// True when `rel` (relative to `scan_root`) falls within any target file/directory.
+pub fn file_in_targets(scan_root: &Path, targets: &[PathBuf], rel: &str) -> bool {
+    let canon_root = dunce::canonicalize(scan_root).unwrap_or_else(|_| scan_root.to_path_buf());
+    let joined = canon_root.join(rel);
+    let abs = dunce::canonicalize(&joined).unwrap_or(joined);
+    targets.iter().any(|t| {
+        let c = dunce::canonicalize(t).unwrap_or_else(|_| t.clone());
+        if c.is_dir() {
+            abs.starts_with(&c)
+        } else {
+            abs == c
+        }
+    })
+}
+
+/// Recompute `unresolved_summary` strictly from retained unresolved `candidates`.
+pub fn recompute_unresolved_summary(candidates: &[Candidate]) -> Vec<UnresolvedPattern> {
+    type EntrySet<'a> = BTreeSet<(&'a str, &'a str)>;
+    let mut agg: BTreeMap<String, (u32, EntrySet<'_>)> = BTreeMap::new();
+    for c in candidates {
+        let pattern = match c.rule.as_str() {
+            "unresolved-call" => format!("unresolved-call:{}", c.reason),
+            "unresolved-import" => format!("unresolved-import:{}", c.entry.name),
+            _ => continue,
+        };
+        let slot = agg.entry(pattern).or_default();
+        slot.0 += 1;
+        slot.1
+            .insert((c.entry.file.as_str(), c.entry.name.as_str()));
+    }
+    let mut summary: Vec<UnresolvedPattern> = agg
+        .into_iter()
+        .map(|(pattern, (sites, entries))| UnresolvedPattern {
+            pattern,
+            entries_affected: entries.len() as u32,
+            sites,
+        })
+        .collect();
+    summary.sort_by(|a, b| {
+        b.entries_affected
+            .cmp(&a.entries_affected)
+            .then_with(|| b.sites.cmp(&a.sites))
+            .then_with(|| a.pattern.cmp(&b.pattern))
+    });
+    summary
 }
 
 fn finding_in_targets(f: &Finding, matches_file: &impl Fn(&str) -> bool) -> bool {
@@ -233,6 +331,7 @@ pub fn merge_reports(reports: Vec<Report>) -> anyhow::Result<Report> {
     };
 
     for r in iter {
+        merged.scope = merge_scopes(&merged.scope, &r.scope);
         merged.complete &= r.complete;
         merged.file_count = merged.file_count.saturating_add(r.file_count);
         merged.async_entry_count = merged.async_entry_count.saturating_add(r.async_entry_count);
@@ -247,6 +346,9 @@ pub fn merge_reports(reports: Vec<Report>) -> anyhow::Result<Report> {
         let mut env = r.environment;
         if env.unresolved_third_party > 0 {
             std::mem::swap(&mut merged.environment, &mut env);
+        }
+        if merged.environment.note.is_empty() && !env.note.is_empty() {
+            merged.environment.note = env.note;
         }
         merged.environment.follow_budget_skipped = merged
             .environment
@@ -264,7 +366,7 @@ pub fn merge_reports(reports: Vec<Report>) -> anyhow::Result<Report> {
         merged
             .location_less_candidates
             .extend(r.location_less_candidates);
-        merged.unresolved_summary.extend(r.unresolved_summary);
+        merge_unresolved_summaries(&mut merged.unresolved_summary, r.unresolved_summary);
         merged.item_spans.extend(r.item_spans);
         merged.findings.extend(r.findings);
         merged.candidates.extend(r.candidates);
@@ -274,5 +376,72 @@ pub fn merge_reports(reports: Vec<Report>) -> anyhow::Result<Report> {
             merged.message = None;
         }
     }
+    if merged.scope.status != ScopeStatus::Skipped {
+        merged.message = None;
+    }
     Ok(merged)
+}
+
+fn merge_scopes(a: &ScanScope, b: &ScanScope) -> ScanScope {
+    let mode = if a.mode == ScopeMode::Changed || b.mode == ScopeMode::Changed {
+        ScopeMode::Changed
+    } else {
+        ScopeMode::Full
+    };
+    let status = if a.status == ScopeStatus::FullFallback || b.status == ScopeStatus::FullFallback {
+        ScopeStatus::FullFallback
+    } else if a.status == ScopeStatus::Analyzed || b.status == ScopeStatus::Analyzed {
+        ScopeStatus::Analyzed
+    } else {
+        ScopeStatus::Skipped
+    };
+    let base = match status {
+        ScopeStatus::FullFallback => None,
+        ScopeStatus::Analyzed => match (a.status, b.status) {
+            (ScopeStatus::Analyzed, ScopeStatus::Analyzed) => {
+                if a.base == b.base {
+                    a.base.clone()
+                } else {
+                    None
+                }
+            }
+            (ScopeStatus::Analyzed, _) => a.base.clone(),
+            (_, ScopeStatus::Analyzed) => b.base.clone(),
+            _ => a.base.clone().or_else(|| b.base.clone()),
+        },
+        ScopeStatus::Skipped => {
+            if a.base == b.base {
+                a.base.clone()
+            } else {
+                a.base.clone().or_else(|| b.base.clone())
+            }
+        }
+    };
+    ScanScope { mode, status, base }
+}
+
+fn merge_unresolved_summaries(dst: &mut Vec<UnresolvedPattern>, incoming: Vec<UnresolvedPattern>) {
+    if incoming.is_empty() {
+        return;
+    }
+    let mut by_pat: BTreeMap<String, (u32, u32)> = BTreeMap::new();
+    for p in dst.drain(..).chain(incoming) {
+        let slot = by_pat.entry(p.pattern).or_default();
+        slot.0 = slot.0.saturating_add(p.entries_affected);
+        slot.1 = slot.1.saturating_add(p.sites);
+    }
+    *dst = by_pat
+        .into_iter()
+        .map(|(pattern, (entries_affected, sites))| UnresolvedPattern {
+            pattern,
+            entries_affected,
+            sites,
+        })
+        .collect();
+    dst.sort_by(|a, b| {
+        b.entries_affected
+            .cmp(&a.entries_affected)
+            .then_with(|| b.sites.cmp(&a.sites))
+            .then_with(|| a.pattern.cmp(&b.pattern))
+    });
 }

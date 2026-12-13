@@ -41,11 +41,16 @@ pub fn run_install_skill(target_root: &Path, force: bool) -> anyhow::Result<Exit
     let skill_file = agents_skill_dir.join("SKILL.md");
     let targets = discover_skill_targets(target_root);
 
-    let skill_exists = skill_file.is_file();
-    let skill_differs = skill_exists
-        && std::fs::read_to_string(&skill_file)
-            .map(|existing| existing != BUNDLED_SKILL_MD)
-            .unwrap_or(true);
+    let skill_meta = std::fs::symlink_metadata(&skill_file).ok();
+    let skill_is_symlink = skill_meta
+        .as_ref()
+        .is_some_and(|m| m.file_type().is_symlink());
+    let skill_exists = skill_meta.is_some();
+    let skill_differs = skill_is_symlink
+        || (skill_exists
+            && std::fs::read_to_string(&skill_file)
+                .map(|existing| existing != BUNDLED_SKILL_MD)
+                .unwrap_or(true));
     let conflicting_targets: Vec<&SkillTarget> = targets
         .iter()
         .filter(|t| link_path_conflicts(&t.link_path))
@@ -67,8 +72,12 @@ pub fn run_install_skill(target_root: &Path, force: bool) -> anyhow::Result<Exit
         return Ok(ExitCode::from(EXIT_OK as u8));
     }
 
+    ensure_no_symlink_ancestors(target_root, Path::new(".agents/skills/async-doctor"))?;
     std::fs::create_dir_all(&agents_skill_dir)
         .with_context(|| format!("failed to create `{}`", agents_skill_dir.display()))?;
+    if skill_is_symlink {
+        remove_replaceable_link_path(&skill_file)?;
+    }
     std::fs::write(&skill_file, BUNDLED_SKILL_MD)
         .with_context(|| format!("failed to write `{}`", skill_file.display()))?;
 
@@ -145,6 +154,14 @@ fn install_target_link(
     target: &SkillTarget,
     agents_skill_dir: &Path,
 ) -> anyhow::Result<LinkOutcome> {
+    if let Some(target_root) = agents_skill_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| p.parent())
+        && let Ok(rel) = target.skills_dir.strip_prefix(target_root)
+    {
+        ensure_no_symlink_ancestors(target_root, rel)?;
+    }
     std::fs::create_dir_all(&target.skills_dir)
         .with_context(|| format!("failed to create `{}`", target.skills_dir.display()))?;
 
@@ -177,7 +194,7 @@ fn is_managed_skill_copy(path: &Path) -> bool {
     let mut saw_skill = false;
     for entry in entries.flatten() {
         let name = entry.file_name();
-        if name == *"SKILL.md" {
+        if name == *"SKILL.md" && entry.file_type().is_ok_and(|ft| ft.is_file()) {
             saw_skill = true;
             continue;
         }
@@ -260,5 +277,21 @@ fn create_skill_link(link_path: &Path, agents_skill_dir: &Path) -> anyhow::Resul
         link_path.join("SKILL.md"),
     )
     .with_context(|| format!("failed to copy SKILL.md into `{}`", link_path.display()))?;
+    Ok(())
+}
+
+fn ensure_no_symlink_ancestors(base: &Path, rel: &Path) -> anyhow::Result<()> {
+    let mut cur = base.to_path_buf();
+    for comp in rel.components() {
+        cur.push(comp);
+        if let Ok(meta) = std::fs::symlink_metadata(&cur)
+            && meta.file_type().is_symlink()
+        {
+            anyhow::bail!(
+                "refusing to traverse symlink directory `{}` during skill install",
+                cur.display()
+            );
+        }
+    }
     Ok(())
 }
