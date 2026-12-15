@@ -131,7 +131,9 @@ use serde::{Deserialize, Serialize};
 /// v58: canonical defining qualnames on cached aliases, persisted third-party
 /// synthetic/nested helpers and offload-wrapper refs, non-blocking partial/
 /// callback/iter proofs, and strict union/class-literal resolution.
-pub const CACHE_SCHEMA_VERSION: u32 = 58;
+/// v59: ignore exception-rollback `.aclose()`/`.close()` calls inside deeper
+/// `except` handlers when detecting `ephemeral-async-client`.
+pub const CACHE_SCHEMA_VERSION: u32 = 59;
 
 /// Tool version embedded in the cache path (from this crate's Cargo.toml).
 pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");

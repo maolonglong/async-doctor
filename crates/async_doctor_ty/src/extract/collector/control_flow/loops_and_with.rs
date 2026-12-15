@@ -44,6 +44,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             let runtime_error =
                 except_is_runtime_error(h.type_.as_deref()) && self.only_loop_probe(&try_stmt.body);
             self.depths.branch += 1;
+            self.depths.except_handler += 1;
             if runtime_error {
                 self.depths.no_running_loop += 1;
             }
@@ -51,6 +52,7 @@ impl<'a, 'db> CallCollector<'a, 'db> {
             if runtime_error {
                 self.depths.no_running_loop -= 1;
             }
+            self.depths.except_handler -= 1;
             self.depths.branch -= 1;
             if !body_always_exits(&h.body) {
                 continuations.push(self.locals.future_done_receivers.clone());

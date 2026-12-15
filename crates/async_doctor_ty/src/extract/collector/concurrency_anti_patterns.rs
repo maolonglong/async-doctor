@@ -187,7 +187,12 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         };
         self.locals.ephemeral_clients.insert(
             name.to_string(),
-            (client_name, call.range(), self.depths.loop_ > 0),
+            super::state::EphemeralClientBinding {
+                client_name,
+                ctor_range: call.range(),
+                ctor_in_loop: self.depths.loop_ > 0,
+                ctor_except_depth: self.depths.except_handler,
+            },
         );
     }
 
@@ -210,21 +215,26 @@ impl<'a, 'db> CallCollector<'a, 'db> {
         let Expr::Name(n) = attr.value.as_ref() else {
             return;
         };
-        let Some((client_name, ctor_range, ctor_in_loop)) =
-            self.locals.ephemeral_clients.remove(n.id.as_str())
-        else {
+        let Some(&binding) = self.locals.ephemeral_clients.get(n.id.as_str()) else {
             return;
         };
+        // Closing inside a deeper `except` handler is error-path rollback cleanup,
+        // not normal-path per-call teardown. Keep the binding so a subsequent
+        // normal-path `.aclose()` / `.close()` still records the anti-pattern.
+        if self.depths.except_handler > binding.ctor_except_depth {
+            return;
+        }
+        self.locals.ephemeral_clients.remove(n.id.as_str());
         let saved_loop = self.depths.loop_;
-        if !ctor_in_loop {
+        if !binding.ctor_in_loop {
             self.depths.loop_ = 0;
         }
         self.push_edge(
             caller,
             CalleeRef::AntiPattern(async_doctor_core::AntiPatternSite::EphemeralAsyncClient {
-                client_name: client_name.to_string(),
+                client_name: binding.client_name.to_string(),
             }),
-            ctor_range,
+            binding.ctor_range,
             CallKind::Call,
             super::CallEdgeDraft::non_coro(),
         );

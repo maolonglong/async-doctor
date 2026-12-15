@@ -414,3 +414,180 @@ fn scan_cache_fingerprint_invalidates_on_pyvenv_cfg_pth_target_and_unpackaged_si
 
     let _ = fs::remove_dir_all(&outer);
 }
+
+#[test]
+fn ephemeral_async_client_ignores_except_rollback_and_preserves_normal_closes() {
+    let dir = temp_project(&[
+        (".venv/pyvenv.cfg", "home = /usr/bin\nversion = 3.12.4\n"),
+        (
+            ".venv/lib/python3.12/site-packages/httpx/__init__.py",
+            concat!(
+                "class AsyncClient:\n",
+                "    def __init__(self, **kwargs):\n",
+                "        pass\n",
+                "    async def __aenter__(self):\n",
+                "        return self\n",
+                "    async def __aexit__(self, *args):\n",
+                "        return False\n",
+                "    async def get(self, url: str):\n",
+                "        return None\n",
+                "    async def aclose(self):\n",
+                "        return None\n",
+            ),
+        ),
+        (
+            "app.py",
+            r#"
+import asyncio
+import httpx
+
+class App:
+    def get(self, path: str):
+        def deco(fn):
+            return fn
+        return deco
+
+app = App()
+
+class Wrapper:
+    def __init__(self, *, http_client):
+        self.http_client = http_client
+
+class LazyHolder:
+    def __init__(self):
+        self._client = None
+        self._fallback = None
+        self._lock = asyncio.Lock()
+
+    async def get_try_rollback(self):
+        async with self._lock:
+            if self._client is not None:
+                return self._client
+            http = None
+            try:
+                http = httpx.AsyncClient(trust_env=False)
+                self._client = Wrapper(http_client=http)
+                return self._client
+            except Exception:
+                if http is not None:
+                    await http.aclose()
+                return None
+
+    async def get_ctor_before_try_rollback(self):
+        http = httpx.AsyncClient(trust_env=False)
+        try:
+            self._client = Wrapper(http_client=http)
+            return self._client
+        except Exception:
+            await http.aclose()
+            raise
+
+    async def get_nested_except_rollback(self):
+        try:
+            raise RuntimeError("primary")
+        except RuntimeError:
+            http = None
+            try:
+                http = httpx.AsyncClient(trust_env=False)
+                self._fallback = Wrapper(http_client=http)
+                return self._fallback
+            except ValueError:
+                if http is not None:
+                    await http.aclose()
+                raise
+
+async def loop_lazy_try_except_rollback(holder: LazyHolder, items: list[int]):
+    for _ in items:
+        await holder.get_try_rollback()
+
+async def loop_ctor_before_try_except_rollback(holder: LazyHolder, items: list[int]):
+    for _ in items:
+        await holder.get_ctor_before_try_rollback()
+
+async def loop_nested_except_rollback(holder: LazyHolder, items: list[int]):
+    for _ in items:
+        await holder.get_nested_except_rollback()
+
+async def loop_try_finally_guarded_close(urls: list[str]):
+    for url in urls:
+        c = None
+        try:
+            c = httpx.AsyncClient()
+            await c.get(url)
+        finally:
+            if c is not None:
+                await c.aclose()
+
+async def loop_except_then_normal_close(urls: list[str]):
+    for url in urls:
+        c = httpx.AsyncClient()
+        try:
+            await c.get(url)
+        except RuntimeError:
+            await c.aclose()
+            raise
+        await c.aclose()
+
+async def loop_except_and_else_close(urls: list[str]):
+    for url in urls:
+        c = httpx.AsyncClient()
+        try:
+            await c.get(url)
+        except RuntimeError:
+            await c.aclose()
+            raise
+        else:
+            await c.aclose()
+
+@app.get("/fallback")
+async def route_self_contained_in_except():
+    try:
+        raise RuntimeError("primary")
+    except RuntimeError:
+        c = httpx.AsyncClient()
+        await c.get("https://example.com")
+        await c.aclose()
+"#,
+        ),
+    ]);
+    let cache = fresh_cache_dir("ephemeral_rollback");
+    let cold = scan_path_with_cache(&dir, Some(&cache)).unwrap();
+    let warm = scan_path_with_cache(&dir, Some(&cache)).unwrap();
+    assert_eq!(
+        serde_json::to_string(&cold).unwrap(),
+        serde_json::to_string(&warm).unwrap(),
+        "cold and warm reports must be byte-identical"
+    );
+
+    let ephemeral: std::collections::BTreeSet<&str> = cold
+        .advice
+        .iter()
+        .filter(|a| a.rule == "ephemeral-async-client")
+        .map(|a| a.entry.name.as_str())
+        .collect();
+
+    for banned in [
+        "loop_lazy_try_except_rollback",
+        "loop_ctor_before_try_except_rollback",
+        "loop_nested_except_rollback",
+    ] {
+        assert!(
+            !ephemeral.contains(banned),
+            "exception-rollback close must not emit ephemeral-async-client for {banned}: {ephemeral:?}"
+        );
+    }
+    for expected in [
+        "loop_try_finally_guarded_close",
+        "loop_except_then_normal_close",
+        "loop_except_and_else_close",
+        "route_self_contained_in_except",
+    ] {
+        assert!(
+            ephemeral.contains(expected),
+            "normal teardown must still emit ephemeral-async-client for {expected}: {ephemeral:?}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&cache);
+    let _ = fs::remove_dir_all(&dir);
+}

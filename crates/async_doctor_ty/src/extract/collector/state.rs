@@ -130,6 +130,15 @@ pub(super) struct ControlDepths {
     pub(super) cache_miss: u32,
     pub(super) no_running_loop: u32,
     pub(super) off_loop_thread: u32,
+    pub(super) except_handler: u32,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct EphemeralClientBinding {
+    pub(super) client_name: &'static str,
+    pub(super) ctor_range: TextRange,
+    pub(super) ctor_in_loop: bool,
+    pub(super) ctor_except_depth: u32,
 }
 
 /// Name bindings visible from enclosing module scope into functions (cloned on
@@ -226,7 +235,7 @@ pub(super) struct FnLocalState<'a> {
     pub(super) narrowed_locals: FxHashMap<String, NarrowFact>,
     pub(super) future_done_receivers: FxHashSet<String>,
     pub(super) wait_call: Option<&'a ast::ExprCall>,
-    pub(super) ephemeral_clients: FxHashMap<String, (&'static str, TextRange, bool)>,
+    pub(super) ephemeral_clients: FxHashMap<String, EphemeralClientBinding>,
     pub(super) nonlocal_or_global_names: HashSet<String>,
     pub(super) stateful_sessions: FxHashSet<String>,
     pub(super) partials: FxHashMap<String, &'a Expr>,
