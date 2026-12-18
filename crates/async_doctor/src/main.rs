@@ -24,6 +24,7 @@ mod sarif;
 mod skill_cmd;
 mod suppress;
 mod text;
+mod why_cmd;
 
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -103,7 +104,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<ExitCode> {
             help_cmd::run_explain(&rules, eff)
         }
         Some(Command::Why {
-            location,
+            locations,
             path,
             python,
             format,
@@ -111,17 +112,19 @@ fn dispatch(cli: Cli) -> anyhow::Result<ExitCode> {
             expand,
             include_non_production,
             show_unresolved,
+            context,
         }) => {
             let eff = if json { WhyFormat::Json } else { format };
-            help_cmd::run_why(
-                &location,
-                &path,
-                python.as_deref(),
-                eff,
+            why_cmd::run_why(why_cmd::WhyRequest {
+                locations: &locations,
+                path: &path,
+                python: python.as_deref(),
+                format: eff,
                 expand,
                 include_non_production,
                 show_unresolved,
-            )
+                context,
+            })
         }
         Some(Command::Playbook) => help_cmd::run_playbook(),
         Some(Command::InstallSkill { path, force }) => skill_cmd::run_install_skill(&path, force),

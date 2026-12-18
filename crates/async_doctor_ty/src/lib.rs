@@ -11,6 +11,7 @@ mod memory;
 mod scan;
 mod scan_cache;
 mod search_paths;
+mod site_context;
 mod sitepkgs;
 pub mod source_lines;
 mod timing;
@@ -24,6 +25,7 @@ pub use memory::register_memory_purge_hook;
 pub use scan::{ScanOptions, ScanProgress, scan, scan_path, scan_with_progress};
 #[cfg(test)]
 pub(crate) use scan::{scan_path_with_cache, scan_path_with_options};
+pub use site_context::{SiteInspectResult, scan_and_inspect_sites};
 
 #[cfg(test)]
 mod hermetic_env;

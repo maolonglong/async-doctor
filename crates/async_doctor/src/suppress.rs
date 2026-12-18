@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use async_doctor_core::{Report, UnusedSuppression};
+use async_doctor_core::{LineSuppression, Report, UnusedSuppression};
 
 use crate::paths::{normalize_path, paths_equal};
 use lexer::{ParseResult, parse_file};
@@ -51,6 +51,42 @@ pub struct SuppressOutcome {
     /// Findings removed by a matching ignore comment.
     pub suppressed_findings: u32,
     pub missing_reason: Vec<MissingReasonIgnore>,
+    by_file: HashMap<String, Vec<Suppression>>,
+}
+
+impl SuppressOutcome {
+    /// Return inline suppressions covering `line` (or `enclosing_fn_line` when provided) in `file`.
+    pub fn suppressions_covering(
+        &self,
+        file: &str,
+        line: u32,
+        enclosing_fn_line: Option<u32>,
+    ) -> Vec<LineSuppression> {
+        let key = normalize_path(file);
+        let Some(sups) = self.by_file.get(&key).or_else(|| {
+            self.by_file
+                .iter()
+                .find(|(k, _)| paths_equal(k, &key))
+                .map(|(_, v)| v)
+        }) else {
+            return Vec::new();
+        };
+        let mut out: Vec<LineSuppression> = sups
+            .iter()
+            .filter(|s| {
+                s.matches_line(line) || enclosing_fn_line.is_some_and(|fl| s.matches_line(fl))
+            })
+            .map(|s| LineSuppression {
+                file: s.file.clone(),
+                line: s.line,
+                rule: s.rule.clone(),
+                reason: s.reason.clone(),
+            })
+            .collect();
+        out.sort_by(|a, b| (&a.file, a.line, &a.rule).cmp(&(&b.file, b.line, &b.rule)));
+        out.dedup();
+        out
+    }
 }
 
 /// Parse suppressions under `root`, apply them to `report`, and collect unused.
@@ -151,6 +187,7 @@ pub fn apply_scoped_counted(
             report,
             suppressed_findings: 0,
             missing_reason,
+            by_file,
         });
     }
 
@@ -234,6 +271,7 @@ pub fn apply_scoped_counted(
         report,
         suppressed_findings,
         missing_reason,
+        by_file,
     })
 }
 

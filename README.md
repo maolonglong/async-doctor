@@ -46,6 +46,7 @@ async-doctor --format sarif . > async-doctor.sarif
 
 async-doctor explain blocking-sleep --json
 async-doctor why app.py:12 --path .
+async-doctor why app.py:12 helpers.py:8 --context --path .
 async-doctor playbook
 async-doctor install-skill --path .
 

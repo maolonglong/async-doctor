@@ -1,5 +1,6 @@
 //! Call graph, propagation, grading, and report types. This crate must not depend on ty/ruff.
 
+mod context;
 mod environment;
 mod graph;
 mod id;
@@ -7,6 +8,12 @@ mod propagate;
 mod report;
 mod rule;
 mod sink_sites;
+
+pub use context::{
+    EnclosingLoop, EnclosingLoopKind, ExecutionKind, ExecutionReachability, FunctionContext,
+    LineCall, LineSuppression, LocalControlFlow, LoopEvaluation, OffloadPath, ReachabilityPath,
+    SiteContext, SiteContextIndex, SiteFileStatus, paths_match,
+};
 
 pub use environment::{EnvironmentKind, ScanEnvironment};
 pub use graph::{

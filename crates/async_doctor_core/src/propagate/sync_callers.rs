@@ -10,14 +10,14 @@ use crate::report::{Finding, SinkSiteSummary};
 use super::{AsyncTwinHit, SinkTable};
 
 /// Precomputed reachability and reverse-caller index for sync-caller checks.
-pub(super) struct SyncCallerIndex {
+pub(crate) struct SyncCallerIndex {
     edges_by_caller: Vec<Vec<usize>>,
     callers_of: Vec<Vec<usize>>,
     sync_only_callers: Vec<bool>,
 }
 
 impl SyncCallerIndex {
-    pub(super) fn new(facts: &ProjectFacts, include_non_production: bool) -> Self {
+    pub(crate) fn new(facts: &ProjectFacts, include_non_production: bool) -> Self {
         let edges_by_caller = build_edges_by_caller(facts);
         let callers_of = build_callee_index(facts);
         let async_reachable = functions_reachable_from_async_entries(facts, &edges_by_caller);
@@ -49,7 +49,7 @@ impl SyncCallerIndex {
 
     /// Count distinct sync-only project callers reaching `target_id` (directly or
     /// through intermediate sync project helpers) and return `(count, sample_loc)`.
-    pub(super) fn sync_caller_summary(
+    pub(crate) fn sync_caller_summary(
         &self,
         facts: &ProjectFacts,
         target_id: FunctionId,

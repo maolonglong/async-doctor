@@ -52,7 +52,7 @@ pub(super) fn unique_site_finding_id(
     }
 }
 
-pub(super) fn label_rank(label: EntryLabel) -> u8 {
+pub(crate) fn label_rank(label: EntryLabel) -> u8 {
     match label {
         EntryLabel::Route => 0,
         EntryLabel::Lifecycle => 1,
@@ -61,7 +61,7 @@ pub(super) fn label_rank(label: EntryLabel) -> u8 {
     }
 }
 
-pub(super) fn chain_step_for(
+pub(crate) fn chain_step_for(
     caller: &crate::graph::FunctionFact,
     file: String,
     line: u32,
@@ -79,7 +79,7 @@ pub(super) fn chain_step_for(
 }
 
 /// Describe how a call-graph edge was resolved (for `why` evidence).
-pub(super) fn resolution_for_edge(facts: &ProjectFacts, edge: &crate::graph::CallEdge) -> String {
+pub(crate) fn resolution_for_edge(facts: &ProjectFacts, edge: &crate::graph::CallEdge) -> String {
     use crate::graph::CalleeRef;
     match &edge.callee {
         CalleeRef::Project(id) => {
@@ -112,7 +112,7 @@ pub(super) fn resolution_for_edge(facts: &ProjectFacts, edge: &crate::graph::Cal
 /// Chain hops must be a single line — multi-line calls that split right after
 /// an opener (`asyncio.to_thread(\n    fn, ...`) collapse whitespace across
 /// lines into one readable snippet; otherwise keep the first non-empty line.
-pub(super) fn truncate_hop_text(text: &str) -> String {
+pub(crate) fn truncate_hop_text(text: &str) -> String {
     const MAX_COLLAPSED_CHARS: usize = 96;
     let first = text
         .lines()

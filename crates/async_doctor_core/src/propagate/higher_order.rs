@@ -21,7 +21,7 @@ fn needs_higher_order_materialization(facts: &ProjectFacts) -> bool {
 
 /// Link higher-order `ParamInvoke` edges using caller argument bindings, and
 /// promote inferred offload wrappers onto call sites.
-pub(super) fn materialize_higher_order(facts: &ProjectFacts) -> Cow<'_, ProjectFacts> {
+pub(crate) fn materialize_higher_order(facts: &ProjectFacts) -> Cow<'_, ProjectFacts> {
     if !needs_higher_order_materialization(facts) {
         return Cow::Borrowed(facts);
     }

@@ -3,10 +3,10 @@
 mod advice;
 mod anti_pattern_advice;
 mod findings;
-mod grade;
-mod higher_order;
+pub(crate) mod grade;
+pub(crate) mod higher_order;
 mod special;
-mod sync_callers;
+pub(crate) mod sync_callers;
 #[cfg(test)]
 mod tests;
 

@@ -49,7 +49,8 @@ Examples:
   async-doctor --staged .                Scan findings touching staged changes (pre-commit)
   async-doctor --json .                  Machine-readable JSON output
   async-doctor explain blocking-db       Inspect a rule's evidence boundary and guardrails
-  async-doctor why app.py:42 --path .    Inspect diagnostics touching a file:line";
+  async-doctor why app.py:42 --path .    Inspect diagnostics touching a file:line
+  async-doctor why a.py:12 b.py:8 --context --path .  Inspect execution context across sites";
 
 #[derive(Parser, Debug)]
 #[command(
@@ -233,10 +234,11 @@ pub enum Command {
         #[arg(long, conflicts_with = "format")]
         json: bool,
     },
-    /// Re-scan for findings, candidates and advice touching file:line.
+    /// Re-scan for findings, candidates and advice touching one or more `file:line` sites.
     Why {
-        /// Location as `file:line` (matches the `why` field on findings).
-        location: String,
+        /// One or more locations as `file:line` (matches the `why` field on findings).
+        #[arg(required = true, num_args = 1.., value_name = "FILE:LINE")]
+        locations: Vec<String>,
         /// Project directory or `.py` file to scan (default: current directory).
         #[arg(long, default_value = ".")]
         path: PathBuf,
@@ -258,6 +260,10 @@ pub enum Command {
         /// Include unresolved candidates while locating the site.
         #[arg(long)]
         show_unresolved: bool,
+        /// Include execution context (enclosing function, event-loop/offload reachability,
+        /// enclosing loops and suspension points, resolved calls, and coverage limits).
+        #[arg(long)]
+        context: bool,
     },
     /// Print the agent triage playbook bundled with this binary (Markdown).
     Playbook,

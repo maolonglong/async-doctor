@@ -7,7 +7,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 use async_doctor_core::Report;
-use async_doctor_ty::{ScanOptions, ScanProgress};
+use async_doctor_ty::{ScanOptions, ScanProgress, SiteInspectResult};
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressState, ProgressStyle};
 
 use crate::args::ColorWhen;
@@ -25,7 +25,25 @@ pub fn scan(path: &Path, options: &ScanOptions, show: bool) -> anyhow::Result<Re
     if !show {
         return async_doctor_ty::scan(path, options);
     }
+    with_progress(|cb| async_doctor_ty::scan_with_progress(path, options, cb))
+}
 
+pub fn scan_and_inspect_sites(
+    path: &Path,
+    options: &ScanOptions,
+    sites: &[(String, u32)],
+    expand: bool,
+    show: bool,
+) -> anyhow::Result<SiteInspectResult> {
+    if !show {
+        return async_doctor_ty::scan_and_inspect_sites(path, options, sites, expand, |_| {});
+    }
+    with_progress(|cb| async_doctor_ty::scan_and_inspect_sites(path, options, sites, expand, cb))
+}
+
+fn with_progress<T>(
+    run: impl FnOnce(&(dyn Fn(ScanProgress) + Sync)) -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
     let style = ProgressStyle::with_template("{spinner:.cyan} {wide_msg} {files}{time:.dim}")?
         .with_key(
             "files",
@@ -61,7 +79,7 @@ pub fn scan(path: &Path, options: &ScanOptions, show: bool) -> anyhow::Result<Re
                 ticker.finish_and_clear();
             }
         });
-        let result = async_doctor_ty::scan_with_progress(path, options, |event| match event {
+        let cb = |event: ScanProgress| match event {
             ScanProgress::DiscoveringFiles => bar.set_message("Discovering files"),
             ScanProgress::CheckingCache => bar.set_message("Checking cache"),
             ScanProgress::IndexingDefinitions => bar.set_message("Indexing definitions"),
@@ -78,7 +96,8 @@ pub fn scan(path: &Path, options: &ScanOptions, show: bool) -> anyhow::Result<Re
             }
             ScanProgress::AnalyzingPaths => bar.set_message("Analyzing paths"),
             ScanProgress::Finalizing => bar.set_message("Finalizing report"),
-        });
+        };
+        let result = run(&cb);
         drop(stop);
         result
     })

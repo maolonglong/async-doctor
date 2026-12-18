@@ -22,6 +22,7 @@ use ruff_db::system::{SystemPath, SystemPathBuf};
 use crate::scan::{Progress, ScanProgress};
 use files::extract_files_with_drop;
 
+pub(crate) use constants::body_has_yield;
 pub(crate) use ctx::DefKey;
 pub use path::discover_python_files;
 
